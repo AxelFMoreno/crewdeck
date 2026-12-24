@@ -73,7 +73,16 @@ public class Panel extends Activity {
                 return true;
             }
         });
-        setContentView(web);
+        // Android 15+ dibuja la app de borde a borde: sin esto, la cabecera del panel quedaba debajo de la barra de estado
+        // (visto en el S23). El marco deja el hueco de las barras del sistema con el color de fondo del panel.
+        android.widget.FrameLayout marco = new android.widget.FrameLayout(this);
+        marco.setBackgroundColor(0xFF262624);
+        marco.setOnApplyWindowInsetsListener((v, in) -> {
+            v.setPadding(in.getSystemWindowInsetLeft(), in.getSystemWindowInsetTop(), in.getSystemWindowInsetRight(), in.getSystemWindowInsetBottom());
+            return in.consumeSystemWindowInsets();
+        });
+        marco.addView(web, new android.widget.FrameLayout.LayoutParams(-1, -1));
+        setContentView(marco);
         web.loadUrl(servidor + "/" + ruta(getIntent()) + codigo(servidor, getIntent()));
     }
 

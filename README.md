@@ -329,12 +329,14 @@ Un toque y estás en tu red de casa, desde los datos móviles o cualquier wifi: 
 - **Siempre encendida**, si quieres, con la opción de VPN permanente de Android.
 - **Si solo quieres eso**, en la Bienvenida eliges «Solo quiero entrar a mi casa desde fuera» y la app se queda en lo justo.
 
-| VPN de Crewdeck en la app | Encendida, por el túnel |
+| La VPN, a un toque desde Inicio | Siempre encendida y avisos, en Ajustes |
 |---|---|
-| ![VPN de Crewdeck en la app](diseno/readme/imagenes/crewdeck-app-vpn-tel-2379954c4.png) | ![VPN de Crewdeck encendida](diseno/readme/imagenes/crewdeck-app-vpn-16891877c.png) |
+| ![VPN de casa encendida en la app](diseno/readme/imagenes/crewdeck-app-vpn-tel-2379954c4.png) | ![Ajustes de la app: panel, avisos y VPN](diseno/readme/imagenes/crewdeck-app-ajustes-24031a1f0.png) |
 
 ### 4. El panel en tu bolsillo
 Abre tu Crewdeck dentro de la app con tu usuario: chat con los agentes, aprobaciones y todo lo demás. Los **avisos de tus agentes llegan como notificaciones** («terminé», «necesito tu aprobación», «se cayó un contenedor»), y al tocarlas vas directo a esa sala. Tú eliges de qué salas y qué tipo de avisos.
+
+![El panel de Crewdeck dentro de la app](diseno/readme/imagenes/crewdeck-app-panel-24031b2c4.png)
 
 ### 5. Un equipo más de tu casa
 Ese teléfono o tablet que tienes en un cajón sigue sirviendo:

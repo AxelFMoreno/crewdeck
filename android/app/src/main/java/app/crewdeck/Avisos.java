@@ -103,6 +103,7 @@ public class Avisos extends Service {
                 int cod = c.getResponseCode();
                 if (cod == 401) { sinSesion(); return; }
                 if (cod != 200) throw new Exception("HTTP " + cod);
+                if (a.avisosPorEncender() && encenderEnServidor(servidor, ck)) a.avisosEncendidos();
                 estado = "Recibiendo";
                 espera = 5_000;
                 BufferedReader r = new BufferedReader(new InputStreamReader(c.getInputStream(), StandardCharsets.UTF_8));
@@ -122,6 +123,28 @@ public class Avisos extends Service {
             if (!seguir) return;
             try { Thread.sleep(espera); } catch (InterruptedException e) { return; }
             espera = Math.min(espera * 2, 120_000);
+        }
+    }
+
+    /**
+     * Que Crewdeck mande los avisos a este usuario (su preferencia «activo» del panel). Se hace una vez al activarlos en
+     * la app, y en cuanto hay sesión: si se activaron antes de iniciar sesión, antes no llegaba ninguno.
+     */
+    static boolean encenderEnServidor(String servidor, String ck) {
+        try {
+            HttpURLConnection c = (HttpURLConnection) new URL(servidor + "/api/yo/avisos").openConnection();
+            c.setRequestMethod("PUT");
+            c.setConnectTimeout(10_000);
+            c.setReadTimeout(10_000);
+            c.setDoOutput(true);
+            c.setRequestProperty("Cookie", ck);
+            c.setRequestProperty("Content-Type", "application/json");
+            c.getOutputStream().write("{\"activo\":true}".getBytes(StandardCharsets.UTF_8));
+            int cod = c.getResponseCode();
+            c.disconnect();
+            return cod == 200;
+        } catch (Exception e) {
+            return false;
         }
     }
 

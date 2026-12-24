@@ -56,8 +56,11 @@ final class Ajustes {
     String panelServidor() { return p.getString("panel_servidor", ""); }
     boolean panelAvisos() { return p.getBoolean("panel_avisos", false); }
     void ponerPanel(String servidor) { p.edit().putString("panel_servidor", servidor).apply(); }
-    void ponerAvisos(boolean si) { p.edit().putBoolean("panel_avisos", si).apply(); }
-    void quitarPanel() { p.edit().remove("panel_servidor").remove("panel_avisos").apply(); }
+    // Al activarlos se marca «por encender en el servidor»: el servicio de avisos lo hace en cuanto haya sesión.
+    void ponerAvisos(boolean si) { p.edit().putBoolean("panel_avisos", si).putBoolean("avisos_por_encender", si).apply(); }
+    boolean avisosPorEncender() { return p.getBoolean("avisos_por_encender", false); }
+    void avisosEncendidos() { p.edit().remove("avisos_por_encender").apply(); }
+    void quitarPanel() { p.edit().remove("panel_servidor").remove("panel_avisos").remove("avisos_por_encender").apply(); }
 
     // Crewdeck Lite (parte 3): este teléfono es el servidor. `servidor_red` = abierto a la red de casa.
     /** Qué eligió al abrir la app la primera vez: este teléfono como servidor (Lite) o ya tiene un Crewdeck. */

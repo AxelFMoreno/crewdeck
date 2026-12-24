@@ -46,6 +46,8 @@ final class Red {
             }
             return new Respuesta(codigo, j);
         } catch (Exception e) {
+            // Sin datos de la petición (ni ruta ni cuerpo): solo qué falló, para poder diagnosticarlo con adb logcat.
+            android.util.Log.w("Crewdeck", "Red: " + e);
             return new Respuesta(0, null);
         } finally {
             if (c != null) c.disconnect();

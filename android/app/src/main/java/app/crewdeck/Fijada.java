@@ -148,7 +148,8 @@ final class Fijada {
      * sobre lo que diga el servidor). Hace red: nunca en el hilo principal.
      */
     static String[] descubrir(Context c, String url, String huellaQr) {
-        String u = url.trim().replaceAll("/+$", "");
+        String u = conPuerto(url.trim().replaceAll("/+$", ""));
+        url = u;
         String esperada = valida(huellaQr) ? huellaQr : "";
         try {
             if (u.startsWith("http://")) {
@@ -166,6 +167,27 @@ final class Fijada {
             return new String[]{u, vista};
         } catch (Exception e) {
             return new String[]{url, ""};
+        }
+    }
+
+    /**
+     * Una dirección de casa sin puerto (IP privada, «.local» o un nombre sin punto) lleva el de Crewdeck, 8080: si no,
+     * el teléfono buscaría el 443 (o el 80), nadie respondería y solo diría «sin conexión». Con dominio (el túnel de
+     * Cloudflare, por ejemplo) se deja como está.
+     */
+    static String conPuerto(String url) {
+        try {
+            URI x = new URI(url);
+            String h = x.getHost();
+            if (h == null || x.getPort() > 0) return url;
+            String hl = h.toLowerCase();
+            boolean casa = hl.matches("(10|127)\\.\\d+\\.\\d+\\.\\d+|192\\.168\\.\\d+\\.\\d+|172\\.(1[6-9]|2\\d|3[01])\\.\\d+\\.\\d+")
+                    || hl.endsWith(".local") || !hl.contains(".") || hl.startsWith("[");
+            if (!casa) return url;
+            String resto = url.substring(url.indexOf(h) + h.length());
+            return url.substring(0, url.indexOf(h) + h.length()) + ":8080" + resto;
+        } catch (Exception e) {
+            return url;
         }
     }
 
@@ -192,6 +214,7 @@ final class Fijada {
             k.getResponseCode();
             return vista[0];
         } catch (Exception e) {
+            android.util.Log.w("Crewdeck", "Huella: " + e + (vista[0].isEmpty() ? "" : " (huella vista)"));
             return vista[0];
         } finally {
             if (k != null) k.disconnect();

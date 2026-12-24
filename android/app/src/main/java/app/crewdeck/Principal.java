@@ -464,8 +464,9 @@ public class Principal extends Activity {
         m.setPadding(dp(16), dp(16), dp(16), dp(16));
         m.setMinimumHeight(dp(120));
         m.addView(icono(ic, ACENTO2, 26));
-        View relleno = new View(this);
-        m.addView(relleno, new LinearLayout.LayoutParams(1, 0, 1f));
+        // Espacio fijo, no elástico: con peso, dentro del ScrollView (fillViewport) del teléfono en vertical la tarjeta se
+        // estiraba hasta llenar la pantalla y lo de abajo (Archivos, Este teléfono, avisos) quedaba fuera, sin poder llegar.
+        m.addView(new View(this), new LinearLayout.LayoutParams(1, dp(22)));
         m.addView(textoSin(titulo, 16, TINTA, true));
         TextView s = textoSin(sub, 13, colorSub, false);
         s.setPadding(0, dp(3), 0, 0);
@@ -502,8 +503,9 @@ public class Principal extends Activity {
         t.addView(d);
         EditText dir = campo("Dirección (http://192.168.0.10:8080)", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         String ps = !miServidor().isEmpty() ? miServidor() : a.servidor();
-        if (!ps.isEmpty()) dir.setText(ps);
+        if (!escritoDir.isEmpty()) dir.setText(escritoDir); else if (!ps.isEmpty()) dir.setText(ps);
         EditText cod = campo("Código (ABCD-2345)", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);
+        if (!escritoCod.isEmpty()) cod.setText(escritoCod);
         t.addView(dir);
         t.addView(cod);
         t.addView(boton("Conectar con código", true, v -> conectarFotos(dir.getText().toString(), cod.getText().toString())));
@@ -721,8 +723,9 @@ public class Principal extends Activity {
             caja.addView(texto("Respalda tus fotos y videos en tu carpeta personal de Crewdeck. En el panel: Ajustes → Mis dispositivos → «Conectar un teléfono», y apunta la cámara al código.", 14, SUAVE, false));
             EditText dir = campo("Dirección (http://192.168.0.10:8080)", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
             String ps = !a.panelServidor().isEmpty() ? a.panelServidor() : a.servidor();
-            if (!ps.isEmpty()) dir.setText(ps);
+            if (!escritoDir.isEmpty()) dir.setText(escritoDir); else if (!ps.isEmpty()) dir.setText(ps);
             EditText cod = campo("Código (ABCD-2345)", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);
+            if (!escritoCod.isEmpty()) cod.setText(escritoCod);
             caja.addView(dir);
             caja.addView(cod);
             caja.addView(boton("Conectar con código", false, v -> conectarFotos(dir.getText().toString(), cod.getText().toString())));
@@ -855,7 +858,14 @@ public class Principal extends Activity {
                 .show();
     }
 
-    private void conectarFotos(String servidor, String codigo) { conectarFotos(servidor, codigo, null); }
+    /** Lo último que la persona escribió en «Conectar»: si falla, los campos no se vacían al repintar. */
+    private String escritoDir = "", escritoCod = "";
+
+    private void conectarFotos(String servidor, String codigo) {
+        escritoDir = servidor == null ? "" : servidor.trim();
+        escritoCod = codigo == null ? "" : codigo.trim();
+        conectarFotos(servidor, codigo, null);
+    }
 
     private void conectarFotos(String servidor, String codigo, String huella) {
         String s0 = servidor == null ? "" : servidor.trim().replaceAll("/+$", "");
@@ -883,6 +893,7 @@ public class Principal extends Activity {
             h.post(() -> {
                 if (f.bien() && f.json != null && !f.json.optString("token").isEmpty()) {
                     JSONObject d = f.json.optJSONObject("dispositivo");
+                    escritoDir = ""; escritoCod = ""; verConectar = false;
                     Fotos.guardarConexion(this, s, f.json.optString("token"), d != null ? d.optString("nombre", yo) : yo);
                     Fotos.unirSubidas(this, f.json.optJSONArray("ya_subidas"));
                     JSONObject vpn = f.json.optJSONObject("vpn");
@@ -893,7 +904,9 @@ public class Principal extends Activity {
                     pintar();
                 } else {
                     pintar();
-                    if (estadoFotos != null) estadoFotos.setText(Idioma.t("No se pudo conectar: " + f.error()));
+                    if (estadoFotos != null) estadoFotos.setText(Idioma.t(f.codigo == 0
+                            ? "No se pudo conectar: el servidor no responde. Revisa la dirección y el puerto (normalmente :8080) y que estés en el wifi de casa."
+                            : "No se pudo conectar: " + f.error()));
                 }
             });
         }).start();
@@ -1355,7 +1368,18 @@ public class Principal extends Activity {
             caja.addView(boton("Abrir el panel", true, v -> startActivity(new Intent(this, Panel.class))));
             boolean on = a.panelAvisos();
             caja.addView(boton(on ? "Avisos en el teléfono: activados" : "Activar avisos en el teléfono", !on, v -> cambiarAvisos(!on)));
-            if (on) caja.addView(texto("Avisos: " + Avisos.estado + ". Qué avisos llegan se elige en el panel: Ajustes → Avisos.", 13, SUAVE, false));
+            if (on) {
+                TextView ea = texto("Avisos: " + Avisos.estado + ". Qué avisos llegan se elige en el panel: Ajustes → Avisos.", 13, SUAVE, false);
+                caja.addView(ea);
+                // El servicio cambia de estado solo (conectando, recibiendo…): se repinta mientras la línea esté en pantalla.
+                Runnable[] r = new Runnable[1];
+                r[0] = () -> {
+                    if (!ea.isAttachedToWindow()) return;
+                    ea.setText(Idioma.t("Avisos: " + Avisos.estado + ". Qué avisos llegan se elige en el panel: Ajustes → Avisos."));
+                    h.postDelayed(r[0], 2000);
+                };
+                h.postDelayed(r[0], 2000);
+            }
             caja.addView(boton("Usar otra dirección", false, v -> {
                 a.quitarPanel();
                 stopService(new Intent(this, Avisos.class));
@@ -1381,22 +1405,6 @@ public class Principal extends Activity {
             pintar();
             return;
         }
-        // Que Crewdeck mande los avisos a esta sesión (la preferencia del usuario).
-        String ck = Avisos.cookie(s);
-        new Thread(() -> {
-            try {
-                java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(s + "/api/yo/avisos").openConnection();
-                c.setRequestMethod("PUT");
-                c.setConnectTimeout(10_000);
-                c.setReadTimeout(10_000);
-                c.setDoOutput(true);
-                c.setRequestProperty("Cookie", ck);
-                c.setRequestProperty("Content-Type", "application/json");
-                c.getOutputStream().write("{\"activo\":true}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
-                c.getResponseCode();
-                c.disconnect();
-            } catch (Exception ignorar) { }
-        }).start();
         Avisos.arrancar(this);
         pintar();
     }
