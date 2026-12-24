@@ -1,0 +1,18 @@
+{
+  "name": "Crewdeck Chat",
+  "short_name": "Crewdeck Chat",
+  "description": "Las salas de Crewdeck: chatea con tus agentes y aprueba lo que piden.",
+  "id": "/chat",
+  "start_url": "/chat",
+  "scope": "/chat",
+  "display": "standalone",
+  "background_color": "#262624",
+  "theme_color": "#262624",
+  "lang": "es",
+  "icons": [
+    { "src": "/iconos/chat.svg", "sizes": "any", "type": "image/svg+xml" },
+    { "src": "/iconos/chat-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/iconos/chat-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "/iconos/chat-maskable.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

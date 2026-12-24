@@ -1,0 +1,32 @@
+[Unit]
+Description=Crewdeck: ayudante del sistema (discos, RAID, red, cortafuegos, SMB y portero de Docker; lista cerrada de acciones)
+Documentation=https://github.com/AxelFMoreno/crewdeck
+Before=crewdeck.service
+After=docker.socket docker.service
+
+[Service]
+Type=simple
+EnvironmentFile=-/etc/crewdeck/crewdeck.env
+ExecStart=/usr/local/bin/crewdeck ayudante
+Restart=on-failure
+RestartSec=3
+# Sin volcados de memoria: el ayudante tiene la llave de la bóveda y la lista de administradores.
+LimitCORE=0
+RuntimeDirectory=crewdeck-ayudante
+RuntimeDirectoryMode=0755
+# Corre como root para montar, formatear y leer SMART, pero sin red (IPAddressDeny, solo sockets locales) y solo con las capacidades necesarias.
+# Sin ProtectSystem, PrivateTmp ni PrivateNetwork a propósito: crearían un espacio de montajes propio y lo que monte no se vería fuera.
+NoNewPrivileges=true
+# CAP_SYS_PTRACE: el modo blindado lee /proc/<pid>/exe de quien abre un archivo protegido y pone kernel.yama.ptrace_scope=3.
+# CAP_IPC_LOCK: cryptsetup bloquea en memoria la llave de la bóveda (TPM).
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_SYS_RAWIO CAP_MKNOD CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_CHOWN CAP_FOWNER CAP_NET_ADMIN CAP_NET_RAW CAP_SYS_PTRACE CAP_IPC_LOCK
+IPAddressDeny=any
+# AF_ALG: cryptsetup comprueba los cifrados con la API de cifrado del kernel.
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_ALG
+RestrictRealtime=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

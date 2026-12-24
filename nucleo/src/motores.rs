@@ -1,0 +1,645 @@
+//! Encargo 63 (contrato en PLAN-FASE7 §63): más agentes en la sala, además de Claude Code.
+//!
+//! Cada motor dice cómo es su turno sin pantalla, cómo se lee su JSON por líneas y cómo se vincula su cuenta sin
+//! terminal. `agentes.rs` le pasa el turno al motor si el tipo es uno de estos; Claude y el agente de prueba siguen
+//! como estaban.
+//!
+//! - **Gemini CLI** (`@google/gemini-cli`): `gemini -p … --output-format stream-json --approval-mode yolo [--resume id]`.
+//!   Cuenta: clave de Google AI Studio (`GEMINI_API_KEY`) o cuenta de Google (enlace y código, `NO_BROWSER=true`).
+//! - **Codex** (`@openai/codex`): `codex exec [resume id] --json --dangerously-bypass-approvals-and-sandbox …`.
+//!   Cuenta: clave de API (`CODEX_API_KEY`, solo para `codex exec`) o cuenta de ChatGPT (`codex login --device-auth`).
+//!
+//! - **OpenCode** (`opencode-ai`, 63b): `opencode run --format json --auto -m <proveedor/modelo> [-s id] …`. Sin cuenta
+//!   propia: la persona elige un proveedor (Anthropic, OpenAI, Google u OpenRouter) con su clave y el modelo.
+//!   (La IA local del 64 llega cuando esté unido el #70.)
+//!
+//! - **Antigravity** (CLI `agy` de Google, 63c): `agy -p … --output-format stream-json --dangerously-skip-permissions
+//!   [--conversation id]`. Cuenta: clave de Google AI Studio (`GEMINI_API_KEY` y `"modelProvider": "gemini"` en sus
+//!   ajustes) o la cuenta de suscripción (`agy login --no-browser`: enlace y código que se pega de vuelta). Google no
+//!   ha aclarado si permite la suscripción desde programas como Crewdeck: la web lo avisa (decisión de Axel: las dos,
+//!   con el aviso). `agy` guarda la cuenta en el llavero del sistema; en el contenedor va en un gnome-keyring propio
+//!   (`agy-llavero`, en la imagen).
+//!
+//! Modo automático dentro del contenedor (decisión de Axel, 2026-12-21): el límite es el contenedor, y las aprobaciones
+//! de Crewdeck (VMs, `crewdeck-ssh`) se siguen pidiendo en la sala. Las claves se leen de un archivo 600 dentro del
+//! contenedor y solo pasan por variable de entorno a esa orden: nunca en argumentos, base de datos ni registro.
+
+use serde_json::Value;
+
+/// Archivo de la clave de API (el mismo que el token de Claude), en la cuenta del agente dentro de la bóveda.
+pub(crate) const ARCHIVO_CLAVE: &str = crate::agentes::ARCHIVO_TOKEN;
+
+pub(crate) struct Motor {
+    pub tipo: &'static str,
+    pub nombre: &'static str,
+    /// Dónde lee sus instrucciones.
+    pub reglas: &'static str,
+    /// Credenciales de la cuenta (inicio de sesión con enlace), si no es una clave.
+    pub credenciales: &'static str,
+    /// Dónde se saca la clave de API (se enseña en el formulario).
+    pub donde_clave: &'static str,
+    /// Cómo se llama la cuenta para la persona.
+    pub cuenta: &'static str,
+    /// La cuenta usa enlace + código que se pega de vuelta (Gemini) o enlace + código que se escribe allí (Codex).
+    pub pegar_codigo: bool,
+    /// Otros archivos que se borran al desvincular (además de la clave y `credenciales`).
+    pub borrar: &'static [&'static str],
+}
+
+pub(crate) const MOTORES: &[Motor] = &[
+    Motor {
+        tipo: "gemini",
+        nombre: "Gemini CLI",
+        reglas: "/home/agente/.gemini/GEMINI.md",
+        credenciales: "/home/agente/.gemini/oauth_creds.json",
+        donde_clave: "https://aistudio.google.com/apikey",
+        cuenta: "cuenta de Google",
+        pegar_codigo: true,
+        borrar: &[],
+    },
+    Motor {
+        tipo: "codex",
+        nombre: "Codex (ChatGPT)",
+        reglas: "/home/agente/.codex/AGENTS.md",
+        credenciales: "/home/agente/.codex/auth.json",
+        donde_clave: "https://platform.openai.com/api-keys",
+        cuenta: "cuenta de ChatGPT",
+        pegar_codigo: false,
+        borrar: &[],
+    },
+    Motor {
+        tipo: "opencode",
+        nombre: "OpenCode",
+        reglas: "/home/agente/.config/opencode/AGENTS.md",
+        // Sin cuenta propia: queda vinculado cuando hay modelo elegido (y su clave, que se prueba antes).
+        credenciales: ARCHIVO_MODELO,
+        donde_clave: "",
+        cuenta: "proveedor",
+        pegar_codigo: false,
+        borrar: &[ARCHIVO_PROVEEDOR],
+    },
+    Motor {
+        tipo: "antigravity",
+        nombre: "Antigravity",
+        reglas: "/home/agente/.gemini/AGENTS.md",
+        // `agy` guarda la cuenta en el llavero: esta marca la deja la orden de inicio de sesión al terminar bien.
+        credenciales: "/home/agente/.crewdeck-cuenta/cuenta-agy",
+        donde_clave: "https://aistudio.google.com/app/api-keys",
+        cuenta: "cuenta de Google (suscripción de Antigravity)",
+        pegar_codigo: true,
+        borrar: &["/home/agente/.local/share/keyrings/login.keyring", "/home/agente/.local/share/keyrings/crewdeck.keyring"],
+    },
+];
+
+/// Ajustes de Antigravity (`~/.gemini/antigravity-cli/settings.json`).
+pub(crate) const AJUSTES_AGY: &str = "/home/agente/.gemini/antigravity-cli/settings.json";
+
+/// OpenCode: el proveedor elegido y «proveedor/modelo» (los escribe el núcleo al vincular).
+pub(crate) const ARCHIVO_PROVEEDOR: &str = "/home/agente/.crewdeck-cuenta/proveedor";
+pub(crate) const ARCHIVO_MODELO: &str = "/home/agente/.crewdeck-cuenta/modelo";
+/// OpenCode con la IA local de Crewdeck: su configuración con el proveedor «crewdeck» (Ollama, API compatible con OpenAI).
+pub(crate) const ARCHIVO_OPENCODE: &str = "/home/agente/.config/opencode/opencode.json";
+pub(crate) const PROVEEDOR_IA_LOCAL: &str = "ia_local";
+
+/// La configuración de OpenCode para un Ollama: `base` es la dirección vista desde el contenedor del agente.
+pub(crate) fn opencode_ia_local(base: &str, modelo: &str) -> String {
+    let mut modelos = serde_json::Map::new();
+    modelos.insert(modelo.to_string(), serde_json::json!({ "name": modelo }));
+    serde_json::to_string_pretty(&serde_json::json!({
+        "$schema": "https://opencode.ai/config.json",
+        "provider": { "crewdeck": {
+            "npm": "@ai-sdk/openai-compatible",
+            "name": "IA local de Crewdeck",
+            "options": { "baseURL": format!("{}/v1", base.trim_end_matches('/')) },
+            "models": modelos,
+        } },
+    }))
+    .unwrap_or_default()
+}
+
+pub(crate) struct Proveedor {
+    pub id: &'static str,
+    pub nombre: &'static str,
+    /// Cómo empieza su clave.
+    pub prefijo: &'static str,
+    pub donde_clave: &'static str,
+    /// Un modelo de ejemplo (la persona escribe el que quiera; se prueba antes de guardar).
+    pub ejemplo: &'static str,
+}
+
+/// Proveedores de OpenCode con clave (lista cerrada: la variable de entorno de cada uno está fija en el guion).
+pub(crate) const PROVEEDORES: &[Proveedor] = &[
+    Proveedor { id: "anthropic", nombre: "Anthropic (Claude)", prefijo: "sk-ant-", donde_clave: "https://console.anthropic.com/settings/keys", ejemplo: "claude-sonnet-5-5" },
+    Proveedor { id: "openai", nombre: "OpenAI", prefijo: "sk-", donde_clave: "https://platform.openai.com/api-keys", ejemplo: "gpt-5" },
+    Proveedor { id: "google", nombre: "Google (Gemini)", prefijo: "AIza", donde_clave: "https://aistudio.google.com/apikey", ejemplo: "gemini-2.5-pro" },
+    Proveedor { id: "openrouter", nombre: "OpenRouter", prefijo: "sk-or-", donde_clave: "https://openrouter.ai/keys", ejemplo: "anthropic/claude-sonnet-5-5" },
+];
+
+pub(crate) fn proveedor(id: &str) -> Option<&'static Proveedor> {
+    PROVEEDORES.iter().find(|p| p.id == id)
+}
+
+/// El modelo que escribe la persona: letras, números y `. _ : / @ -`, sin empezar por guion ni barra.
+pub(crate) fn modelo_valido(m: &str) -> bool {
+    (1..=100).contains(&m.len()) && !m.starts_with(['-', '/']) && !m.contains("..") && m.chars().all(|c| c.is_ascii_alphanumeric() || "._:/@-".contains(c))
+}
+
+/// «proveedor/modelo» para `-m` (sin repetir el proveedor si ya lo escribió).
+pub(crate) fn modelo_completo(prov: &str, m: &str) -> String {
+    let m = m.trim();
+    match m.strip_prefix(prov).and_then(|r| r.strip_prefix('/')) {
+        Some(r) if !r.is_empty() => format!("{prov}/{r}"),
+        _ => format!("{prov}/{m}"),
+    }
+}
+
+pub(crate) fn de(tipo: &str) -> Option<&'static Motor> {
+    MOTORES.iter().find(|m| m.tipo == tipo)
+}
+
+/// ¿Parece una clave de API de ese servicio? (Formato, sin espacios; se comprueba de verdad con un turno mínimo.)
+pub(crate) fn clave_valida(tipo: &str, k: &str) -> bool {
+    let ok = (20..=400).contains(&k.len()) && k.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
+    ok && match tipo {
+        "gemini" | "antigravity" => k.starts_with("AIza"),
+        "codex" => k.starts_with("sk-"),
+        _ => false,
+    }
+}
+
+/// La clave de un proveedor de OpenCode (la de OpenAI no puede ser de Anthropic ni de OpenRouter).
+pub(crate) fn clave_de_proveedor(prov: &str, k: &str) -> bool {
+    let ok = (20..=400).contains(&k.len()) && k.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
+    ok && proveedor(prov).is_some_and(|p| k.starts_with(p.prefijo)) && !(prov == "openai" && (k.starts_with("sk-ant-") || k.starts_with("sk-or-")))
+}
+
+/// Sesión que se puede pasar a `--resume` (lo que devolvió el propio CLI).
+fn sesion_valida(s: &str) -> bool {
+    !s.is_empty() && s.len() < 100 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// La orden del turno (el texto llega como `$1`, nunca dentro del guion).
+pub(crate) fn guion(tipo: &str, sesion: Option<&str>) -> Option<String> {
+    let s = sesion.filter(|s| sesion_valida(s));
+    match tipo {
+        // Con clave, GEMINI_API_KEY; sin ella, la cuenta de Google ya guardada (settings.json dice cuál).
+        "gemini" => Some(format!(
+            "umask 002; K=\"$(cat {ARCHIVO_CLAVE} 2>/dev/null)\"; [ -n \"$K\" ] && export GEMINI_API_KEY=\"$K\"; unset K; exec gemini -p \"$1\" --output-format stream-json --approval-mode yolo{}",
+            s.map(|s| format!(" --resume {s}")).unwrap_or_default()
+        )),
+        "codex" => Some(format!(
+            "umask 002; K=\"$(cat {ARCHIVO_CLAVE} 2>/dev/null)\"; [ -n \"$K\" ] && export CODEX_API_KEY=\"$K\"; unset K; exec codex exec{} --json --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox \"$1\"",
+            s.map(|s| format!(" resume {s}")).unwrap_or_default()
+        )),
+        // La variable de la clave sale de una lista fija según el proveedor; el modelo va entre comillas.
+        "opencode" => Some(format!(
+            "umask 002; K=\"$(cat {ARCHIVO_CLAVE} 2>/dev/null)\"; P=\"$(cat {ARCHIVO_PROVEEDOR} 2>/dev/null)\"; M=\"$(cat {ARCHIVO_MODELO} 2>/dev/null)\"; \
+             case \"$P\" in anthropic) export ANTHROPIC_API_KEY=\"$K\";; openai) export OPENAI_API_KEY=\"$K\";; google) export GOOGLE_GENERATIVE_AI_API_KEY=\"$K\";; openrouter) export OPENROUTER_API_KEY=\"$K\";; esac; unset K; \
+             exec opencode run --format json --auto -m \"$M\"{} \"$1\"",
+            s.map(|s| format!(" -s {s}")).unwrap_or_default()
+        )),
+        // agy-llavero: el CLI dentro de una sesión de D-Bus con el llavero del contenedor abierto (ver la imagen).
+        "antigravity" => Some(format!(
+            "umask 002; K=\"$(cat {ARCHIVO_CLAVE} 2>/dev/null)\"; [ -n \"$K\" ] && export GEMINI_API_KEY=\"$K\"; unset K; exec agy-llavero -p \"$1\" --output-format stream-json --dangerously-skip-permissions --print-timeout 15m{}",
+            s.map(|s| format!(" --conversation {s}")).unwrap_or_default()
+        )),
+        _ => None,
+    }
+}
+
+/// Lo que se va sacando del JSON por líneas de un turno.
+#[derive(Default, Debug)]
+pub(crate) struct Lectura {
+    pub texto: String,
+    pub sesion: Option<String>,
+    pub pasos: Vec<String>,
+    pub error: Option<String>,
+    pub terminado: bool,
+    pub tokens: u64,
+    /// Lo que dice el propio CLI que costó (OpenCode lo calcula con los precios del proveedor).
+    pub coste: f64,
+}
+
+fn corto(s: &str, n: usize) -> String {
+    s.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim().chars().take(n).collect()
+}
+
+/// Una línea legible para una herramienta («Shell: ls -la»).
+fn paso(nombre: &str, detalle: &str) -> String {
+    let d = corto(detalle, 160);
+    if d.is_empty() { nombre.to_string() } else { format!("{nombre}: {d}") }
+}
+
+/// Lee una línea del JSON del motor. Devuelve el paso nuevo (para avisar en la sala), si lo hay.
+pub(crate) fn leer(tipo: &str, v: &Value, l: &mut Lectura) -> Option<String> {
+    match tipo {
+        "gemini" => leer_gemini(v, l),
+        "codex" => leer_codex(v, l),
+        "opencode" => leer_opencode(v, l),
+        "antigravity" => leer_agy(v, l),
+        _ => None,
+    }
+}
+
+/// Antigravity: `event` = init | step_update | result.
+fn leer_agy(v: &Value, l: &mut Lectura) -> Option<String> {
+    let ev = v["event"].as_str()?;
+    let c = v[ev]["conversation_id"].as_str().or(v["conversation_id"].as_str());
+    if let Some(c) = c.filter(|c| sesion_valida(c)) {
+        l.sesion = Some(c.to_string());
+    }
+    match ev {
+        "step_update" => {
+            let p = &v["step_update"];
+            match p["step_type"].as_str()? {
+                "agent_response" => {
+                    l.texto.push_str(p["text_delta"].as_str().unwrap_or(""));
+                    None
+                }
+                // Una vez por herramienta, al terminar (con sus parámetros).
+                "tool" if p["state"] == "DONE" => {
+                    let i = &p["tool_info"];
+                    let par = &i["parameters"];
+                    let det = ["Description", "CommandLine", "TargetFile", "AbsolutePath", "Path", "Query", "Url", "SearchPath"]
+                        .iter()
+                        .find_map(|k| par[*k].as_str())
+                        .or_else(|| par.as_object().and_then(|o| o.values().find_map(|x| x.as_str())))
+                        .unwrap_or("");
+                    Some(paso(p["tool_name"].as_str().or(i["name"].as_str()).unwrap_or("Herramienta"), det))
+                }
+                _ => None,
+            }
+        }
+        "result" => {
+            let r = &v["result"];
+            l.terminado = true;
+            // La respuesta entera del turno (los trozos de antes pueden quedarse cortos).
+            if let Some(t) = r["response"].as_str().filter(|t| !t.is_empty()) {
+                l.texto = t.to_string();
+            }
+            if r["status"] != "SUCCESS" {
+                let e = &r["error"];
+                let m = e.as_str().or(e["message"].as_str()).map(String::from).unwrap_or_else(|| format!("Antigravity terminó con {}", r["status"].as_str().unwrap_or("error")));
+                l.error = Some(corto(&m, 400));
+            }
+            let u = &r["usage"];
+            l.tokens = u["total_tokens"].as_u64().unwrap_or_else(|| ["input_tokens", "output_tokens", "thinking_tokens"].iter().map(|k| u[*k].as_u64().unwrap_or(0)).sum());
+            None
+        }
+        _ => None,
+    }
+}
+
+fn leer_opencode(v: &Value, l: &mut Lectura) -> Option<String> {
+    if let Some(s) = v["sessionID"].as_str().filter(|s| sesion_valida(s)) {
+        l.sesion = Some(s.to_string());
+    }
+    let p = &v["part"];
+    match v["type"].as_str()? {
+        // Cada «text» trae solo lo nuevo de esa parte.
+        "text" => {
+            l.texto.push_str(p["text"].as_str().unwrap_or(""));
+            None
+        }
+        "tool_use" => {
+            let i = &p["state"]["input"];
+            let det = ["description", "command", "filePath", "path", "pattern", "url", "query"].iter().find_map(|k| i[*k].as_str()).unwrap_or("");
+            Some(paso(p["tool"].as_str().unwrap_or("Herramienta"), det))
+        }
+        "step_finish" => {
+            l.terminado = true;
+            let t = &p["tokens"];
+            l.tokens += t["input"].as_u64().unwrap_or(0) + t["output"].as_u64().unwrap_or(0) + t["reasoning"].as_u64().unwrap_or(0);
+            l.coste += p["cost"].as_f64().unwrap_or(0.0);
+            None
+        }
+        "error" => {
+            let e = &v["error"];
+            let m = e["message"].as_str().or(e["data"]["message"].as_str()).or(e["name"].as_str()).unwrap_or("error");
+            l.error = Some(corto(m, 400));
+            None
+        }
+        _ => None,
+    }
+}
+
+fn leer_gemini(v: &Value, l: &mut Lectura) -> Option<String> {
+    match v["type"].as_str()? {
+        "init" => {
+            l.sesion = v["session_id"].as_str().filter(|s| sesion_valida(s)).map(String::from);
+            None
+        }
+        "message" if v["role"] == "assistant" => {
+            let t = v["content"].as_str().unwrap_or("");
+            // Con «delta» llegan trozos seguidos; sin él, el mensaje entero (el último es la respuesta).
+            if v["delta"] == true { l.texto.push_str(t) } else { l.texto = t.to_string() }
+            None
+        }
+        "tool_use" => {
+            let p = &v["parameters"];
+            let det = ["description", "command", "file_path", "absolute_path", "path", "pattern", "url", "query"].iter().find_map(|k| p[*k].as_str()).unwrap_or("");
+            Some(paso(v["tool_name"].as_str().unwrap_or("Herramienta"), det))
+        }
+        "error" => {
+            if v["severity"] != "warning" {
+                l.error = Some(corto(v["message"].as_str().unwrap_or("error"), 400));
+            }
+            None
+        }
+        "result" => {
+            l.terminado = true;
+            if v["status"] != "success" && l.error.is_none() {
+                l.error = Some(corto(v["error"]["message"].as_str().or(v["message"].as_str()).unwrap_or("Gemini no terminó bien"), 400));
+            }
+            l.tokens = v["stats"]["total_tokens"].as_u64().unwrap_or(0);
+            None
+        }
+        _ => None,
+    }
+}
+
+fn leer_codex(v: &Value, l: &mut Lectura) -> Option<String> {
+    match v["type"].as_str()? {
+        "thread.started" => {
+            l.sesion = v["thread_id"].as_str().filter(|s| sesion_valida(s)).map(String::from);
+            None
+        }
+        "item.started" | "item.completed" => {
+            let it = &v["item"];
+            match (v["type"].as_str(), it["type"].as_str()?) {
+                (Some("item.completed"), "agent_message") => {
+                    l.texto = it["text"].as_str().unwrap_or("").to_string();
+                    None
+                }
+                (Some("item.started"), "command_execution") => Some(paso("Shell", it["command"].as_str().unwrap_or(""))),
+                (Some("item.completed"), "file_change") => {
+                    let rutas: Vec<&str> = it["changes"].as_array().into_iter().flatten().filter_map(|c| c["path"].as_str()).take(3).collect();
+                    Some(paso("Editar", &rutas.join(", ")))
+                }
+                (Some("item.started"), "mcp_tool_call") => Some(paso(it["tool"].as_str().unwrap_or("Herramienta"), it["server"].as_str().unwrap_or(""))),
+                (Some("item.started"), "web_search") => Some(paso("Buscar en la web", it["query"].as_str().unwrap_or(""))),
+                (Some("item.completed"), "error") => {
+                    l.error = Some(corto(it["message"].as_str().unwrap_or("error"), 400));
+                    None
+                }
+                _ => None,
+            }
+        }
+        "turn.completed" => {
+            l.terminado = true;
+            let u = &v["usage"];
+            l.tokens = u["input_tokens"].as_u64().unwrap_or(0) + u["output_tokens"].as_u64().unwrap_or(0);
+            None
+        }
+        "turn.failed" => {
+            l.terminado = true;
+            l.error = Some(corto(v["error"]["message"].as_str().unwrap_or("Codex no terminó bien"), 400));
+            None
+        }
+        "error" => {
+            l.error = Some(corto(v["message"].as_str().unwrap_or("error"), 400));
+            None
+        }
+        _ => None,
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Iniciar sesión con la cuenta (en un PTY, como `claude setup-token`; ver acceso_agente.rs)
+// ---------------------------------------------------------------------------------------------
+
+/// La orden de inicio de sesión dentro del contenedor.
+pub(crate) fn orden_cuenta(tipo: &str) -> Option<Vec<&'static str>> {
+    match tipo {
+        // Un turno mínimo: sin credenciales guardadas, con NO_BROWSER pide el código del enlace y luego contesta.
+        "gemini" => Some(vec!["env", "NO_BROWSER=true", "gemini", "-p", "Responde solo: listo", "--output-format", "text"]),
+        "codex" => Some(vec!["codex", "login", "--device-auth"]),
+        // La marca solo si el inicio de sesión terminó bien (la cuenta queda en el llavero, no en un archivo).
+        "antigravity" => Some(vec!["sh", "-c", "agy-llavero login --no-browser && echo ok > /home/agente/.crewdeck-cuenta/cuenta-agy"]),
+        _ => None,
+    }
+}
+
+/// `settings.json` de Antigravity: con clave, `modelProvider: gemini` (si no, usa la cuenta). Sin preguntas: el
+/// límite es el contenedor (decisión de Axel), y la carpeta de trabajo de confianza.
+pub(crate) fn ajustes_agy(con_clave: bool) -> String {
+    let mut v = serde_json::json!({
+        "toolPermission": "always-proceed",
+        "trustedWorkspaces": ["/home/agente/trabajo"],
+        "showTips": false,
+        "showFeedbackSurvey": false,
+        "disableSlashCommands": true,
+    });
+    if con_clave {
+        v["modelProvider"] = serde_json::json!("gemini");
+    }
+    v.to_string()
+}
+
+/// `settings.json` de Gemini según la manera de entrar (sin clave: la cuenta de Google).
+pub(crate) fn ajustes_gemini(con_clave: bool) -> String {
+    let tipo = if con_clave { "gemini-api-key" } else { "oauth-personal" };
+    serde_json::json!({
+        "general": { "disableAutoUpdate": true, "disableUpdateNag": true },
+        "privacy": { "usageStatisticsEnabled": false },
+        "security": { "folderTrust": { "enabled": false }, "auth": { "selectedType": tipo } },
+    })
+    .to_string()
+}
+
+fn limpio(u: &str) -> bool {
+    u.len() < 2000 && u.chars().all(|c| c.is_ascii_graphic() && !"\"'<>\\`".contains(c))
+}
+
+/// El enlace de inicio de sesión que enseña el CLI (texto de la pantalla), solo de las páginas de ese servicio.
+pub(crate) fn enlace_de(tipo: &str, pantalla: &str) -> Option<String> {
+    let hosts: &[&str] = match tipo {
+        "gemini" | "antigravity" => &["accounts.google.com"],
+        "codex" => &["auth.openai.com"],
+        _ => return None,
+    };
+    pantalla.split_whitespace().rev().find_map(|p| {
+        let p = p.trim_end_matches(['.', ',', ')']);
+        let r = p.strip_prefix("https://")?;
+        let host = r.split(['/', '?', '#']).next().unwrap_or("");
+        (hosts.contains(&host) && limpio(p)).then(|| p.to_string())
+    })
+}
+
+/// El código de dispositivo de Codex (p. ej. «ABCD-12345»): letras mayúsculas y números con un guion.
+pub(crate) fn codigo_dispositivo(pantalla: &str) -> Option<String> {
+    pantalla.split(|c: char| c.is_whitespace() || c == '«' || c == '»' || c == '"').rev().find_map(|p| {
+        let (a, b) = p.split_once('-')?;
+        let ok = |x: &str, n: std::ops::RangeInclusive<usize>| n.contains(&x.len()) && x.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit());
+        (ok(a, 4..=5) && ok(b, 4..=6) && !b.contains('-') && p.chars().any(|c| c.is_ascii_uppercase())).then(|| p.to_string())
+    })
+}
+
+/// El CLI dijo que no (código rechazado, cuenta sin permiso…).
+pub(crate) fn fallo_cuenta(pantalla: &str) -> bool {
+    let t = pantalla.to_lowercase();
+    ["invalid_grant", "failed to login", "error logging in", "authentication failed", "device code login is not enabled", "access_denied"].iter().any(|x| t.contains(x))
+}
+
+#[cfg(test)]
+mod pruebas {
+    use super::*;
+    use serde_json::json;
+
+    fn leer_todo(tipo: &str, lineas: &[Value]) -> (Lectura, Vec<String>) {
+        let mut l = Lectura::default();
+        let pasos = lineas.iter().filter_map(|v| leer(tipo, v, &mut l)).collect();
+        (l, pasos)
+    }
+
+    #[test]
+    fn turno_de_gemini() {
+        let (l, pasos) = leer_todo("gemini", &[
+            json!({"type":"init","timestamp":"t","session_id":"9f1c2b7e-1111-2222-3333-444455556666","model":"gemini-2.5-pro"}),
+            json!({"type":"message","role":"user","content":"hola"}),
+            json!({"type":"tool_use","tool_name":"run_shell_command","tool_id":"t1","parameters":{"command":"free -h\nmás","description":"Ver memoria libre"}}),
+            json!({"type":"tool_result","tool_id":"t1","status":"success","output":"..."}),
+            json!({"type":"message","role":"assistant","content":"Tienes ","delta":true}),
+            json!({"type":"message","role":"assistant","content":"4 GB libres.","delta":true}),
+            json!({"type":"result","status":"success","stats":{"total_tokens":1234,"input_tokens":1000,"output_tokens":234}}),
+        ]);
+        assert_eq!(l.sesion.as_deref(), Some("9f1c2b7e-1111-2222-3333-444455556666"));
+        assert_eq!(pasos, vec!["run_shell_command: Ver memoria libre"]);
+        assert_eq!(l.texto, "Tienes 4 GB libres.");
+        assert!(l.terminado && l.error.is_none());
+        assert_eq!(l.tokens, 1234);
+        let (l, _) = leer_todo("gemini", &[json!({"type":"error","severity":"error","message":"API key not valid. Please pass a valid API key."}), json!({"type":"result","status":"error"})]);
+        assert_eq!(l.error.as_deref(), Some("API key not valid. Please pass a valid API key."));
+    }
+
+    #[test]
+    fn turno_de_codex() {
+        let (l, pasos) = leer_todo("codex", &[
+            json!({"type":"thread.started","thread_id":"0199a213-81c0-7800-8aa1-bbab2a035a53"}),
+            json!({"type":"turn.started"}),
+            json!({"type":"item.started","item":{"id":"item_1","type":"command_execution","command":"bash -lc ls","status":"in_progress"}}),
+            json!({"type":"item.completed","item":{"id":"item_1","type":"command_execution","command":"bash -lc ls","exit_code":0,"status":"completed"}}),
+            json!({"type":"item.completed","item":{"id":"item_2","type":"file_change","changes":[{"path":"notas.md","kind":"update"}],"status":"completed"}}),
+            json!({"type":"item.completed","item":{"id":"item_3","type":"agent_message","text":"Listo: actualicé notas.md."}}),
+            json!({"type":"turn.completed","usage":{"input_tokens":24763,"cached_input_tokens":24448,"output_tokens":122}}),
+        ]);
+        assert_eq!(l.sesion.as_deref(), Some("0199a213-81c0-7800-8aa1-bbab2a035a53"));
+        assert_eq!(pasos, vec!["Shell: bash -lc ls", "Editar: notas.md"]);
+        assert_eq!(l.texto, "Listo: actualicé notas.md.");
+        assert!(l.terminado && l.error.is_none());
+        assert_eq!(l.tokens, 24885);
+        let (l, _) = leer_todo("codex", &[json!({"type":"turn.failed","error":{"message":"You've hit your usage limit."}})]);
+        assert_eq!(l.error.as_deref(), Some("You've hit your usage limit."));
+    }
+
+    #[test]
+    fn guiones_sin_texto_dentro() {
+        let g = guion("gemini", Some("9f1c2b7e-1111")).unwrap();
+        assert!(g.contains("--resume 9f1c2b7e-1111") && g.contains("\"$1\"") && g.contains("--approval-mode yolo"));
+        let c = guion("codex", Some("0199a213-81c0")).unwrap();
+        assert!(c.contains("exec resume 0199a213-81c0 --json") && c.contains("CODEX_API_KEY"));
+        // Una sesión rara no se pasa (iría al guion).
+        assert!(!guion("codex", Some("x; rm -rf /")).unwrap().contains("resume"));
+        assert!(!guion("gemini", None).unwrap().contains("--resume"));
+        assert!(guion("claude", None).is_none());
+    }
+
+    #[test]
+    fn antigravity() {
+        let g = guion("antigravity", Some("0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0")).unwrap();
+        assert!(g.contains("exec agy-llavero -p \"$1\" --output-format stream-json --dangerously-skip-permissions") && g.contains("--conversation 0b1c2d3e-4f50") && g.contains("GEMINI_API_KEY"));
+        assert!(!guion("antigravity", Some("x y")).unwrap().contains("--conversation"));
+        let ev = [
+            json!({"event":"init","conversation_id":"0b1c2d3e-aaaa","init":{"cwd":"/home/agente/trabajo","permission_mode":"always-proceed"}}),
+            json!({"event":"step_update","step_update":{"conversation_id":"0b1c2d3e-aaaa","step_index":1,"state":"ACTIVE","step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","parameters":{"CommandLine":"ls"}}}}),
+            json!({"event":"step_update","step_update":{"conversation_id":"0b1c2d3e-aaaa","step_index":1,"state":"DONE","step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","parameters":{"CommandLine":"ls -la"},"output":"x"}}}),
+            json!({"event":"step_update","step_update":{"conversation_id":"0b1c2d3e-aaaa","step_index":2,"state":"ACTIVE","step_type":"agent_response","text_delta":"Hola"}}),
+            json!({"event":"result","result":{"conversation_id":"0b1c2d3e-aaaa","status":"SUCCESS","response":"Hola, Axel.","usage":{"input_tokens":50,"output_tokens":7,"total_tokens":60}}}),
+        ];
+        let (l, pasos) = leer_todo("antigravity", &ev);
+        assert_eq!(pasos, vec!["run_command: ls -la"]);
+        assert_eq!((l.texto.as_str(), l.sesion.as_deref(), l.tokens, l.terminado, l.error.is_none()), ("Hola, Axel.", Some("0b1c2d3e-aaaa"), 60, true, true));
+        let (l, _) = leer_todo("antigravity", &[json!({"event":"result","result":{"status":"ERROR","error":{"type":"auth","message":"authentication required"}}})]);
+        assert_eq!(l.error.as_deref(), Some("authentication required"));
+        // Tal cual lo da agy 1.6.2 sin cuenta (VM, 22-dic): el error es texto y la conversación viene vacía.
+        let real = json!({"event":"result","result":{"conversation_id":"","status":"ERROR","response":"","error":"authentication failed or timed out","duration_seconds":0,"num_turns":0,"usage":{"input_tokens":0,"output_tokens":0,"thinking_tokens":0,"cache_read_tokens":0,"total_tokens":0},"finished_reason":"error"}});
+        let (l, _) = leer_todo("antigravity", &[real]);
+        assert_eq!((l.error.as_deref(), l.sesion.as_deref(), l.terminado), (Some("authentication failed or timed out"), None, true));
+        assert!(clave_valida("antigravity", "AIzaSyA0123456789abcdefghij") && !clave_valida("antigravity", "sk-0123456789abcdefghijkl"));
+        assert!(ajustes_agy(true).contains("\"modelProvider\":\"gemini\"") && !ajustes_agy(false).contains("modelProvider") && ajustes_agy(false).contains("always-proceed"));
+        assert_eq!(enlace_de("antigravity", "Visit https://accounts.google.com/o/oauth2/auth?x=1 and paste").as_deref(), Some("https://accounts.google.com/o/oauth2/auth?x=1"));
+        assert!(orden_cuenta("antigravity").unwrap().join(" ").contains("login --no-browser && echo ok >"));
+    }
+
+    #[test]
+    fn opencode_con_ia_local() {
+        let v: serde_json::Value = serde_json::from_str(&opencode_ia_local("http://crewdeck-ollama:11434/", "llama3.2:3b")).unwrap();
+        assert_eq!(v["provider"]["crewdeck"]["options"]["baseURL"], "http://crewdeck-ollama:11434/v1");
+        assert_eq!(v["provider"]["crewdeck"]["npm"], "@ai-sdk/openai-compatible");
+        assert_eq!(v["provider"]["crewdeck"]["models"]["llama3.2:3b"]["name"], "llama3.2:3b");
+    }
+
+    #[test]
+    fn opencode() {
+        let g = guion("opencode", Some("ses_3f9a1b2c")).unwrap();
+        assert!(g.contains("-s ses_3f9a1b2c") && g.contains("--format json --auto -m \"$M\"") && g.ends_with("\"$1\"") && !g.contains('\n'));
+        assert!(g.contains("anthropic) export ANTHROPIC_API_KEY=") && g.contains("openrouter) export OPENROUTER_API_KEY="));
+        assert!(!guion("opencode", Some("ses_1 ; reboot")).unwrap().contains("-s "));
+        let mut l = Lectura::default();
+        let ev = [
+            json!({"type":"step_start","sessionID":"ses_abc123","part":{"type":"step-start"}}),
+            json!({"type":"tool_use","sessionID":"ses_abc123","part":{"type":"tool","tool":"bash","state":{"status":"completed","input":{"command":"ls -la\nmás","description":"Ver la carpeta"}}}}),
+            json!({"type":"text","sessionID":"ses_abc123","part":{"type":"text","text":"Hola, "}}),
+            json!({"type":"text","sessionID":"ses_abc123","part":{"type":"text","text":"Axel."}}),
+            json!({"type":"step_finish","sessionID":"ses_abc123","part":{"type":"step-finish","reason":"stop","cost":0.0123,"tokens":{"input":100,"output":20,"reasoning":5,"cache":{"read":0,"write":0}}}}),
+        ];
+        let pasos: Vec<String> = ev.iter().filter_map(|v| leer("opencode", v, &mut l)).collect();
+        assert_eq!(pasos, vec!["bash: Ver la carpeta"]);
+        assert_eq!((l.texto.as_str(), l.sesion.as_deref(), l.tokens, l.terminado), ("Hola, Axel.", Some("ses_abc123"), 125, true));
+        assert!((l.coste - 0.0123).abs() < 1e-9);
+        leer("opencode", &json!({"type":"error","sessionID":"","error":{"name":"ProviderAuthError","data":{"message":"invalid x-api-key"}}}), &mut l);
+        assert_eq!(l.error.as_deref(), Some("invalid x-api-key"));
+        assert!(clave_de_proveedor("anthropic", "sk-ant-api03-0123456789abcdef") && !clave_de_proveedor("openai", "sk-ant-api03-0123456789abcdef"));
+        assert!(clave_de_proveedor("openrouter", "sk-or-v1-0123456789abcdef") && !clave_de_proveedor("openai", "sk-or-v1-0123456789abcdef"));
+        assert!(clave_de_proveedor("google", "AIzaSyA0123456789abcdefghij") && !clave_de_proveedor("ollama", "sk-0123456789abcdefghijkl"));
+        assert_eq!(modelo_completo("anthropic", "claude-sonnet-5-5"), "anthropic/claude-sonnet-5-5");
+        assert_eq!(modelo_completo("anthropic", "anthropic/claude-sonnet-5-5"), "anthropic/claude-sonnet-5-5");
+        assert_eq!(modelo_completo("openrouter", "anthropic/claude-sonnet-5-5"), "openrouter/anthropic/claude-sonnet-5-5");
+        for m in ["gpt-5", "anthropic/claude-sonnet-5-5", "qwen3:8b", "x@latest"] {
+            assert!(modelo_valido(m), "{m}");
+        }
+        for m in ["", "-m x", "/etc", "a b", "a;b", "a\"b", "../x", "$(x)", &"a".repeat(101)] {
+            assert!(!modelo_valido(m), "{m}");
+        }
+    }
+
+    #[test]
+    fn claves() {
+        assert!(clave_valida("gemini", &format!("AIza{}", "x".repeat(35))));
+        assert!(!clave_valida("gemini", "sk-proj-abcdefghijklmnopqrstuvwxyz"));
+        assert!(clave_valida("codex", "sk-proj-abcdefghijklmnopqrstuvwxyz_0123"));
+        assert!(!clave_valida("codex", "sk-con espacio-abcdefghijklmnopq"));
+        assert!(!clave_valida("codex", "sk-corta"));
+    }
+
+    #[test]
+    fn enlaces_y_codigos() {
+        let p = "Welcome to Codex\n1. Open this link in your browser and sign in to your account\n   https://auth.openai.com/codex/device\n2. Enter this one-time code (expires in 15 minutes)\n   ABCD-12345\n";
+        assert_eq!(enlace_de("codex", p).as_deref(), Some("https://auth.openai.com/codex/device"));
+        assert_eq!(codigo_dispositivo(p).as_deref(), Some("ABCD-12345"));
+        assert!(enlace_de("gemini", p).is_none());
+        let g = "Please visit the following URL to authorize the application:\n\nhttps://accounts.google.com/o/oauth2/v2/auth?redirect_uri=https%3A%2F%2Fcodeassist.google.com%2Fauthcode&code_challenge=x\n\nEnter the authorization code:";
+        assert!(enlace_de("gemini", g).unwrap().starts_with("https://accounts.google.com/o/oauth2/v2/auth?"));
+        for malo in ["https://accounts.google.com.malo.com/x", "http://accounts.google.com/x", "https://malo.com/accounts.google.com"] {
+            assert!(enlace_de("gemini", malo).is_none(), "{malo}");
+        }
+        assert!(codigo_dispositivo("node-22 bookworm-slim gemini-cli").is_none());
+        assert!(fallo_cuenta("Error: Device code login is not enabled for this workspace"));
+    }
+
+    #[test]
+    fn ajustes_de_gemini() {
+        assert!(ajustes_gemini(true).contains("gemini-api-key"));
+        assert!(ajustes_gemini(false).contains("oauth-personal"));
+    }
+}

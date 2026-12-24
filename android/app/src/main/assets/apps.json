@@ -1,0 +1,60 @@
+{
+  "apps": [
+    {
+      "id": "dufs",
+      "nombre": "Dufs",
+      "descripcion": "Tus archivos por web y WebDAV, con usuario y contraseña.",
+      "icono": "i-carpeta",
+      "tamano": 10000000,
+      "puerto": 5000,
+      "opciones": [
+        { "id": "usuario", "nombre": "Usuario", "tipo": "texto", "obligatoria": true },
+        { "id": "contrasena", "nombre": "Contraseña", "tipo": "secreto", "obligatoria": true }
+      ],
+      "paquetes": ["dufs"],
+      "orden": ["/usr/bin/dufs", "-A", "-b", "0.0.0.0", "-p", "{puerto}", "/datos"],
+      "entorno": { "DUFS_AUTH": "{usuario}:{contrasena}@/:rw" }
+    },
+    {
+      "id": "syncthing",
+      "nombre": "Syncthing",
+      "descripcion": "Mantiene carpetas iguales entre tus equipos.",
+      "icono": "i-sedes",
+      "tamano": 45000000,
+      "puerto": 8384,
+      "opciones": [
+        { "id": "usuario", "nombre": "Usuario", "tipo": "texto", "obligatoria": true },
+        { "id": "contrasena", "nombre": "Contraseña", "tipo": "secreto", "obligatoria": true }
+      ],
+      "paquetes": ["syncthing"],
+      "preparar": {
+        "orden": ["/usr/bin/syncthing", "generate", "--home=/datos/.syncthing", "--gui-user={usuario}", "--gui-password=-"],
+        "entrada": "{contrasena}"
+      },
+      "orden": ["/usr/bin/syncthing", "serve", "--home=/datos/.syncthing", "--gui-address=http://0.0.0.0:{puerto}", "--no-browser", "--no-restart", "--no-upgrade"],
+      "entorno": { "HOME": "/datos" }
+    },
+    {
+      "id": "navidrome",
+      "nombre": "Navidrome",
+      "descripcion": "Tu música desde cualquier app compatible con Subsonic. Se entra con el usuario «admin».",
+      "icono": "i-volumen",
+      "tamano": 230000000,
+      "puerto": 4533,
+      "opciones": [
+        { "id": "contrasena", "nombre": "Contraseña de «admin»", "tipo": "secreto", "obligatoria": true, "inicial": true }
+      ],
+      "paquetes": ["navidrome"],
+      "orden": ["/usr/bin/navidrome", "--configfile", "/etc/navidrome/navidrome.toml"],
+      "entorno": {
+        "ND_ADDRESS": "0.0.0.0",
+        "ND_PORT": "{puerto}",
+        "ND_DATAFOLDER": "/datos/.navidrome",
+        "ND_MUSICFOLDER": "/datos/musica",
+        "ND_DEFAULTLANGUAGE": "es",
+        "ND_LOGLEVEL": "error",
+        "ND_DEVAUTOCREATEADMINPASSWORD": "{contrasena}"
+      }
+    }
+  ]
+}

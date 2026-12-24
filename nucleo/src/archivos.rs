@@ -1,0 +1,582 @@
+//! Explorador de archivos (DISENO §5.24), primera parte: navegar, ver, descargar, subir, crear carpetas, renombrar,
+//! mover dentro de una fuente y mandar a la papelera. Administradores: discos y carpetas; cada usuario (no invitado), su carpeta personal.
+//!
+//! **Fuentes**: los discos montados por Crewdeck (`/mnt/crewdeck/*`) y las carpetas dadas de alta en Crewdeck.
+//! Toda ruta llega como «fuente + ruta relativa» y se comprueba que, ya resuelta (enlaces incluidos), sigue dentro
+//! de la fuente. Lo que el servicio no puede escribir (por permisos o por ProtectSystem) sale como solo lectura.
+
+use crate::api::{error, Estado, R};
+use crate::datos::Usuario;
+use axum::body::Body;
+use axum::extract::{Query, State};
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::path::{Component, Path, PathBuf};
+
+const PAPELERA: &str = ".papelera-crewdeck";
+const MAX_LISTA: usize = 5000;
+
+/// Archivos que los agentes nunca abren (AGENTES.md): en el explorador se marcan, y la vista previa no los muestra.
+pub(crate) fn sensible(nombre: &str) -> bool {
+    let n = nombre.to_lowercase();
+    n.starts_with(".env")
+        || [".db", ".sqlite", ".sqlite3", ".key", ".pem", ".p12", ".pfx"].iter().any(|x| n.ends_with(x))
+        || n.contains(".sqlite")
+        || ["id_rsa", "id_ed25519", "id_ecdsa", "admin_config.json", "iptv-data.json"].contains(&n.as_str())
+}
+
+extern "C" {
+    fn access(ruta: *const std::ffi::c_char, modo: i32) -> i32;
+}
+fn escribible(p: &Path) -> bool {
+    let Ok(c) = std::ffi::CString::new(p.as_os_str().as_encoded_bytes()) else { return false };
+    unsafe { access(c.as_ptr(), 2) == 0 }
+}
+
+/// Las fuentes: (id, nombre, raíz, tipo).
+fn fuentes(e: &Estado) -> Vec<(String, String, PathBuf, &'static str)> {
+    let mut v = vec![];
+    let base = format!("{}/", crate::ayudante::BASE_MONTAJES);
+    let mut puntos: Vec<String> = std::fs::read_to_string("/proc/mounts")
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.split_whitespace().nth(1).map(|x| x.replace("\\040", " ")))
+        .filter(|x| x.starts_with(&base) && !x[base.len()..].contains('/'))
+        .collect();
+    puntos.sort();
+    puntos.dedup();
+    for p in puntos {
+        let n = p[base.len()..].to_string();
+        v.push((format!("disco:{n}"), n, PathBuf::from(&p), "disco"));
+    }
+    if let Ok(mut q) = e.0.datos.c().prepare("SELECT id,nombre,ruta FROM carpetas ORDER BY nombre") {
+        let filas: Vec<(i64, String, String)> = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map(|f| f.filter_map(Result::ok).collect()).unwrap_or_default();
+        for (id, n, r) in filas {
+            v.push((format!("carpeta:{id}"), n, PathBuf::from(r), "carpeta"));
+        }
+    }
+    // Nubes montadas (encargo 53).
+    for n in crate::nubes::nubes(e).into_iter().filter(|n| crate::nubes::montada(n.id)) {
+        v.push((format!("nube:{}", n.id), n.nombre, PathBuf::from(crate::nubes::punto(n.id)), "nube"));
+    }
+    v
+}
+
+/// Carpeta personal de un usuario (DISENO §5.15): privada, solo la ve su dueño (también entre administradores).
+pub(crate) fn dir_personal(e: &Estado, u: &Usuario) -> PathBuf {
+    let d = e.0.config.datos.join("personal").join(u.id.to_string());
+    if !d.is_dir() {
+        let _ = std::fs::create_dir_all(&d);
+        let _ = std::fs::set_permissions(&d, std::os::unix::fs::PermissionsExt::from_mode(0o700));
+    }
+    d
+}
+
+/// Aparta la carpeta personal de un id (al quitar un usuario, o si sobró una al crear otro con ese id: los ids se reutilizan).
+/// No borra nada: queda en `personal/.borrados/<id>-<nombre>-<fecha>` para que un administrador la recupere.
+pub(crate) fn apartar_personal(e: &Estado, id: i64, nombre: &str) -> Option<String> {
+    let base = e.0.config.datos.join("personal");
+    let d = base.join(id.to_string());
+    if !d.exists() {
+        return None;
+    }
+    let destino = base.join(".borrados").join(format!("{id}-{nombre}-{}", crate::docker::marca_tiempo()));
+    let _ = std::fs::create_dir_all(destino.parent()?);
+    let _ = std::fs::set_permissions(base.join(".borrados"), std::os::unix::fs::PermissionsExt::from_mode(0o700));
+    std::fs::rename(&d, &destino).ok()?;
+    Some(destino.to_string_lossy().to_string())
+}
+
+/// Raíz de una fuente para quien pide (`None` = el propio núcleo, p. ej. SMB: sin carpeta personal).
+/// Los miembros solo tienen su carpeta personal; discos y carpetas son de administradores.
+fn raiz(e: &Estado, u: Option<&Usuario>, fuente: &str) -> R<PathBuf> {
+    let r = if fuente == "personal" {
+        let u = u.ok_or_else(|| error(StatusCode::BAD_REQUEST, "La carpeta personal no se puede usar aquí"))?;
+        dir_personal(e, u)
+    } else {
+        if u.is_some_and(|u| u.rol != "administrador") {
+            return Err(error(StatusCode::FORBIDDEN, "Solo tienes acceso a tu carpeta personal"));
+        }
+        fuentes(e).into_iter().find(|f| f.0 == fuente).ok_or_else(|| error(StatusCode::NOT_FOUND, "Esa fuente no existe o no está montada"))?.2
+    };
+    std::fs::canonicalize(&r).map_err(|_| error(StatusCode::NOT_FOUND, "No se puede abrir esa fuente"))
+}
+
+/// Quién usa el explorador: administradores y miembros (estos, solo su carpeta personal). Invitados, no.
+fn quien(e: &Estado, h: &HeaderMap) -> R<Usuario> {
+    let u = crate::api::usuario_actual(e, h)?;
+    if u.rol == "invitado" {
+        return Err(error(StatusCode::FORBIDDEN, "Los invitados no usan el explorador de archivos"));
+    }
+    Ok(u)
+}
+
+/// Ruta relativa limpia: sin `..`, sin raíz, sin componentes raros.
+fn relativa(r: &str) -> R<PathBuf> {
+    let mut p = PathBuf::new();
+    for c in Path::new(r.trim_start_matches('/')).components() {
+        match c {
+            Component::Normal(x) => p.push(x),
+            Component::CurDir => {}
+            _ => return Err(error(StatusCode::BAD_REQUEST, "Ruta no válida")),
+        }
+    }
+    Ok(p)
+}
+
+/// Resuelve fuente + ruta a una ruta real que **existe** y está dentro de la fuente (los enlaces no pueden escapar).
+fn resolver(e: &Estado, u: Option<&Usuario>, fuente: &str, ruta: &str) -> R<(PathBuf, PathBuf)> {
+    let base = raiz(e, u, fuente)?;
+    let p = std::fs::canonicalize(base.join(relativa(ruta)?)).map_err(|_| error(StatusCode::NOT_FOUND, "No existe"))?;
+    if !p.starts_with(&base) {
+        return Err(error(StatusCode::FORBIDDEN, "Esa ruta sale de la fuente"));
+    }
+    Ok((base, p))
+}
+
+/// Ruta real de fuente + ruta (para otros módulos, p. ej. carpetas compartidas por SMB).
+pub(crate) fn ruta_real(e: &Estado, fuente: &str, ruta: &str) -> R<PathBuf> {
+    resolver(e, None, fuente, ruta).map(|(_, p)| p)
+}
+
+/// Para crear algo nuevo: la carpeta padre debe existir y estar dentro; el nombre, ser un nombre simple.
+fn nuevo_en(e: &Estado, u: Option<&Usuario>, fuente: &str, carpeta: &str, nombre: &str) -> R<(PathBuf, PathBuf)> {
+    if !nombre_valido(nombre) {
+        return Err(error(StatusCode::BAD_REQUEST, "Nombre no válido (sin / ni caracteres de control; hasta 255 bytes)"));
+    }
+    let (base, dir) = resolver(e, u, fuente, carpeta)?;
+    if !dir.is_dir() {
+        return Err(error(StatusCode::BAD_REQUEST, "El destino no es una carpeta"));
+    }
+    Ok((base, dir.join(nombre)))
+}
+
+fn nombre_valido(n: &str) -> bool {
+    !n.is_empty() && n.len() <= 255 && n != "." && n != ".." && n != PAPELERA && !n.chars().any(|c| c == '/' || c.is_control())
+}
+
+fn rel(base: &Path, p: &Path) -> String {
+    format!("/{}", p.strip_prefix(base).unwrap_or(p).to_string_lossy())
+}
+
+fn segundos(t: std::io::Result<std::time::SystemTime>) -> Option<u64> {
+    t.ok()?.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_secs())
+}
+
+pub async fn lista_fuentes(State(e): State<Estado>, h: HeaderMap) -> R<Json<Value>> {
+    let u = quien(&e, &h)?;
+    let mut todas = vec![("personal".to_string(), "Mi carpeta".to_string(), dir_personal(&e, &u), "personal")];
+    if u.rol == "administrador" {
+        todas.extend(fuentes(&e));
+    }
+    let v: Vec<Value> = todas
+        .into_iter()
+        .map(|(id, nombre, r, tipo)| {
+            let existe = r.is_dir();
+            let (total, libre) = espacio(&r);
+            json!({ "id": id, "nombre": nombre, "tipo": tipo, "ruta": r, "existe": existe, "escritura": existe && escribible(&r), "total": total, "libre": libre })
+        })
+        .collect();
+    Ok(Json(json!({ "fuentes": v })))
+}
+
+#[repr(C)]
+struct Statvfs {
+    bsize: u64,
+    frsize: u64,
+    blocks: u64,
+    bfree: u64,
+    bavail: u64,
+    files: u64,
+    ffree: u64,
+    favail: u64,
+    fsid: u64,
+    flag: u64,
+    namemax: u64,
+    _relleno: [i32; 6],
+}
+extern "C" {
+    fn statvfs(ruta: *const std::ffi::c_char, buf: *mut Statvfs) -> i32;
+}
+pub(crate) fn espacio(p: &Path) -> (Option<u64>, Option<u64>) {
+    let Ok(c) = std::ffi::CString::new(p.as_os_str().as_encoded_bytes()) else { return (None, None) };
+    let mut s: Statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { statvfs(c.as_ptr(), &mut s) } != 0 {
+        return (None, None);
+    }
+    (Some(s.blocks * s.frsize), Some(s.bavail * s.frsize))
+}
+
+/// Lo que se deja libre siempre en un disco al recibir archivos: ajuste `margen_libre_gb` (por defecto 2 GB). Así nadie
+/// llena el disco de datos de Crewdeck (base de datos, secretos, turnos de los agentes) subiendo archivos.
+pub(crate) fn margen_libre(e: &Estado) -> u64 {
+    e.0.datos.ajuste("margen_libre_gb").and_then(|s| s.trim().parse::<u64>().ok()).unwrap_or(2).min(1 << 20) << 30
+}
+
+/// Bytes que caben en el disco de `dir` dejando el margen (None si no se puede medir).
+pub(crate) fn cabe_en(e: &Estado, dir: &Path) -> Option<u64> {
+    espacio(dir).1.map(|l| l.saturating_sub(margen_libre(e)))
+}
+
+/// Cuota de la carpeta personal de quien no es administrador: ajuste `cuota_personal_gb` (sin ajuste o 0, sin cuota).
+pub(crate) fn cuota_personal(e: &Estado) -> Option<u64> {
+    e.0.datos.ajuste("cuota_personal_gb").and_then(|s| s.trim().parse::<u64>().ok()).filter(|g| *g > 0).map(|g| g.min(1 << 20) << 30)
+}
+
+/// Lo que ocupa una carpeta (sin seguir enlaces).
+pub(crate) fn tamano_carpeta(p: &Path) -> u64 {
+    let mut total = 0u64;
+    let mut pila = vec![p.to_path_buf()];
+    while let Some(d) = pila.pop() {
+        for x in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            let Ok(m) = x.path().symlink_metadata() else { continue };
+            if m.is_dir() {
+                pila.push(x.path());
+            } else {
+                total = total.saturating_add(m.len());
+            }
+        }
+    }
+    total
+}
+
+/// Un turno por persona para las subidas con cuota.
+fn turno_cuota(id: i64) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+    static TURNOS: std::sync::Mutex<Option<std::collections::HashMap<i64, std::sync::Arc<tokio::sync::Mutex<()>>>>> = std::sync::Mutex::new(None);
+    TURNOS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default).entry(id).or_default().clone()
+}
+
+/// Lo que se puede escribir todavía: espacio libre menos el margen y, en la carpeta personal de quien no es
+/// administrador, lo que le queda de cuota.
+pub(crate) async fn limite_subida(e: &Estado, u: &Usuario, personal: Option<&Path>, dir: &Path) -> u64 {
+    let mut limite = cabe_en(e, dir).unwrap_or(u64::MAX);
+    if let (Some(base), Some(c), false) = (personal, cuota_personal(e), u.rol == "administrador") {
+        let base = base.to_path_buf();
+        let usado = tokio::task::spawn_blocking(move || tamano_carpeta(&base)).await.unwrap_or(0);
+        limite = limite.min(c.saturating_sub(usado));
+    }
+    limite
+}
+
+#[derive(Deserialize)]
+pub struct Donde {
+    fuente: String,
+    #[serde(default)]
+    ruta: String,
+}
+
+pub async fn lista(State(e): State<Estado>, h: HeaderMap, Query(q): Query<Donde>) -> R<Json<Value>> {
+    let u = quien(&e, &h)?;
+    let (base, dir) = resolver(&e, Some(&u), &q.fuente, &q.ruta)?;
+    if !dir.is_dir() {
+        return Err(error(StatusCode::BAD_REQUEST, "No es una carpeta"));
+    }
+    let leer = std::fs::read_dir(&dir).map_err(|_| error(StatusCode::FORBIDDEN, "Crewdeck no tiene permiso para leer esta carpeta"))?;
+    let mut v = vec![];
+    let mut cortada = false;
+    for x in leer.flatten() {
+        if v.len() >= MAX_LISTA {
+            cortada = true;
+            break;
+        }
+        let nombre = x.file_name().to_string_lossy().to_string();
+        if nombre == PAPELERA && dir == base {
+            continue;
+        }
+        let Ok(m) = x.path().symlink_metadata() else { continue };
+        let enlace = m.file_type().is_symlink();
+        // Del enlace se muestra a dónde apunta solo si sigue dentro de la fuente.
+        let destino = if enlace { std::fs::canonicalize(x.path()).ok().filter(|d| d.starts_with(&base)) } else { None };
+        let md = if enlace { destino.as_ref().and_then(|d| d.metadata().ok()) } else { Some(m.clone()) };
+        let tipo = match &md {
+            Some(m) if m.is_dir() => "carpeta",
+            Some(m) if m.is_file() => "archivo",
+            Some(_) => "otro",
+            None if enlace && std::fs::canonicalize(x.path()).is_ok() => "enlace_fuera",
+            None => "enlace_roto",
+        };
+        v.push(json!({
+            "nombre": nombre,
+            "tipo": tipo,
+            "enlace": enlace,
+            "tam": md.as_ref().filter(|m| m.is_file()).map(|m| m.len()),
+            "modificado": md.as_ref().and_then(|m| segundos(m.modified())),
+            "mime": if tipo == "archivo" { Some(mime_guess::from_path(&nombre).first_or_octet_stream().to_string()) } else { None },
+            "oculto": nombre.starts_with('.'),
+            "sensible": tipo == "archivo" && sensible(&nombre),
+        }));
+    }
+    v.sort_by(|a, b| (a["tipo"] != "carpeta").cmp(&(b["tipo"] != "carpeta")).then_with(|| a["nombre"].as_str().unwrap_or("").to_lowercase().cmp(&b["nombre"].as_str().unwrap_or("").to_lowercase())));
+    Ok(Json(json!({ "fuente": q.fuente, "ruta": rel(&base, &dir), "escritura": escribible(&dir), "elementos": v, "cortada": cortada })))
+}
+
+#[derive(Deserialize)]
+pub struct Descargar {
+    fuente: String,
+    ruta: String,
+    /// `1` = para la vista previa (solo tipos seguros; nunca archivos sensibles).
+    #[serde(default)]
+    ver: Option<u8>,
+}
+
+pub async fn descargar(State(e): State<Estado>, h: HeaderMap, Query(q): Query<Descargar>) -> Result<Response, crate::api::Error> {
+    let u = quien(&e, &h)?;
+    let (_, p) = resolver(&e, Some(&u), &q.fuente, &q.ruta)?;
+    if !p.is_file() {
+        return Err(error(StatusCode::BAD_REQUEST, "No es un archivo"));
+    }
+    let nombre = p.file_name().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
+    let f = tokio::fs::File::open(&p).await.map_err(|_| error(StatusCode::FORBIDDEN, "Crewdeck no tiene permiso para leer este archivo"))?;
+    let tam = f.metadata().await.map(|m| m.len()).unwrap_or(0);
+    let mime = mime_guess::from_path(&nombre).first_or_octet_stream();
+    let ver = q.ver == Some(1);
+    if ver && sensible(&nombre) {
+        return Err(error(StatusCode::FORBIDDEN, "Este archivo puede tener claves: no se muestra en la vista previa (descárgalo si lo necesitas)"));
+    }
+    // En la vista previa solo se sirven en línea imágenes (no SVG), video, audio, PDF y texto (como texto plano).
+    let tipo = mime.essence_str().to_string();
+    let en_linea = ver && ((tipo.starts_with("image/") && !tipo.contains("svg")) || tipo.starts_with("video/") || tipo.starts_with("audio/") || tipo == "application/pdf" || tipo.starts_with("text/") || tipo == "application/json");
+    let ctype = if en_linea && (tipo.starts_with("text/") || tipo == "application/json") { "text/plain; charset=utf-8".to_string() } else if en_linea { tipo.clone() } else { "application/octet-stream".into() };
+    let codificado: String = nombre.bytes().map(|b| if b.is_ascii_alphanumeric() || b".-_".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
+    let disp = format!("{}; filename*=UTF-8''{codificado}", if en_linea { "inline" } else { "attachment" });
+    let cuerpo = Body::from_stream(tokio_util::io::ReaderStream::new(f));
+    Ok((
+        [
+            (header::CONTENT_TYPE, ctype),
+            (header::CONTENT_DISPOSITION, disp),
+            (header::CONTENT_LENGTH, tam.to_string()),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".into()),
+            (header::CONTENT_SECURITY_POLICY, "sandbox; default-src 'none'; img-src 'self'; media-src 'self'".into()),
+        ],
+        cuerpo,
+    )
+        .into_response())
+}
+
+#[derive(Deserialize)]
+pub struct Subir {
+    fuente: String,
+    #[serde(default)]
+    ruta: String,
+    nombre: String,
+    #[serde(default)]
+    reemplazar: Option<u8>,
+}
+
+/// Sube un archivo (cuerpo en bruto, sin límite de tamaño). Se escribe aparte y se mueve al terminar.
+pub async fn subir(State(e): State<Estado>, h: HeaderMap, Query(q): Query<Subir>, cuerpo: Body) -> R<(StatusCode, Json<Value>)> {
+    use tokio::io::AsyncWriteExt;
+    use tokio_stream::StreamExt;
+    let u = quien(&e, &h)?;
+    let (base, destino) = nuevo_en(&e, Some(&u), &q.fuente, &q.ruta, &q.nombre)?;
+    let dir = destino.parent().unwrap_or(&base).to_path_buf();
+    // Con cuota, las subidas de una misma persona van de una en una: si no, varias a la vez pasarían la cuota cada una
+    // con lo que quedaba al empezar (segunda auditoría).
+    let _turno = if q.fuente == "personal" && cuota_personal(&e).is_some() && u.rol != "administrador" { Some(turno_cuota(u.id).lock_owned().await) } else { None };
+    let limite = limite_subida(&e, &u, (q.fuente == "personal").then_some(base.as_path()), &dir).await;
+    let largo = h.get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()?.parse::<u64>().ok()).unwrap_or(0);
+    let sin_sitio = || error(StatusCode::INSUFFICIENT_STORAGE, "No hay sitio: se deja siempre un margen libre en el disco (o se pasó la cuota de tu carpeta)");
+    if largo > limite {
+        return Err(sin_sitio());
+    }
+    if destino.symlink_metadata().is_ok() && q.reemplazar != Some(1) {
+        return Err(error(StatusCode::CONFLICT, "Ya existe un archivo con ese nombre"));
+    }
+    if destino.is_dir() {
+        return Err(error(StatusCode::CONFLICT, "Ya existe una carpeta con ese nombre"));
+    }
+    let mut b = [0u8; 8];
+    rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut b);
+    let tmp = dir.join(format!(".subiendo-{}", hex::encode(b)));
+    let mut f = tokio::fs::File::create(&tmp).await.map_err(|_| error(StatusCode::FORBIDDEN, "No se puede escribir en esta carpeta"))?;
+    let mut s = cuerpo.into_data_stream();
+    let mut n: u64 = 0;
+    while let Some(trozo) = s.next().await {
+        let ok = match trozo {
+            Ok(t) => {
+                n += t.len() as u64;
+                n <= limite && f.write_all(&t).await.is_ok()
+            }
+            Err(_) => false,
+        };
+        if !ok {
+            drop(f);
+            let _ = tokio::fs::remove_file(&tmp).await;
+            if n > limite {
+                return Err(sin_sitio());
+            }
+            return Err(error(StatusCode::BAD_REQUEST, "La subida se cortó o no hay espacio"));
+        }
+    }
+    let _ = f.flush().await;
+    drop(f);
+    tokio::fs::rename(&tmp, &destino).await.map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "No se pudo guardar"))?;
+    Ok((StatusCode::CREATED, Json(json!({ "ruta": rel(&base, &destino), "tam": n }))))
+}
+
+#[derive(Deserialize)]
+pub struct NuevaCarpeta {
+    fuente: String,
+    #[serde(default)]
+    ruta: String,
+    nombre: String,
+}
+
+pub async fn crear_carpeta(State(e): State<Estado>, h: HeaderMap, Json(p): Json<NuevaCarpeta>) -> R<(StatusCode, Json<Value>)> {
+    let u = quien(&e, &h)?;
+    let (base, d) = nuevo_en(&e, Some(&u), &p.fuente, &p.ruta, p.nombre.trim())?;
+    std::fs::create_dir(&d).map_err(|x| if x.kind() == std::io::ErrorKind::AlreadyExists { error(StatusCode::CONFLICT, "Ya existe") } else { error(StatusCode::FORBIDDEN, "No se puede crear aquí") })?;
+    Ok((StatusCode::CREATED, Json(json!({ "ruta": rel(&base, &d) }))))
+}
+
+#[derive(Deserialize)]
+pub struct Renombrar {
+    fuente: String,
+    ruta: String,
+    nuevo: String,
+}
+
+pub async fn renombrar(State(e): State<Estado>, h: HeaderMap, Json(p): Json<Renombrar>) -> R<Json<Value>> {
+    let u = quien(&e, &h)?;
+    let base = raiz(&e, Some(&u), &p.fuente)?;
+    let r = relativa(&p.ruta)?;
+    let padre = r.parent().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
+    let viejo = r.file_name().map(|x| x.to_string_lossy().to_string()).ok_or_else(|| error(StatusCode::BAD_REQUEST, "No se puede renombrar la fuente"))?;
+    let (_, origen) = nuevo_en(&e, Some(&u), &p.fuente, &padre, &viejo)?;
+    let (_, destino) = nuevo_en(&e, Some(&u), &p.fuente, &padre, p.nuevo.trim())?;
+    if origen.symlink_metadata().is_err() {
+        return Err(error(StatusCode::NOT_FOUND, "No existe"));
+    }
+    if destino.symlink_metadata().is_ok() {
+        return Err(error(StatusCode::CONFLICT, "Ya existe algo con ese nombre"));
+    }
+    std::fs::rename(&origen, &destino).map_err(|_| error(StatusCode::FORBIDDEN, "No se pudo renombrar"))?;
+    Ok(Json(json!({ "ruta": rel(&base, &destino) })))
+}
+
+#[derive(Deserialize)]
+pub struct Mover {
+    fuente: String,
+    rutas: Vec<String>,
+    destino: String,
+}
+
+/// Mueve dentro de la misma fuente (renombrar entre carpetas). Entre fuentes distintas llegará después (copiar y borrar).
+pub async fn mover(State(e): State<Estado>, h: HeaderMap, Json(p): Json<Mover>) -> R<Json<Value>> {
+    let u = quien(&e, &h)?;
+    let (base, dir) = resolver(&e, Some(&u), &p.fuente, &p.destino)?;
+    if !dir.is_dir() {
+        return Err(error(StatusCode::BAD_REQUEST, "El destino no es una carpeta"));
+    }
+    let mut hechos = vec![];
+    let mut fallos = vec![];
+    for r in p.rutas.iter().take(1000) {
+        let res = (|| -> Result<String, String> {
+            let rr = relativa(r).map_err(|_| "ruta no válida".to_string())?;
+            let nombre = rr.file_name().ok_or("no se puede mover la fuente")?.to_string_lossy().to_string();
+            let padre = rr.parent().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
+            let (_, origen) = nuevo_en(&e, Some(&u), &p.fuente, &padre, &nombre).map_err(|x| x.1)?;
+            let destino = dir.join(&nombre);
+            if destino.starts_with(&origen) {
+                return Err("no se puede mover una carpeta dentro de sí misma".into());
+            }
+            if destino.symlink_metadata().is_ok() {
+                return Err("ya existe en el destino".into());
+            }
+            std::fs::rename(&origen, &destino).map_err(|_| "no se pudo mover".to_string())?;
+            Ok(rel(&base, &destino))
+        })();
+        match res {
+            Ok(x) => hechos.push(json!(x)),
+            Err(m) => fallos.push(json!({ "ruta": r, "error": m })),
+        }
+    }
+    Ok(Json(json!({ "movidos": hechos, "fallos": fallos })))
+}
+
+#[derive(Deserialize)]
+pub struct Borrar {
+    fuente: String,
+    rutas: Vec<String>,
+}
+
+/// Crea la papelera sin seguir enlaces: `.papelera-crewdeck` (y la carpeta de esta vez) deben ser carpetas de verdad
+/// dentro de la fuente. Un enlace (p. ej. sincronizado por Syncthing) dejaría mover archivos a cualquier carpeta.
+fn papelera_segura(base: &Path, papelera: &Path) -> Result<(), String> {
+    let raiz = base.join(PAPELERA);
+    for d in [raiz.as_path(), papelera] {
+        match std::fs::create_dir(d) {
+            Ok(()) => {}
+            Err(x) if x.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(_) => return Err("no se puede escribir en esta fuente".into()),
+        }
+        let m = d.symlink_metadata().map_err(|_| "no se puede escribir en esta fuente".to_string())?;
+        if m.file_type().is_symlink() || !m.is_dir() {
+            return Err(format!("{PAPELERA} no es una carpeta normal (¿un enlace?): bórrala o renómbrala"));
+        }
+    }
+    let dentro = std::fs::canonicalize(papelera).ok().zip(std::fs::canonicalize(base).ok()).is_some_and(|(p, b)| p.starts_with(b));
+    if !dentro {
+        return Err(format!("{PAPELERA} no está dentro de la fuente"));
+    }
+    Ok(())
+}
+
+/// Manda a la papelera de la fuente (`.papelera-crewdeck/AAAAMMDD-HHMMSS-mmm/…`), nunca borra de verdad.
+pub async fn borrar(State(e): State<Estado>, h: HeaderMap, Json(p): Json<Borrar>) -> R<Json<Value>> {
+    let u = quien(&e, &h)?;
+    let base = raiz(&e, Some(&u), &p.fuente)?;
+    let papelera = base.join(PAPELERA).join(crate::docker::marca_tiempo());
+    let mut hechos = vec![];
+    let mut fallos = vec![];
+    for r in p.rutas.iter().take(1000) {
+        let res = (|| -> Result<(), String> {
+            let rr = relativa(r).map_err(|_| "ruta no válida".to_string())?;
+            let nombre = rr.file_name().ok_or("no se puede borrar la fuente")?.to_string_lossy().to_string();
+            let padre = rr.parent().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
+            let (_, origen) = nuevo_en(&e, Some(&u), &p.fuente, &padre, &nombre).map_err(|x| x.1)?;
+            if origen.symlink_metadata().is_err() {
+                return Err("no existe".into());
+            }
+            papelera_segura(&base, &papelera)?;
+            let _ = origen;
+            // Sobre carpetas ya abiertas (sin seguir enlaces ni salir de la fuente): nadie puede cambiar un tramo por
+            // un enlace entre la comprobación y el movimiento.
+            let mal = |_| "no se pudo mover a la papelera (¿un enlace en la ruta?)".to_string();
+            let b = crate::bajo::base(&base).map_err(mal)?;
+            let de = crate::bajo::carpeta(&b, Path::new(&padre), None).map_err(mal)?;
+            let a = crate::bajo::carpeta(&b, &Path::new(PAPELERA).join(papelera.file_name().unwrap_or_default()), Some(0o2775)).map_err(mal)?;
+            crate::bajo::mover(&de, &nombre, &a, &rr.to_string_lossy().replace('/', "__")).map_err(|_| "no se pudo mover a la papelera".to_string())
+        })();
+        match res {
+            Ok(()) => hechos.push(json!(r)),
+            Err(m) => fallos.push(json!({ "ruta": r, "error": m })),
+        }
+    }
+    Ok(Json(json!({ "a_la_papelera": hechos, "fallos": fallos, "papelera": rel(&base, &papelera) })))
+}
+
+#[cfg(test)]
+mod pruebas {
+    use super::*;
+    #[test]
+    fn rutas_y_nombres() {
+        assert!(relativa("../etc").is_err() && relativa("a/../../b").is_err());
+        assert_eq!(relativa("/a/./b").ok(), Some(PathBuf::from("a/b")));
+        assert!(nombre_valido("foto 1.jpg") && !nombre_valido("a/b") && !nombre_valido("..") && !nombre_valido(PAPELERA) && !nombre_valido("x\ny"));
+        let t = std::env::temp_dir().join(format!("crewdeck-papelera-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&t);
+        std::fs::create_dir_all(t.join("fuente")).unwrap();
+        std::fs::create_dir_all(t.join("fuera")).unwrap();
+        std::os::unix::fs::symlink(t.join("fuera"), t.join("fuente").join(PAPELERA)).unwrap();
+        assert!(papelera_segura(&t.join("fuente"), &t.join("fuente").join(PAPELERA).join("x")).is_err());
+        assert!(!t.join("fuera").join("x").exists());
+        std::fs::remove_file(t.join("fuente").join(PAPELERA)).unwrap();
+        assert!(papelera_segura(&t.join("fuente"), &t.join("fuente").join(PAPELERA).join("x")).is_ok());
+        let _ = std::fs::remove_dir_all(&t);
+        assert!(sensible(".env.local") && sensible("datos.sqlite3") && sensible("id_ed25519") && !sensible("notas.md"));
+    }
+}

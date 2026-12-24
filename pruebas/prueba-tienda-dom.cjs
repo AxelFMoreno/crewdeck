@@ -1,0 +1,384 @@
+/* Prueba con jsdom de la Tienda de apps (S5a + S5b): tiendas, catálogo, ficha, instalar, actualizar y volver.
+     NODE_PATH=~/pruebas-dom/node_modules node pruebas/prueba-tienda-dom.cjs */
+'use strict';
+const { spawn } = require('child_process');
+const path = require('path');
+const fs = require('fs');
+const { JSDOM } = require('jsdom');
+
+const RAIZ = path.resolve(__dirname, '..');
+let fallos = 0, pasos = 0;
+const ok = (cond, txt) => { pasos++; if (cond) console.log('  bien ·', txt); else { fallos++; console.log('  MAL  ·', txt); } };
+const espera = (ms) => new Promise((r) => setTimeout(r, ms));
+async function hasta(fn, txt, ms = 4000) {
+  const fin = Date.now() + ms;
+  while (Date.now() < fin) { try { if (fn()) return ok(true, txt); } catch (e) { /* aún no */ } await espera(40); }
+  ok(false, txt + ' (tiempo agotado)');
+}
+// Antes de arrancar la API falsa, espera a que el puerto quede libre: la de la prueba anterior puede seguir cerrándose.
+function puertoLibre(puerto) {
+  return new Promise((ok, mal) => {
+    let n = 0;
+    const probar = () => {
+      const s = require('net').createServer();
+      s.once('error', () => { if (++n > 100) mal(new Error(`el puerto ${puerto} sigue ocupado`)); else setTimeout(probar, 100); });
+      s.listen(puerto, () => s.close(() => ok()));
+    };
+    probar();
+  });
+}
+async function arrancarFalsa(puerto, ...resto) {
+  await puertoLibre(puerto);
+  return arrancarFalsaYa(puerto, ...resto);
+}
+function arrancarFalsaYa(puerto, extra) {
+  return new Promise((res, rej) => {
+    const p = spawn(process.execPath, [path.join(RAIZ, 'pruebas/api-falsa.js'), '--puerto', String(puerto), ...extra]);
+    p.stdout.on('data', (d) => { if (String(d).includes('http://localhost')) res(p); });
+    p.on('error', rej);
+    setTimeout(() => rej(new Error('la API falsa no arrancó')), 5000);
+  });
+}
+async function abrir(base, hash = '') {
+  const html = fs.readFileSync(path.join(RAIZ, 'web/index.html'), 'utf8').replace(/<script src="app\.js[^"]*"><\/script>/, '');
+  const dom = new JSDOM(html, { url: base + '/' + hash, runScripts: 'outside-only', pretendToBeVisual: true });
+  const w = dom.window;
+  let galleta = '';
+  w.fetch = async (url, op = {}) => {
+    const h = { ...(op.headers || {}) };
+    if (galleta) h.Cookie = galleta;
+    const r = await fetch(new URL(url, base), { ...op, headers: h });
+    const sc = r.headers.get('set-cookie');
+    if (sc) { const m = /crewdeck_sesion=([^;]*)/.exec(sc); galleta = m && m[1] ? 'crewdeck_sesion=' + m[1] : ''; }
+    return r;
+  };
+  w.Element.prototype.scrollIntoView = function () {};
+  w.eval(fs.readFileSync(path.join(RAIZ, 'web/app.js'), 'utf8'));
+  return w;
+}
+const escribir = (w, sel, v) => { const e = w.document.querySelector(sel); e.value = v; e.dispatchEvent(new w.Event('input', { bubbles: true })); };
+const clic = (w, sel) => w.document.querySelector(sel).click();
+const texto = (w, sel) => (w.document.querySelector(sel) || {}).textContent || '';
+const hay = (w, sel) => !!w.document.querySelector(sel);
+const marcar = (w, sel, v = true) => { const e = w.document.querySelector(sel); e.checked = v; e.dispatchEvent(new w.Event('change', { bubbles: true })); };
+async function entrar(w, usuario, clave = 'prueba1234') {
+  await hasta(() => w.document.querySelector('#l-usuario'), `${usuario}: inicio de sesión`);
+  escribir(w, '#l-usuario', usuario); escribir(w, '#l-contrasena', clave); clic(w, '#login button[type=submit]');
+  await hasta(() => w.document.querySelector('#titulo'), `${usuario}: dentro`, 6000);
+}
+const ir = async (w, h) => { w.location.hash = '#/' + h; await espera(150); };
+const errDlg = (w) => { const e = w.document.querySelector('.td-capa .error'); return e && !e.hidden ? e.textContent : ''; };
+const enviar = (w) => clic(w, '.td-capa [type=submit]');
+const tarjetas = (w) => [...w.document.querySelectorAll('.td-rejilla .td-app')];
+const tarjeta = (w, app) => tarjetas(w).find((a) => a.dataset.tdApp === app);
+async function ficha(w, app) {
+  await ir(w, 'tienda/app/1/' + app);
+  await hasta(() => hay(w, '.td-ficha') && w.document.querySelector('.td-ficha').closest('.td') && w.location.hash.endsWith('/' + app) && hay(w, '.td-ficha [aria-labelledby=td-img]') && texto(w, '.td-ficha').replace(/\s/g, '').toLowerCase().includes(app.toLowerCase().replace(/-/g, '')), `ficha de ${app}`);
+}
+
+(async () => {
+  const p = await arrancarFalsa(8791, ['--listo', '--usuarios']);
+  const B = 'http://localhost:8791';
+  try {
+    // ---- Sin permisos ----
+    console.log('Miembro');
+    const m = await abrir(B);
+    await entrar(m, 'lucia');
+    await ir(m, 'tienda');
+    ok(!m.document.querySelector('nav.lado a[data-ruta=tienda]'), 'un miembro no tiene la tienda en el menú');
+    await espera(400);
+    ok(!hay(m, '.td') && !hay(m, '[data-td=agregar]'), 'y entrando por la dirección no ve la tienda');
+    m.close();
+
+    // ---- Vacía y agregar ----
+    console.log('Sin tiendas');
+    const w = await abrir(B);
+    await entrar(w, 'admin');
+    await ir(w, 'tienda');
+    await hasta(() => hay(w, '.td .vacia [data-td=agregar]'), 'estado vacío con «Agregar tienda»');
+    ok(/Aún no hay tiendas/.test(texto(w, '.td .vacia')), 'dice que aún no hay tiendas');
+    clic(w, '[data-td=agregar]');
+    await hasta(() => hay(w, '.td-capa [name=url]'), 'diálogo de agregar abierto');
+    ok(/CasaOS-AppStore/.test(texto(w, '.td-capa')), 'la de CasaOS aparece como ejemplo en la ayuda');
+    ok(w.document.querySelector('.td-capa [name=url]').value === '', 'pero no viene escrita');
+    ok(texto(w, '.td-capa').length > 200 && hay(w, '.td-capa [name=entiendo]'), 'muestra el aviso y la casilla «Entiendo»');
+    enviar(w);
+    await hasta(() => /Escribe la dirección/.test(errDlg(w)), 'sin dirección: error');
+    escribir(w, '.td-capa [name=url]', 'http://github.com/IceWhaleTech/CasaOS-AppStore');
+    enviar(w);
+    await hasta(() => /https:\/\//.test(errDlg(w)), 'con http://: pide https');
+    escribir(w, '.td-capa [name=url]', 'https://usuario:clave@github.com/x/y');
+    enviar(w);
+    await hasta(() => /sin usuario/.test(errDlg(w)), 'con usuario y contraseña en la dirección: error');
+    escribir(w, '.td-capa [name=url]', 'https://github.com/IceWhaleTech/CasaOS-AppStore');
+    enviar(w);
+    await hasta(() => /Entiendo/.test(errDlg(w)), 'sin marcar «Entiendo»: no se envía');
+    escribir(w, '.td-capa [name=url]', 'https://github.com/x/falla');
+    marcar(w, '.td-capa [name=entiendo]');
+    enviar(w);
+    await hasta(() => /No se pudo bajar/.test(errDlg(w)), 'si la descarga falla (502): el error en el diálogo', 6000);
+    ok(!w.document.querySelector('.td-capa [type=submit]').disabled, 'y el botón vuelve a estar disponible');
+    escribir(w, '.td-capa [name=url]', 'https://github.com/IceWhaleTech/CasaOS-AppStore');
+    enviar(w);
+    await hasta(() => !hay(w, '.td-capa') && tarjetas(w).length > 0, 'agregada: se cierra y aparece el catálogo', 8000);
+    await hasta(() => /Tienda agregada: 13 apps/.test(texto(w, '#aviso')), 'aviso «Tienda agregada: 13 apps»');
+
+    // ---- Catálogo ----
+    console.log('Catálogo');
+    ok(tarjetas(w).length === 13, 'las 13 apps en la cuadrícula');
+    ok(hay(w, '.td-hero') && hay(w, '.td-dest'), 'destacadas arriba (principal y otras)');
+    const cats = [...w.document.querySelectorAll('.td-cat')];
+    ok(cats.length > 3 && /Todas\s*13/.test(cats[0].textContent), 'píldoras de categorías con su número («Todas 13»)');
+    ok(cats[0].getAttribute('aria-selected') === 'true', '«Todas» seleccionada al empezar');
+    ok(tarjeta(w, 'Dashy').querySelector('img') === null && tarjeta(w, 'Dashy').querySelector('svg'), 'sin icono: uno genérico SVG');
+    ok(tarjeta(w, 'Jellyfin').querySelector('img'), 'con icono: la imagen de /icono');
+    ok(/No compatible/.test(tarjeta(w, 'PiKVM').textContent), 'PiKVM: «No compatible»');
+    const des = cats.find((c) => /Desarrollo/.test(c.textContent));
+    des.click();
+    await hasta(() => tarjetas(w).length === 3 && tarjetas(w).every((a) => /Desarrollo/.test(a.closest('li').textContent) || ['Portainer', 'Code-Server', 'Rota'].includes(a.dataset.tdApp)), 'filtrar por «Desarrollo»: 3 apps');
+    ok(texto(w, '.td-cat[aria-selected="true"]').includes('Desarrollo'), 'la píldora queda marcada');
+    ok(/Todas\s*13/.test(texto(w, '.td-cat')), 'los números no cambian al filtrar');
+    clic(w, '.td-cat');
+    await hasta(() => tarjetas(w).length === 13, 'volver a «Todas»');
+    escribir(w, '#td-q', 'pizarra');
+    await hasta(() => tarjetas(w).length === 1 && tarjeta(w, 'Excalidraw'), 'buscar «pizarra»: solo Excalidraw');
+    escribir(w, '#td-q', 'nadaqueexista');
+    await hasta(() => tarjetas(w).length === 0 && hay(w, '[data-td=limpiar]'), 'sin resultados: botón para limpiar');
+    clic(w, '[data-td=limpiar]');
+    await hasta(() => tarjetas(w).length === 13 && w.document.querySelector('#td-q').value === '', 'limpiar: todas otra vez');
+
+    escribir(w, '#td-q', 'pizarra');
+    w.location.hash = '#/tienda/app/1/Excalidraw';
+    await espera(900);
+    ok(hay(w, '.td-ficha') && !hay(w, '#td-cat-lista'), 'buscar y abrir una app enseguida: la búsqueda pendiente no tapa la ficha');
+    await ir(w, 'tienda');
+    await hasta(() => tarjetas(w).length > 0, 'de vuelta al catálogo');
+    escribir(w, '#td-q', '');
+    await hasta(() => tarjetas(w).length === 13, 'búsqueda vacía: todas otra vez');
+
+    // ---- Fichas ----
+    console.log('Fichas');
+    await ficha(w, 'HomeAssistant');
+    ok(hay(w, '.td-ficha .td-riesgos'), 'Home Assistant: permisos delicados en un recuadro de aviso');
+    ok(/homeassistant|home-assistant/i.test(texto(w, '[aria-labelledby=td-img]')), 'muestra la imagen Docker');
+    ok(hay(w, '#td-desc') && hay(w, '#td-pue') && hay(w, '#td-car'), 'descripción, puertos y carpetas');
+    await ficha(w, 'Dashy');
+    ok(/Ocupado/.test(texto(w, '.td-ficha')), 'Dashy: el puerto 8080 marcado «Ocupado»');
+    await ficha(w, 'PiKVM');
+    ok(!hay(w, '[data-td=instalar]') && /No compatible/.test(texto(w, '.td-ficha')), 'PiKVM: sin botón de instalar y «No compatible»');
+
+    // ---- Instalar con puerto ocupado ----
+    console.log('Instalar');
+    await ficha(w, 'Dashy');
+    clic(w, '[data-td=instalar]');
+    await hasta(() => hay(w, '.td-capa input[data-interno]'), 'diálogo de instalar abierto');
+    const radios = [...w.document.querySelectorAll('.td-capa [name=base]')];
+    ok(radios.length >= 2 && radios[0].checked, 'carpetas sugeridas, la primera elegida');
+    ok(w.document.querySelector('.td-capa input[data-interno]').getAttribute('aria-invalid') === 'true' && /ya está en uso/.test(texto(w, '.td-capa .td-puerto')), 'el puerto ocupado viene marcado');
+    marcar(w, '.td-capa [name=base][value=""]');
+    ok(!w.document.querySelector('.td-capa .td-otra').hidden, '«Otra carpeta» muestra el campo');
+    escribir(w, '.td-capa .td-otra', 'relativa/mal');
+    enviar(w);
+    await hasta(() => /ruta completa/.test(errDlg(w)), 'carpeta sin / inicial: error');
+    marcar(w, '.td-capa [name=base]');
+    enviar(w);
+    await hasta(() => /8080/.test(errDlg(w)) && w.document.querySelector('.td-capa input[data-interno]').getAttribute('aria-invalid') === 'true', 'instalar con el 8080: el 409 marca ese puerto', 6000);
+    escribir(w, '.td-capa input[data-interno]', '0');
+    enviar(w);
+    await hasta(() => /entre 1 y 65535/.test(errDlg(w)), 'puerto 0: error');
+    escribir(w, '.td-capa input[data-interno]', '8095');
+    ok(w.document.querySelector('.td-capa input[data-interno]').getAttribute('aria-invalid') !== 'true', 'al cambiarlo se quita la marca');
+    enviar(w);
+    await hasta(() => !w.document.querySelector('.td-capa .td-espera').hidden, 'mientras instala: «puede tardar» (baja la imagen)');
+    ok(w.document.querySelector('.td-capa').dataset.ocupada, 'y el diálogo no se cierra a medias');
+    await hasta(() => hay(w, '.td-capa .td-hecho'), 'Dashy instalada', 8000);
+    const abrirA = w.document.querySelector('.td-capa a.boton.primario');
+    ok(abrirA && /^http:\/\/[^/]+:8095/.test(abrirA.getAttribute('href')), 'botón Abrir con el puerto elegido (8095)');
+    ok([...w.document.querySelectorAll('.td-capa a, .td-capa button')].some((x) => /Ir al proyecto en Docker/.test(x.textContent)), 'botón «Ir al proyecto en Docker»');
+    clic(w, '.td-capa [data-td-dlg=cerrar]');
+    await hasta(() => !hay(w, '.td-capa') && /Instalada/.test(texto(w, '.td-ficha')), 'al cerrar, la ficha dice «Instalada»');
+
+    // ---- Instalar con permisos delicados ----
+    await ficha(w, 'HomeAssistant');
+    clic(w, '[data-td=instalar]');
+    await hasta(() => hay(w, '.td-capa [name=acepto]'), 'Home Assistant: riesgos y «Acepto estos permisos» en el diálogo');
+    enviar(w);
+    await hasta(() => /Acepto/.test(errDlg(w)), 'sin aceptar: no se envía');
+    marcar(w, '.td-capa [name=acepto]');
+    enviar(w);
+    await hasta(() => hay(w, '.td-capa .td-hecho'), 'aceptando: instalada', 8000);
+    clic(w, '.td-capa [data-td-dlg=cerrar]');
+
+    // ---- La que no arranca ----
+    await ficha(w, 'Rota');
+    clic(w, '[data-td=instalar]');
+    await hasta(() => hay(w, '.td-capa [type=submit]'), 'Rota: diálogo de instalar');
+    enviar(w);
+    await hasta(() => /no arrancó/.test(errDlg(w)), 'si no arranca (502): el error en el diálogo', 8000);
+    clic(w, '.td-capa [data-td-dlg=cerrar]');
+
+    // ---- Instalar desde el catálogo (destacada) y Uptime Kuma para la 428 de actualizar ----
+    await ficha(w, 'UptimeKuma');
+    clic(w, '[data-td=instalar]');
+    await hasta(() => hay(w, '.td-capa [type=submit]'), 'Uptime Kuma: diálogo de instalar');
+    enviar(w);
+    await hasta(() => hay(w, '.td-capa .td-hecho'), 'Uptime Kuma instalada', 8000);
+    clic(w, '.td-capa [data-td-dlg=cerrar]');
+
+    // ---- Tiendas ----
+    console.log('Tiendas');
+    await ir(w, 'tienda/tiendas');
+    await hasta(() => hay(w, '.td-tiendas [data-td=act-tienda]'), 'lista de tiendas');
+    ok(/13 apps/.test(texto(w, '.td-tiendas')) && /CasaOS-AppStore/.test(texto(w, '.td-tiendas')), 'con su dirección y número de apps');
+    clic(w, '[data-td=act-tienda]');
+    await hasta(() => /actualizada/i.test(texto(w, '#aviso')), 'actualizar la tienda: aviso', 6000);
+    ok(/Sin firma/.test(texto(w, '.td-tiendas')), 'una tienda sin firma lo dice');
+
+    // ---- Tienda firmada: aceptar su clave ----
+    console.log('Tienda firmada');
+    clic(w, '[data-td=agregar]');
+    await hasta(() => hay(w, '.td-capa input[name=url]'), 'diálogo de agregar');
+    w.document.querySelector('.td-capa input[name=url]').value = 'https://github.com/casa/tienda-firmada';
+    marcar(w, '.td-capa [name=entiendo]');
+    enviar(w);
+    await hasta(() => hay(w, '[data-td=clave-tienda]'), 'firmada: pide revisar su clave', 8000);
+    ok(/4AD15F7B399BBB9D/.test(texto(w, '.td-clave-aviso')) && /Clave por aceptar/.test(texto(w, '.td-tiendas')), 'aviso con el id de la clave y «Clave por aceptar»');
+    clic(w, '[data-td=clave-tienda]');
+    await hasta(() => hay(w, '.td-capa [name=mi_contrasena]'), 'diálogo de la clave');
+    ok(/4AD15F7B399BBB9D/.test(texto(w, '.td-capa')) && /RWSdu5s5/.test(texto(w, '.td-capa details')), 'enseña el id y la clave completa');
+    enviar(w);
+    await hasta(() => /contraseña/i.test(errDlg(w)), 'sin contraseña no se envía');
+    w.document.querySelector('.td-capa [name=mi_contrasena]').value = 'contraseña nueva 123';
+    enviar(w);
+    await hasta(() => !hay(w, '.td-capa') && /Firmada/.test(texto(w, '.td-tiendas')) && !hay(w, '[data-td=clave-tienda]'), 'aceptada: «Firmada» y sin aviso', 8000);
+    // Fuera otra vez (lo de después cuenta con una sola tienda).
+    { const ts = await (await w.fetch('/api/tienda/tiendas')).json(); const f = ts.tiendas.find((t) => /firmada/.test(t.url)); await w.fetch(`/api/tienda/tiendas/${f.id}`, { method: 'DELETE' }); }
+
+    // ---- Actualizar con 428 ----
+    console.log('Actualizar y volver');
+    await ir(w, 'tienda');
+    await hasta(() => tarjeta(w, 'UptimeKuma') && /Actualización disponible/.test(tarjeta(w, 'UptimeKuma').textContent), 'tarjeta: «Actualización disponible»', 6000);
+    await ficha(w, 'UptimeKuma');
+    ok(/Actualización disponible/.test(texto(w, '.td-ficha')) && hay(w, '[data-td=actualizar]'), 'ficha: etiqueta y botón Actualizar');
+    clic(w, '[data-td=actualizar]');
+    await hasta(() => hay(w, '.td-capa [type=submit]'), 'diálogo de actualizar');
+    ok(!hay(w, '.td-capa [name=acepto]'), 'sin casilla al principio');
+    enviar(w);
+    await hasta(() => hay(w, '.td-capa .td-riesgos') && hay(w, '.td-capa [name=acepto]'), 'la 428: muestra los riesgos y la casilla', 6000);
+    enviar(w);
+    await hasta(() => /Acepto/.test(errDlg(w)), 'sin marcarla: no se envía');
+    marcar(w, '.td-capa [name=acepto]');
+    enviar(w);
+    await hasta(() => hay(w, '.td-capa .td-hecho') && hay(w, '.td-capa [data-td-res=volver]'), 'actualizada: ofrece «Volver a la versión anterior»', 8000);
+    clic(w, '.td-capa [data-td-res=volver]');
+    await hasta(() => /Volver/.test(texto(w, '#td-dlg-t')) && hay(w, '.td-capa [type=submit]'), 'diálogo de volver');
+    enviar(w);
+    await hasta(() => !hay(w, '.td-capa') && /versión anterior|volvi|vuelto/i.test(texto(w, '#aviso')), 'vuelve a la versión anterior', 6000);
+    await hasta(() => !hay(w, '.td-ficha [data-td=volver]'), 'y ya no se ofrece volver otra vez');
+
+    // ---- Quitar tienda ----
+    console.log('Quitar');
+    await ir(w, 'tienda/tiendas');
+    await hasta(() => hay(w, '[data-td=quitar-tienda]'), 'botón Quitar');
+    clic(w, '[data-td=quitar-tienda]');
+    await hasta(() => hay(w, '.td-capa .boton.peligro[type=submit]'), 'pide confirmar');
+    ok(/siguen|seguirán|funcionando/i.test(texto(w, '.td-capa')), 'avisa que las apps instaladas siguen funcionando');
+    enviar(w);
+    await hasta(() => !hay(w, '.td-capa') && (hay(w, '.td .vacia') || !hay(w, '[data-td=quitar-tienda]')), 'quitada: ya no hay tiendas', 6000);
+    const r = await w.fetch('/api/docker/proyectos');
+    const dk = await r.json();
+    ok(JSON.stringify(dk).includes('dashy'), 'los proyectos instalados siguen en Docker');
+    w.close();
+  } catch (e) {
+    fallos++; console.error(e);
+  } finally { p.kill(); }
+
+  // ---- Con Jellyfin ya instalado y con actualización ----
+  const p2 = await arrancarFalsa(8790, ['--listo', '--tienda']);
+  try {
+    console.log('Con tienda precargada');
+    const w = await abrir('http://localhost:8790');
+    await entrar(w, 'admin');
+    await ir(w, 'tienda');
+    await hasta(() => tarjeta(w, 'Jellyfin'), 'catálogo directo, sin estado vacío');
+    ok(/Instalada/.test(tarjeta(w, 'Jellyfin').textContent) && /Actualización disponible/.test(tarjeta(w, 'Jellyfin').textContent), 'Jellyfin: «Instalada» y «Actualización disponible»');
+    ok(/Actualización disponible/.test(texto(w, '.td-hero')), 'también en la destacada');
+    await ficha(w, 'Jellyfin');
+    ok(hay(w, '[data-td=actualizar]') && [...w.document.querySelectorAll('.td-ficha a')].some((a) => /Abrir/.test(a.textContent)), 'ficha: Abrir y Actualizar');
+    clic(w, '[data-td=actualizar]');
+    await hasta(() => hay(w, '.td-capa [type=submit]'), 'diálogo de actualizar');
+    enviar(w);
+    await hasta(() => /Imágenes que cambian/.test(texto(w, '.td-capa .td-imagenes')) && /sha256:bbbbbbbbbbbb/.test(texto(w, '.td-capa .td-imagenes')), 'antes de aplicar enseña las imágenes que cambian (antes → ahora)', 6000);
+    ok(!hay(w, '.td-capa .td-hecho'), 'y no actualiza hasta confirmar');
+    enviar(w);
+    await hasta(() => hay(w, '.id-capa form input[type=password]'), 'el portero pide la contraseña: se abre la ventana', 6000);
+    ok(hay(w, '.id-capa [name=codigo_portero]') && !w.document.querySelector('.id-capa [data-id=portero]').hidden, 'y el código del portero de Docker');
+    escribir(w, '.id-capa form input[type=password]', 'prueba1234'); clic(w, '.id-capa form [type=submit]');
+    await hasta(() => /Escribe el código del portero/.test(texto(w, '.id-capa .error')), 'sin el código del portero no se manda');
+    escribir(w, '.id-capa [name=codigo_portero]', '111111'); clic(w, '.id-capa form [type=submit]');
+    await hasta(() => hay(w, '.id-capa [data-id=alta] img') && /ABCDEFGHIJKLMNOP/.test(texto(w, '.id-capa [data-id=alta]')), 'la primera vez enseña el QR y la clave del portero', 6000);
+    escribir(w, '.id-capa form input[type=password]', 'prueba1234'); escribir(w, '.id-capa [name=codigo_portero]', '246810'); clic(w, '.id-capa form [type=submit]');
+    await hasta(() => hay(w, '.td-capa .td-hecho'), 'con la contraseña y el código del portero se actualiza (sin bucle) con las imágenes confirmadas', 8000);
+    clic(w, '.td-capa [data-td-dlg=cerrar]');
+    await hasta(() => !hay(w, '.td-capa') && hay(w, '.td-ficha [data-td=volver]') && !/Actualización disponible/.test(texto(w, '.td-ficha')), 'la ficha ofrece volver y ya no hay actualización');
+    w.close();
+  } catch (e) {
+    fallos++; console.error(e);
+  } finally { p2.kill(); }
+
+  // ---- S5c: tienda oficial y aviso en Inicio ----
+  const p3 = await arrancarFalsa(8792, ['--listo', '--usuarios', '--tienda', '--oficial']);
+  try {
+    console.log('Tienda oficial y aviso en Inicio');
+    const w = await abrir('http://localhost:8792');
+    await entrar(w, 'admin');
+    await ir(w, 'inicio');
+    await hasta(() => /1 app tiene versión nueva/.test(texto(w, '#ini-tienda-act')), 'Inicio: «1 app tiene versión nueva»');
+    const enl = w.document.querySelector('#ini-tienda-act a');
+    ok(enl && /Jellyfin/.test(enl.textContent) && enl.getAttribute('href') === '#/tienda/app/2/Jellyfin', 'Inicio: enlace a la ficha de Jellyfin');
+    enl.click();
+    await hasta(() => hay(w, '.td-ficha [data-td=actualizar]') && /Jellyfin/.test(texto(w, '.td-ficha')), 'el aviso lleva a la ficha con «Actualizar»');
+    ok(!hay(w, '.td-ficha .td-oficial'), 'Jellyfin viene de CasaOS: sin distintivo de oficial');
+    await ir(w, 'tienda/app/1/Excalidraw');
+    await hasta(() => hay(w, '.td-ficha .td-oficial'), 'una app de la oficial lleva el distintivo «Oficial»');
+
+    await ir(w, 'tienda/tiendas');
+    await hasta(() => w.document.querySelectorAll('.td-tienda').length === 2, 'Tiendas: dos tiendas');
+    const lis = [...w.document.querySelectorAll('.td-tienda')];
+    ok(lis[0].querySelector('.td-oficial') && /crewdeck-apps/.test(lis[0].textContent) && !lis[1].querySelector('.td-oficial'), 'la oficial va primero y con su distintivo');
+    ok(/se ponen al día solas cada 12 h/.test(texto(w, '.td-pie')), 'dice que se ponen al día solas cada 12 h');
+    ok(!hay(w, '[data-td=oficial]'), 'sin botón de volver a poner la oficial (está puesta)');
+    lis[0].querySelector('[data-td=quitar-tienda]').click();
+    await hasta(() => /no vuelve sola/.test(texto(w, '.td-capa')), 'quitar la oficial avisa de que no vuelve sola');
+    enviar(w);
+    await hasta(() => !hay(w, '.td-capa') && w.document.querySelectorAll('.td-tienda').length === 1 && hay(w, '[data-td=oficial]'), 'quitada: aparece «Volver a poner la tienda oficial»', 6000);
+    clic(w, '[data-td=oficial]');
+    await hasta(() => w.document.querySelectorAll('.td-tienda').length === 2 && !hay(w, '[data-td=oficial]') && /Tienda oficial puesta/.test(texto(w, '#aviso')), 'vuelve a estar, primero', 6000);
+    ok(w.document.querySelector('.td-tienda .td-oficial'), 'con su distintivo');
+
+    // Sin ninguna tienda y con la oficial quitada: el estado vacío ofrece volver a ponerla.
+    for (let i = 0; i < 2; i++) {
+      clic(w, '[data-td=quitar-tienda]');
+      await hasta(() => hay(w, '.td-capa [type=submit]'), 'diálogo de quitar');
+      enviar(w);
+      await hasta(() => !hay(w, '.td-capa'), 'quitada', 6000);
+      await ir(w, 'tienda/tiendas');
+      await hasta(() => w.document.querySelectorAll('.td-tienda').length === 1 - i, 'quedan ' + (1 - i));
+    }
+    await ir(w, 'tienda');
+    await hasta(() => hay(w, '.td .vacia [data-td=oficial].primario') && hay(w, '.td .vacia [data-td=agregar]'), 'estado vacío: «Volver a poner la tienda oficial» y «Agregar tienda»');
+    clic(w, '.td .vacia [data-td=oficial]');
+    await hasta(() => tarjetas(w).length === 13, 'con la oficial puesta otra vez se ve su catálogo', 6000);
+    w.close();
+
+    const wm = await abrir('http://localhost:8792');
+    await entrar(wm, 'lucia');
+    await espera(600);
+    ok(!hay(wm, '.ini-act'), 'miembro: sin aviso de versiones nuevas en Inicio');
+    wm.close();
+  } catch (e) {
+    fallos++; console.error(e);
+  } finally { p3.kill(); }
+  console.log(`\n${pasos - fallos} de ${pasos} comprobaciones bien`);
+  process.exit(fallos ? 1 : 0);
+})();

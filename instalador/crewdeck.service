@@ -1,0 +1,39 @@
+[Unit]
+Description=Crewdeck: tu servidor y tus agentes de IA
+Documentation=https://github.com/AxelFMoreno/crewdeck
+After=network-online.target docker.service crewdeck-ayudante.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=crewdeck
+Group=crewdeck
+# Sin el grupo docker (equivale a root): Docker se usa por el portero del ayudante, que filtra lo que da root.
+Environment=DOCKER_HOST=unix:///run/crewdeck-ayudante/docker.sock
+EnvironmentFile=-/etc/crewdeck/crewdeck.env
+ExecStart=/usr/local/bin/crewdeck servir
+Restart=on-failure
+RestartSec=3
+# Descriptores: el panel y el intermediario de «Mis apps» (2 por conexión, hasta 1024 a la vez). Con el límite por
+# defecto (1024) unas cuantas conexiones lentas lo dejarían sin poder abrir la base de datos (segunda auditoría).
+LimitNOFILE=65536
+# Sin volcados de memoria (secretos en memoria) y con perro guardián: si alguien congela el núcleo (SIGSTOP), systemd lo
+# reinicia a los 30 s y el ayudante lo avisa (segunda auditoría).
+LimitCORE=0
+WatchdogSec=30
+NotifyAccess=main
+# Endurecimiento: el servicio solo escribe en su carpeta de datos.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=true
+ReadWritePaths=/var/lib/crewdeck
+# Discos montados desde el panel (si existe la carpeta).
+ReadWritePaths=-/mnt/crewdeck
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target

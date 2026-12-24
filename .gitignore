@@ -1,0 +1,17 @@
+.env*
+*.yml
+*.yaml
+*.db
+*.sqlite*
+*.key
+*.pem
+*.antes-*
+node_modules/
+target/
+dist/
+android/app/build/
+android/.gradle/
+android/build/
+android/local.properties
+android/app/src/main/jniLibs/
+__pycache__/

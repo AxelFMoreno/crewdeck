@@ -1,0 +1,71 @@
+// Capturas del explorador de archivos (S4b) con la API falsa. En la caja: NODE_PATH=$(npm root -g) node pruebas/web-archivos.cjs
+const { chromium, devices } = require('playwright');
+const { spawn } = require('child_process');
+const path = require('path');
+const fs = require('fs');
+const SAL = process.env.SAL || '/salida/crewdeck-web';
+fs.mkdirSync(SAL, { recursive: true });
+const falsa = (puerto, extra) => new Promise((ok) => {
+  const p = spawn('node', [path.join(__dirname, 'api-falsa.js'), '--puerto', String(puerto), ...extra], { stdio: ['ignore', 'pipe', 'inherit'] });
+  p.stdout.on('data', () => ok(p)); setTimeout(() => ok(p), 1500);
+});
+(async () => {
+  const s1 = await falsa(8790, ['--listo']);
+  const b = await chromium.launch(), errores = [];
+  const U = 'http://localhost:8790';
+  const nueva = async (opc) => {
+    const c = await b.newContext(opc), p = await c.newPage();
+    p.on('pageerror', (e) => errores.push(e.message));
+    p.on('console', (m) => { if (m.type() === 'error' && !/403|404|409/.test(m.text())) errores.push('consola: ' + m.text()); });
+    await p.request.post(U + '/api/sesion', { data: { usuario: 'admin', contrasena: 'prueba1234' } });
+    return [c, p];
+  };
+  // PC
+  let [c, p] = await nueva({ viewport: { width: 1280, height: 860 } });
+  await p.goto(U + '/#/archivos'); await p.waitForSelector('.cuadro'); await p.waitForTimeout(400);
+  await p.screenshot({ path: `${SAL}/50-archivos-pc.png` });
+  await p.click('[data-ar=orden]'); await p.click('[data-ar-orden=ocultos]');
+  await p.locator('.cuadro', { hasText: 'Fotos' }).locator('.ar-check').check();
+  await p.locator('.cuadro', { hasText: 'leeme.md' }).locator('.ar-check').check();
+  await p.locator('.cuadro', { hasText: 'respaldo-2026-12.zip' }).click({ button: 'right' });
+  await p.waitForTimeout(200);
+  await p.screenshot({ path: `${SAL}/51-archivos-menu-pc.png` });
+  await p.keyboard.press('Escape'); await p.keyboard.press('Escape');
+  await p.click('[data-ar-vista=lista]'); await p.waitForTimeout(200);
+  await p.screenshot({ path: `${SAL}/52-archivos-lista-pc.png` });
+  await p.click('[data-ar-vista=cuadros]');
+  await p.locator('.ar-abrir', { hasText: 'Fotos' }).click(); await p.waitForTimeout(300);
+  await p.locator('.ar-abrir', { hasText: 'bosque.png' }).click(); await p.waitForTimeout(400);
+  await p.screenshot({ path: `${SAL}/53-archivos-visor-pc.png` });
+  await p.keyboard.press('ArrowRight'); await p.waitForTimeout(200);
+  await p.keyboard.press('Escape');
+  await p.locator('.rp').first().click(); await p.waitForTimeout(300);
+  await p.locator('.ar-abrir', { hasText: 'Documentos' }).click(); await p.waitForTimeout(300);
+  await p.locator('.ar-abrir', { hasText: 'notas.txt' }).click(); await p.waitForTimeout(400);
+  await p.screenshot({ path: `${SAL}/54-archivos-texto-pc.png` });
+  await p.keyboard.press('Escape');
+  await p.locator('.cuadro', { hasText: 'notas.txt' }).locator('.ar-check').check();
+  await p.click('[data-ar-acc=mover]'); await p.waitForTimeout(400);
+  await p.locator('[data-ar-mv-ir="/"]').click(); await p.waitForTimeout(300);
+  await p.screenshot({ path: `${SAL}/55-archivos-mover-pc.png` });
+  await p.keyboard.press('Escape');
+  await p.setInputFiles('#ar-archivo', [{ name: 'grande.bin', mimeType: 'application/octet-stream', buffer: Buffer.alloc(3 * 1024 * 1024) }]);
+  await p.waitForSelector('.subida .sub-cab .ib'); await p.waitForTimeout(500);
+  await p.screenshot({ path: `${SAL}/56-archivos-subida-pc.png` });
+  await p.locator('[data-ar-fuente="carpeta:1"]').click(); await p.waitForTimeout(400);
+  await p.screenshot({ path: `${SAL}/57-archivos-solo-lectura-pc.png` });
+  await c.close();
+  // Móvil
+  [c, p] = await nueva({ ...devices['Pixel 7'] });
+  await p.goto(U + '/#/archivos'); await p.waitForSelector('.cuadro'); await p.waitForTimeout(400);
+  await p.screenshot({ path: `${SAL}/58-archivos-movil.png` });
+  await p.locator('.cuadro', { hasText: 'leeme.md' }).locator('.ar-check').check();
+  await p.locator('.cuadro', { hasText: 'Videos' }).locator('.ar-check').check();
+  await p.waitForTimeout(200);
+  await p.screenshot({ path: `${SAL}/59-archivos-seleccion-movil.png` });
+  await p.locator('.cuadro', { hasText: 'leeme.md' }).locator('.ar-mas').click(); await p.waitForTimeout(200);
+  await p.screenshot({ path: `${SAL}/60-archivos-menu-movil.png` });
+  await c.close();
+  console.log(errores.length ? 'ERRORES: ' + errores.join(' | ') : 'sin errores');
+  await b.close(); s1.kill();
+})().catch((e) => { console.error('FALLO', e.message); process.exit(1); });
