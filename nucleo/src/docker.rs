@@ -400,6 +400,47 @@ pub async fn accion(State(e): State<Estado>, h: HeaderMap, Path((id, que)): Path
     Ok(Json(vista_contenedor(&c)))
 }
 
+// ---------- Para los agentes (`crewdeck-docker`, 2026-12-24) ----------
+
+/// ¿Lo puede ver o tocar un agente? Nunca los de Crewdeck (agentes, proxy, complementos) ni los protegidos.
+fn ajeno_a_crewdeck(v: &Value) -> bool {
+    v["protegido"].is_null() && !v["nombre"].as_str().unwrap_or("crewdeck-").starts_with("crewdeck-")
+}
+
+/// Los contenedores que ve un agente, como en el panel.
+pub(crate) async fn para_agentes() -> Result<Vec<Value>, String> {
+    let mut v: Vec<Value> = todos().await?.iter().map(vista_contenedor).filter(ajeno_a_crewdeck).collect();
+    v.sort_by(|a, b| a["nombre"].as_str().cmp(&b["nombre"].as_str()));
+    Ok(v)
+}
+
+/// Un contenedor por su nombre exacto (o su id corto), si un agente lo puede ver.
+pub(crate) async fn de_agente(nombre: &str) -> Result<Value, String> {
+    para_agentes().await?.into_iter().find(|c| c["nombre"] == nombre || c["id"] == nombre).ok_or_else(|| format!("No hay ningún contenedor «{nombre}» que puedas ver. Míralos con: crewdeck-docker lista"))
+}
+
+/// iniciar, detener o reiniciar (con el id que da `de_agente`).
+pub(crate) async fn accion_de_agente(id: &str, que: &str) -> Result<(), String> {
+    if !id_valido(id) {
+        return Err("Contenedor no válido".into());
+    }
+    let args: Vec<&str> = match que {
+        "iniciar" => vec!["start", id],
+        "detener" => vec!["stop", "-t", "15", id],
+        "reiniciar" => vec!["restart", "-t", "15", id],
+        _ => return Err("Acción no válida".into()),
+    };
+    docker(&args).await.map(|_| ())
+}
+
+/// Sus últimas líneas de registro, con lo que parece una clave tapado.
+pub(crate) async fn registros_de_agente(id: &str, n: u32) -> Result<Vec<String>, String> {
+    if !id_valido(id) {
+        return Err("Contenedor no válido".into());
+    }
+    ultimas_lineas(id, n).await.map(|v| v.iter().map(|l| tapar_claves(l)).collect()).map_err(|x| x.1)
+}
+
 /// Para la terminal: el contenedor debe existir, estar en marcha y no ser de un agente. Devuelve su id completo.
 pub async fn contenedor_para_terminal(id: &str) -> R<String> {
     hay_docker()?;

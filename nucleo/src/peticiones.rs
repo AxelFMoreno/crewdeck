@@ -419,6 +419,11 @@ fn tipos_en_ventana(agente: i64, equipo: i64) -> Vec<&'static str> {
 /// Si el turno en curso del agente lo pidió un miembro (no administrador): el último mensaje de una persona en la
 /// sala del turno es de alguien que no es admin (o de una cuenta ya borrada). Entonces nada se ejecuta sin aprobación:
 /// «permitido» pasa a «pedir» y no valen las ventanas de 15 min (si no, un miembro usaría al agente como administrador).
+/// La sala del turno en curso del agente (None si no está en un turno).
+pub(crate) fn sala_en_turno(agente: i64) -> Option<i64> {
+    con(&EN_TURNO, |m| m.get(&agente).copied())
+}
+
 pub(crate) fn turno_de_miembro(e: &Estado, agente: i64) -> bool {
     let Some(sala) = con(&EN_TURNO, |m| m.get(&agente).copied()) else { return false };
     miembro_en_turno(&e.0.datos.c(), sala, agente)
@@ -468,7 +473,18 @@ pub fn asegurar(e: &Estado, agente: i64) -> PathBuf {
 async fn escuchar(e: Estado, agente: i64, d: PathBuf) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
     let _ = std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o755));
-    for (nombre, texto) in [("crewdeck-ssh", CLIENTE), ("crewdeck-nota", CLIENTE_NOTA), ("crewdeck-desplegar", CLIENTE_DESPLEGAR), ("crewdeck-probar", CLIENTE_PROBAR), ("crewdeck-vm", crate::vms_agentes::CLIENTE)] {
+    let (cli_modelar, cli_multimedia) = (crate::herramientas::cliente_modelar(), crate::herramientas::cliente_multimedia());
+    for (nombre, texto) in [
+        ("crewdeck-ssh", CLIENTE),
+        ("crewdeck-nota", CLIENTE_NOTA),
+        ("crewdeck-desplegar", CLIENTE_DESPLEGAR),
+        ("crewdeck-probar", CLIENTE_PROBAR),
+        ("crewdeck-vm", crate::vms_agentes::CLIENTE),
+        ("crewdeck-docker", crate::docker_agentes::CLIENTE),
+        ("crewdeck-modelar", cli_modelar.as_str()),
+        ("crewdeck-multimedia", cli_multimedia.as_str()),
+        ("crewdeck-buscar", crate::herramientas::CLIENTE_BUSCAR),
+    ] {
         let cliente = d.join(nombre);
         std::fs::write(&cliente, texto).map_err(|x| x.to_string())?;
         let _ = std::fs::set_permissions(&cliente, std::fs::Permissions::from_mode(0o755));
@@ -485,7 +501,12 @@ async fn escuchar(e: Estado, agente: i64, d: PathBuf) -> Result<(), String> {
         .route("/notas/{id}", get(ver_nota))
         .route("/despliegues", get(sus_despliegues).post(desplegar))
         .route("/probar", post(probar))
+        .route("/buscar", post(buscar))
+        // Modelos y archivos de Multimedia viajan en base64 dentro del JSON (hasta 100 MB por trabajo).
+        .route("/modelar", post(modelar).layer(axum::extract::DefaultBodyLimit::max(crate::herramientas::MAX_ENTRADA * 4 / 3 + 1024 * 1024)))
+        .route("/multimedia", post(multimedia).layer(axum::extract::DefaultBodyLimit::max(crate::herramientas::MAX_ENTRADA * 4 / 3 + 1024 * 1024)))
         .merge(crate::vms_agentes::rutas())
+        .merge(crate::docker_agentes::rutas())
         .with_state((e, agente));
     axum::serve(l, app.into_make_service()).await.map_err(|x| x.to_string())
 }
@@ -494,6 +515,21 @@ pub(crate) type Agente = (Estado, i64);
 
 async fn probar(State((e, agente)): State<Agente>, Json(p): Json<Value>) -> (StatusCode, Json<Value>) {
     let (c, v) = crate::complementos::probar_de_agente(&e, &nombre_agente(&e, agente), &p).await;
+    (c, Json(v))
+}
+
+async fn buscar(State((e, agente)): State<Agente>, Json(p): Json<Value>) -> (StatusCode, Json<Value>) {
+    let (c, v) = crate::herramientas::buscar_de_agente(&e, &nombre_agente(&e, agente), &p).await;
+    (c, Json(v))
+}
+
+async fn modelar(State((e, agente)): State<Agente>, Json(p): Json<Value>) -> (StatusCode, Json<Value>) {
+    let (c, v) = crate::herramientas::modelar_de_agente(&e, agente, &nombre_agente(&e, agente), &p).await;
+    (c, Json(v))
+}
+
+async fn multimedia(State((e, agente)): State<Agente>, Json(p): Json<Value>) -> (StatusCode, Json<Value>) {
+    let (c, v) = crate::herramientas::multimedia_de_agente(&e, &nombre_agente(&e, agente), &p).await;
     (c, Json(v))
 }
 
@@ -655,7 +691,7 @@ pub(crate) async fn pedir_aprobacion_con(e: &Estado, agente: i64, agente_nombre:
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn pedir_aprobacion_clase(e: &Estado, clase: &str, agente: i64, agente_nombre: &str, equipo: Option<i64>, equipo_nombre: &str, motivo: &str, comandos: Vec<String>, peligros: Vec<&'static str>, texto: &str, pide_pin: bool) -> Result<String, &'static str> {
+pub(crate) async fn pedir_aprobacion_clase(e: &Estado, clase: &str, agente: i64, agente_nombre: &str, equipo: Option<i64>, equipo_nombre: &str, motivo: &str, comandos: Vec<String>, peligros: Vec<&'static str>, texto: &str, pide_pin: bool) -> Result<String, &'static str> {
     let Some(sala) = con(&EN_TURNO, |m| m.get(&agente).copied()) else { return Err("sin_turno") };
     let id = {
         let c = e.0.datos.c();

@@ -1427,6 +1427,80 @@ pub async fn instalar(State(e): State<Estado>, axum::extract::ConnectInfo(dir): 
     Ok((StatusCode::CREATED, Json(json!({ "proyecto": nombre, "avisos": avisos, "salida": salida, "imagenes": imagenes }))))
 }
 
+// ---------- Para los agentes (`crewdeck-docker plantillas|crear`, 2026-12-24) ----------
+
+/// Las apps del catálogo que funcionan en este equipo, filtradas por texto (vacío = todas).
+pub(crate) fn apps_para_agente(e: &Estado, q: &str) -> Vec<Value> {
+    let inst = instaladas_con_datos(e);
+    let q = q.trim().to_lowercase();
+    let mut v = vec![];
+    for t in tiendas(e) {
+        let tid = t["id"].as_i64().unwrap_or(0);
+        for a in indice(e, tid)["apps"].as_array().cloned().unwrap_or_default() {
+            if !compatible(&a) {
+                continue;
+            }
+            let nombre = a["app"].as_str().unwrap_or("").to_string();
+            if !q.is_empty() && !["titulo", "lema", "app", "categoria"].iter().any(|k| a[*k].as_str().is_some_and(|s| s.to_lowercase().contains(&q))) {
+                continue;
+            }
+            v.push(json!({ "tienda": tid, "tienda_nombre": t["nombre"], "app": nombre, "titulo": a["titulo"], "lema": a["lema"], "categoria": a["categoria"], "instalada": inst.get(&(tid, nombre.clone())).map(|x| x.0.clone()) }));
+        }
+    }
+    v
+}
+
+/// Una app instalable por un agente: sin permisos delicados ni bloqueos, con sus puertos libres. Devuelve el compose
+/// ya adaptado (carpeta de datos por defecto, puertos como vienen) y el nombre del proyecto. Lo que no pasa, lo dice
+/// para que se lo pida al usuario.
+pub(crate) async fn preparar_para_agente(e: &Estado, tid: i64, app: &str) -> Result<(String, Value, String), String> {
+    let t = leer_compose_app(e, tid, app).map_err(|x| x.1)?;
+    let c = leer_compose(&t)?;
+    if !compatible(&resumen_app(app, &c, false)) {
+        return Err(format!("Esta app no funciona en este equipo ({})", arquitectura()));
+    }
+    let nombre = nombre_proyecto(&c, app);
+    if !crate::docker::proyecto_valido(&nombre) {
+        return Err(format!("La app tiene un nombre que Crewdeck no admite: {nombre}"));
+    }
+    if instaladas_con_datos(e).contains_key(&(tid, app.to_string())) || crate::docker::dir_proyectos(e).join(&nombre).join("compose.yaml").exists() {
+        return Err(format!("Ya está instalada (proyecto «{nombre}»)"));
+    }
+    let lugar = Lugar::de(e, &nombre);
+    let r = riesgos(&c, &lugar);
+    if !r.is_empty() {
+        let que: Vec<String> = r.iter().filter_map(|x| x["texto"].as_str().map(String::from)).collect();
+        return Err(format!("Esta app pide permisos delicados ({}): que la instale el usuario desde la tienda", que.join("; ")));
+    }
+    let base = base_sugerida().first().and_then(|b| b["ruta"].as_str().map(String::from)).unwrap_or_else(|| "/srv/crewdeck".into());
+    let p = Instalar { base_datos: base.clone(), puertos: HashMap::new(), acepto_riesgos: false, mi_contrasena: String::new(), codigo: String::new(), codigo_portero: String::new() };
+    let (compose, _) = adaptar(&c, &nombre, tid, app, &p, ids_crewdeck());
+    rechazar_bloqueos(&compose, &lugar).map_err(|x| x.1)?;
+    if !riesgos(&compose, &lugar).is_empty() {
+        return Err("Esta app pide permisos delicados: que la instale el usuario desde la tienda".into());
+    }
+    let ocup = ocupados().await;
+    for (_, s) in compose["services"].as_object().into_iter().flatten() {
+        for x in s["ports"].as_array().into_iter().flatten() {
+            if let Some((Some(pub_), interno, _)) = puerto(x) {
+                if pub_.parse::<u16>().is_ok_and(|n| ocup.contains(&n)) {
+                    return Err(format!("El puerto {pub_} (para el {interno} de la app) ya está en uso: que la instale el usuario eligiendo otro"));
+                }
+            }
+        }
+    }
+    Ok((nombre, compose, base))
+}
+
+/// Instala lo que dejó listo `preparar_para_agente` (después de la aprobación). Devuelve la salida de compose.
+pub(crate) async fn instalar_de_agente(e: &Estado, tid: i64, app: &str, nombre: &str, mut compose: Value, base: &str) -> Result<String, String> {
+    let t = leer_compose_app(e, tid, app).map_err(|x| x.1)?;
+    let imagenes = fijar_imagenes(&mut compose).await.map_err(|x| x.1)?;
+    let texto_compose = serde_json::to_string_pretty(&compose).map_err(|_| "No se pudo preparar la app".to_string())?;
+    let extra = json!({ "tienda": tid, "app": app, "url_tienda": tienda(e, tid).map_err(|x| x.1)?["url"], "base_datos": base, "instalada": crate::datos::ahora(), "huella": huella(&t), "imagenes": imagenes }).to_string();
+    crate::docker::instalar_proyecto(e, nombre, &texto_compose, (ARCHIVO_EXTRA, &extra)).await.map_err(|x| x.1)
+}
+
 #[derive(Deserialize)]
 pub struct Actualizar {
     #[serde(default)]

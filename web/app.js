@@ -2972,7 +2972,7 @@
     montarComputadoras('[data-pc=abrir]');
   }
 
-  // ---- Complementos (encargo 56): la caja de pruebas; los demás, «aún no» ----
+  // ---- Complementos (encargo 56): la caja de pruebas y, desde el 2026-12-24, Modelado 3D, Buscador y Multimedia ----
   const CO = { d: null, abierto: '', t: null };
   async function montarComplementos(foco) {
     const z = $('#aj-comp');
@@ -2992,6 +2992,7 @@
     if (CO.d.complementos.some((c) => c.instalados.some((i) => i.estado === 'preparando'))) CO.t = setTimeout(() => { if (z.isConnected) montarComplementos(); }, 3000);
   }
   const compBuscar = (id) => CO.d.complementos.flatMap((c) => c.instalados).find((i) => i.id === id);
+  const compDe = (i) => CO.d.complementos.find((c) => c.id === i.complemento) || { nombre: 'El complemento', agentes_texto: '' };
   function compEstado(i) {
     if (i.estado === 'preparando') return `<p class="inst-va" role="status"><i class="tg-punto" aria-hidden="true"></i>${esc(i.fase || 'Empezando…')} Puedes seguir usando Crewdeck.</p>`;
     if (i.estado === 'error') return `<div class="error" role="alert">${esc(i.error || 'No se pudo instalar.')}</div>`;
@@ -3001,7 +3002,7 @@
     const d = CO.d;
     return `<ul class="co-lista">${d.complementos.map((c) => {
       const usados = new Set(c.instalados.filter((i) => i.estado !== 'error').map((i) => i.equipo));
-      const libres = d.destinos.filter((x) => !usados.has(x.id));
+      const libres = d.destinos.filter((x) => !usados.has(x.id) && (!c.solo_aqui || x.este_servidor));
       return `<li class="co-c" data-co="${esc(c.id)}"><div class="co-cab"><b>${esc(c.nombre)}</b>${c.instalable || c.enlace ? '' : '<span class="chip">Aún no se puede instalar</span>'}</div>
         <p class="nota chica">${esc(c.para)}${c.nota ? ` ${esc(c.nota)}` : ''}</p>
         ${c.enlace ? `<div class="acciones izq"><a class="boton chico" href="${esc(hrefSeguro(c.enlace))}">${ic('a-ia')}Abrir ${esc(c.nombre)}</a></div>` : ''}
@@ -3009,18 +3010,22 @@
           <div class="co-i-cab">${ic(i.equipo === 0 ? 'i-monitor' : 'i-equipos')}<span>En <b>${esc(i.equipo_nombre || 'un equipo que ya no está')}</b></span>
             <span class="chip ${i.estado === 'lista' ? 'bien' : i.estado === 'error' ? 'aviso' : ''}">${i.estado === 'lista' ? 'Lista' : i.estado === 'error' ? 'Falló' : 'Instalando'}</span></div>
           <div data-co-estado="${i.id}">${compEstado(i)}</div>
-          ${i.estado === 'lista' ? `<label class="rp-ag"><input type="checkbox" data-co-agentes="${i.id}"${i.agentes ? ' checked' : ''}><span>Los agentes pueden usarla<small>Abre las direcciones que le pidan, también las de tu red. Cada prueba queda en la bitácora.</small></span></label>
-            <form class="aj-form co-probar" data-co-probar="${i.id}" novalidate><div class="error" role="alert" hidden></div>
+          ${i.estado === 'lista' ? `<label class="rp-ag"><input type="checkbox" data-co-agentes="${i.id}"${i.agentes ? ' checked' : ''}><span>Los agentes pueden usarlo<small>${esc(c.agentes_texto || '')}</small></span></label>
+            ${c.probar === 'url' ? `<form class="aj-form co-probar" data-co-probar="${i.id}" novalidate><div class="error" role="alert" hidden></div>
               <label class="campo">Probar una dirección<input class="input" name="url" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="http://192.168.0.10:8080"></label>
               <label class="rp-ag"><input type="checkbox" name="movil"><span>Como un teléfono</span></label>
               <div class="acciones izq"><button type="submit" class="boton chico">${ic('i-pantalla')}Probar</button></div>
               <div class="co-res" aria-live="polite"></div></form>` : ''}
+            ${c.probar === 'buscar' ? `<form class="aj-form co-probar" data-co-buscar="${i.id}" novalidate><div class="error" role="alert" hidden></div>
+              <label class="campo">Probar una búsqueda<input class="input" name="q" type="search" autocomplete="off" placeholder="Por ejemplo: receta de pozole"></label>
+              <div class="acciones izq"><button type="submit" class="boton chico">${ic('i-buscar')}Buscar</button></div>
+              <div class="co-res" aria-live="polite"></div></form>` : ''}` : ''}
           <div class="acciones izq">${i.estado === 'error' ? `<button type="button" class="boton chico" data-co-acc="reintentar" data-id="${i.id}">Reintentar</button>` : ''}
             ${i.estado !== 'preparando' ? `<button type="button" class="boton chico fantasma" data-co-acc="quitar" data-id="${i.id}">${ic('i-basura')}Quitar</button>` : ''}</div></div>`).join('')}
         ${c.instalable && libres.length ? (CO.abierto === c.id
           ? `<form class="aj-form co-instalar" data-co-instalar="${esc(c.id)}" novalidate><input type="text" autocomplete="username" value="${esc((S.yo && S.yo.usuario) || '')}" hidden><div class="error" role="alert" hidden></div>
               <label class="campo">Instalar en<select class="input" name="equipo">${libres.map((x) => `<option value="${x.id}">${esc(x.nombre)}${x.este_servidor ? ' (este servidor)' : ''}</option>`).join('')}</select>
-                <small>Hace falta Docker. En otro equipo, su usuario debe poder usar Docker. Se bajan unos 2 GB.</small></label>
+                <small>Hace falta Docker. ${c.solo_aqui ? 'Se instala en este servidor.' : 'En otro equipo, su usuario debe poder usar Docker.'} ${esc(c.tam || '')}</small></label>
               <label class="campo">Tu contraseña de Crewdeck<input class="input" name="mi_contrasena" type="password" autocomplete="current-password"></label>
               <div class="acciones izq"><button type="button" class="boton chico fantasma" data-co-acc="cancelar">Cancelar</button><button type="submit" class="boton chico primario">Instalar</button></div></form>`
           : `<div class="acciones izq"><button type="button" class="boton chico" data-co-acc="abrir" data-co-que="${esc(c.id)}" aria-expanded="false">${ic('i-mas')}Instalar en…</button></div>`) : ''}</li>`;
@@ -3036,10 +3041,11 @@
     if (!i) return;
     if (acc === 'reintentar') { CO.abierto = i.complemento; $('#aj-comp').innerHTML = compHtml(); const sel = $('#aj-comp [data-co-instalar] select'); if (sel) { sel.value = String(i.equipo); sel.focus(); } return; }
     if (acc === 'quitar') {
-      if (!confirm(`¿Quitar la caja de pruebas de ${i.equipo_nombre}? Tus agentes dejarán de poder usarla. La imagen (unos 2 GB) se queda en el equipo por si la vuelves a instalar.`)) return;
+      const nom = compDe(i).nombre;
+      if (!confirm(`¿Quitar «${nom}» de ${i.equipo_nombre}? Tus agentes dejarán de poder usarlo. La imagen se queda en el equipo por si lo vuelves a instalar.`)) return;
       b.disabled = true;
       try { await api('DELETE', `/api/complementos/instalados/${i.id}`); } catch (e) { b.disabled = false; if (e.estado === 401) return sesionCaducada(); return aviso(e.message, true); }
-      aviso('Caja de pruebas quitada.');
+      aviso(`«${nom}» quitado.`);
       return montarComplementos('#aj-comp [data-co-acc=abrir]');
     }
   }
@@ -3048,7 +3054,8 @@
     if (!x.dataset.coAgentes) return;
     try { await api('PATCH', `/api/complementos/instalados/${x.dataset.coAgentes}`, { agentes: x.checked }); } catch (e) { x.checked = !x.checked; if (e.estado === 401) return sesionCaducada(); return aviso(e.message, true); }
     const i = compBuscar(Number(x.dataset.coAgentes)); if (i) i.agentes = x.checked;
-    aviso(x.checked ? 'Tus agentes ya pueden usar la caja de pruebas.' : 'Tus agentes ya no usan la caja de pruebas.');
+    const nom = i ? compDe(i).nombre : 'el complemento';
+    aviso(x.checked ? `Tus agentes ya pueden usar «${nom}».` : `Tus agentes ya no usan «${nom}».`);
   }
   async function compEnviar(ev) {
     const f = ev.target;
@@ -3061,9 +3068,24 @@
         if (e.estado === 401) return sesionCaducada();
         ocupado(f, false); errorEn(f, e.message); c.value = ''; return c.focus();
       }
+      const nom = (CO.d.complementos.find((c) => c.id === f.dataset.coInstalar) || {}).nombre || 'el complemento';
       CO.abierto = '';
-      aviso('Instalando la caja de pruebas. Tarda unos minutos.');
+      aviso(`Instalando «${nom}». Tarda unos minutos; puedes seguir usando Crewdeck.`);
       return montarComplementos('#aj-comp [data-co-estado] [role=status], #aj-comp [data-co-estado]');
+    }
+    if (f.dataset.coBuscar) {
+      const q = f.elements.q.value.trim(), res = $('.co-res', f);
+      if (!q) { errorEn(f, 'Escribe qué buscar.'); return f.elements.q.focus(); }
+      errorEn(f, ''); ocupado(f, true, 'Buscando…');
+      let r;
+      try { r = await api('POST', `/api/complementos/instalados/${f.dataset.coBuscar}/probar`, { q }); } catch (e) {
+        if (e.estado === 401) return sesionCaducada();
+        ocupado(f, false); res.innerHTML = ''; errorEn(f, e.message); return f.elements.q.focus();
+      }
+      ocupado(f, false);
+      const l = r.resultados || [];
+      res.innerHTML = l.length ? `<ol class="co-busq">${l.map((x) => `<li><b>${esc(x.titulo || x.url)}</b><span class="mono chica">${esc(x.url)}</span>${x.resumen ? `<small>${esc(x.resumen)}</small>` : ''}</li>`).join('')}</ol>` : '<p class="nota chica">Sin resultados.</p>';
+      return;
     }
     if (f.dataset.coProbar) {
       const url = f.elements.url.value.trim(), res = $('.co-res', f);
@@ -5955,8 +5977,8 @@
     } else if (tipo === 'ficha') {
       const loc = esLocal(a);
       // Un agente local no tiene Carpetas ni Máquinas virtuales: su pestaña es Modelo (y al revés).
-      const fp = loc ? ({ carpetas: 'modelo', vms: 'modelo' }[S.ag.ficha[a.id]] || S.ag.ficha[a.id] || 'consumo') : ({ modelo: 'carpetas' }[S.ag.ficha[a.id]] || S.ag.ficha[a.id] || 'consumo');
-      const pest = [['consumo', 'Consumo'], ['reglas', 'Reglas'], ...(loc ? [['modelo', 'Modelo']] : [['carpetas', 'Carpetas y repos'], ['vms', 'Máquinas virtuales'], ['internet', 'Internet']])];
+      const fp = loc ? ({ carpetas: 'modelo', vms: 'modelo', docker: 'modelo' }[S.ag.ficha[a.id]] || S.ag.ficha[a.id] || 'consumo') : ({ modelo: 'carpetas' }[S.ag.ficha[a.id]] || S.ag.ficha[a.id] || 'consumo');
+      const pest = [['consumo', 'Consumo'], ['reglas', 'Reglas'], ...(loc ? [['modelo', 'Modelo']] : [['carpetas', 'Carpetas y repos'], ['vms', 'Máquinas virtuales'], ['docker', 'Docker'], ['internet', 'Internet']])];
       p.innerHTML = `<div class="ag-ficha">
         <h4 class="ag-ficha-t">Ficha de ${nom}</h4>
         <div class="pestanas chicas" role="tablist" aria-label="Ficha de ${nom}">
@@ -5966,6 +5988,7 @@
         ${loc ? `<div role="tabpanel" id="fp-${a.id}-modelo-p" aria-labelledby="fp-${a.id}-modelo" data-fp-panel="modelo"><form class="ag-sub" data-form="modelo-ia" novalidate><p class="esqueleto">Cargando modelos…</p></form></div>`
           : `<div role="tabpanel" id="fp-${a.id}-carpetas-p" aria-labelledby="fp-${a.id}-carpetas" data-fp-panel="carpetas"><form class="ag-sub" data-form="carpetas" novalidate><p class="esqueleto">Cargando carpetas…</p></form><div class="ag-repos">${reposAg(a)}</div></div>
         <div role="tabpanel" id="fp-${a.id}-vms-p" aria-labelledby="fp-${a.id}-vms" data-fp-panel="vms"><form class="ag-sub" data-form="vms" novalidate><p class="esqueleto">Cargando…</p></form></div>
+        <div role="tabpanel" id="fp-${a.id}-docker-p" aria-labelledby="fp-${a.id}-docker" data-fp-panel="docker"><form class="ag-sub" data-form="docker-ag" novalidate><p class="esqueleto">Cargando…</p></form></div>
         <div role="tabpanel" id="fp-${a.id}-internet-p" aria-labelledby="fp-${a.id}-internet" data-fp-panel="internet">${formInternetAg(a)}</div>`}
         <div class="acciones ag-ficha-pie"><button type="button" class="boton chico fantasma" data-acc="cancelar">Cerrar ficha</button></div></div>`;
       contarTexto($('textarea[data-cuenta]', p));
@@ -6026,6 +6049,7 @@
     if (f.dataset.form === 'topes') return guardarTopes(a, f);
     if (f.dataset.form === 'internet') return guardarInternetAg(a, f);
     if (f.dataset.form === 'vms') return guardarVmsAg(a, f);
+    if (f.dataset.form === 'docker-ag') return guardarDockerAg(a, f);
     if (f.dataset.form === 'reglas') return guardarReglasAg(a, f);
     if (f.dataset.form === 'carpetas') return guardarCarpetasAg(a, f);
     if (f.dataset.form === 'modelo-ia') return guardarModeloIa(a, f);
@@ -6282,6 +6306,7 @@
     $$('[data-fp-panel]', t).forEach((p) => { p.hidden = p.dataset.fpPanel !== k; });
     if (k === 'carpetas') cargarCarpetasAg(a);
     if (k === 'vms') cargarVmsAg(a);
+    if (k === 'docker') cargarDockerAg(a);
     if (k === 'modelo') cargarModeloIa(a);
     if (foco) tab.focus();
   }
@@ -6388,6 +6413,45 @@
       await api('PUT', `/api/agentes/${a.id}/vms`, { crear });
       f.dataset.antes = crear ? '1' : '';
       aviso(crear ? `«${a.nombre}» ya puede crear máquinas virtuales (te pedirá aprobación con PIN).` : `«${a.nombre}» ya no puede crear máquinas virtuales.`);
+    } catch (e) {
+      if (e.estado === 401) return sesionCaducada();
+      errorEn(f, e.message);
+    } finally { ocupado(f, false); }
+  }
+  // crewdeck-docker (2026-12-24): qué puede hacer el agente con los contenedores de este servidor.
+  const DK_NIVEL = { prohibido: ['Nada', 'No ve ni toca los contenedores.'], ver: ['Ver', 'Lista, estado y registros (las claves se tapan).'], controlar: ['Ver y controlar', 'Además iniciar, detener y reiniciar; si lo pidió alguien del chat, te pide aprobación.'] };
+  async function cargarDockerAg(a) {
+    const sel = `article.ag[data-id="${a.id}"] form[data-form="docker-ag"]`;
+    if (!$(sel)) return;
+    try {
+      const r = await api('GET', `/api/agentes/${a.id}/docker`);
+      const f = $(sel);
+      if (!f) return;
+      f.innerHTML = `<div class="error" role="alert" hidden></div>
+        <fieldset class="ag-niveles"><legend>Contenedores de este servidor</legend>
+          ${(r.niveles || Object.keys(DK_NIVEL)).map((n) => `<label class="ma-casilla"><input type="radio" name="nivel" value="${esc(n)}"${r.nivel === n ? ' checked' : ''}><span>${esc(tr((DK_NIVEL[n] || [n])[0]))} <small>${esc(tr((DK_NIVEL[n] || ['', ''])[1]))}</small></span></label>`).join('')}
+        </fieldset>
+        <label class="ma-casilla"><input type="checkbox" name="crear"${r.crear ? ' checked' : ''}><span>Puede instalar apps de la tienda <small>(cada vez te pide aprobación con tu PIN)</small></span></label>
+        <p class="nota">Los contenedores de Crewdeck y los de otros agentes nunca se le muestran. Lo usa con <span class="mono">crewdeck-docker</span> desde su contenedor.</p>
+        <div class="acciones"><button type="submit" class="boton primario chico">Guardar</button></div>`;
+      f.dataset.antes = `${r.nivel}|${r.crear ? 1 : 0}`;
+    } catch (e) {
+      if (e.estado === 401) return sesionCaducada();
+      const f = $(sel);
+      if (f) f.innerHTML = `<div class="error" role="alert">${ic('i-aviso')}<span>${esc(e.message)}</span></div>`;
+    }
+  }
+  async function guardarDockerAg(a, f) {
+    if (!f.elements.crear) return;
+    const nivel = (f.querySelector('input[name="nivel"]:checked') || {}).value || 'prohibido';
+    const crear = f.elements.crear.checked;
+    if (`${nivel}|${crear ? 1 : 0}` === f.dataset.antes) return errorEn(f, 'No cambiaste nada.');
+    errorEn(f, '');
+    ocupado(f, true, 'Guardando…');
+    try {
+      await api('PUT', `/api/agentes/${a.id}/docker`, { nivel, crear });
+      f.dataset.antes = `${nivel}|${crear ? 1 : 0}`;
+      aviso(`Guardado: «${a.nombre}» — ${tr((DK_NIVEL[nivel] || [nivel])[0])}${crear ? tr(', puede instalar apps') : ''}.`);
     } catch (e) {
       if (e.estado === 401) return sesionCaducada();
       errorEn(f, e.message);
@@ -13223,6 +13287,38 @@
         ${vars ? `<ul class="dk-vars">${vars}</ul>` : '<p class="dk-tenue">Sin variables.</p>'}
         <p class="nota">Solo se muestran los nombres: los valores pueden ser claves y nunca salen del servidor.</p></div>`;
   }
+  // «Dar acceso a los agentes» (2026-12-24): por cada puerto publicado, qué agentes pueden abrir la app por la salida.
+  async function dkCargarAgentes(id) {
+    const el = $('#dk-ag');
+    if (!el) return;
+    const cab = `<div class="tit">${ic('i-agentes')}<h3 id="dk-ag-t">Agentes</h3></div>`;
+    let r;
+    try { r = await api('GET', `/api/docker/contenedores/${encodeURIComponent(id)}/agentes`); } catch (e) {
+      if (e.estado === 401) return sesionCaducada();
+      el.innerHTML = `${cab}<p class="dk-tenue">${esc(e.message)}</p>`;
+      return;
+    }
+    if (!$('#dk-ag')) return;
+    const ags = r.agentes || [];
+    el.innerHTML = `${cab}<p class="nota">Elige qué agentes pueden usar esta app. Entran por la salida de Crewdeck solo a este puerto; los demás siguen sin verla.</p>
+      ${!(r.puertos || []).length ? '<p class="dk-tenue">No publica puertos TCP.</p>' : !ags.length ? '<p class="dk-tenue">No hay agentes con contenedor.</p>' : (r.puertos || []).map((pt) => `<form class="aj-form dk-ag-f" data-dk-ag="${esc(id)}" data-puerto="${pt}" novalidate><div class="error" role="alert" hidden></div>
+        <h4 class="mono">${esc(r.ip || '')}:${pt}</h4>
+        <div class="dk-ag-lista">${ags.map((a) => `<label class="ma-casilla"><input type="checkbox" name="ag" value="${a.id}"${(a.puertos || []).includes(pt) ? ' checked' : ''}><span>${esc(a.nombre)}${a.internet_libre ? ' <small>(internet libre: ya podía entrar)</small>' : ''}</span></label>`).join('')}</div>
+        <label class="campo">Para qué es <small>(lo leen los agentes)</small><input class="input" name="nota" maxlength="200" value="${esc((r.notas || {})[String(pt)] || '')}" placeholder="Por ejemplo: películas de la casa"></label>
+        <div class="acciones izq"><button type="submit" class="boton chico">Guardar</button></div></form>`).join('')}`;
+    $$('form[data-dk-ag]', el).forEach((f) => f.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const agentes = $$('input[name="ag"]:checked', f).map((x) => Number(x.value));
+      errorEn(f, ''); ocupado(f, true, 'Guardando…');
+      try {
+        await api('PUT', `/api/docker/contenedores/${encodeURIComponent(f.dataset.dkAg)}/agentes`, { puerto: Number(f.dataset.puerto), agentes, nota: f.elements.nota.value });
+        aviso(agentes.length ? `Puerto ${f.dataset.puerto}: abierto a ${agentes.length === 1 ? 'un agente' : agentes.length + ' agentes'}.` : `Puerto ${f.dataset.puerto}: cerrado a los agentes.`);
+      } catch (e) {
+        if (e.estado === 401) return sesionCaducada();
+        errorEn(f, e.message);
+      } finally { ocupado(f, false); }
+    }));
+  }
   function dkPintarUsoDetalle(D) {
     const el = $('#dk-uso-det');
     if (!el) return;
@@ -13234,6 +13330,7 @@
     const ct = D.ct;
     $('#dk-det').innerHTML = `${dkCabecera(D, ct)}
       <div class="rejilla dk-ficha" id="dk-ficha">${dkFicha(ct)}</div>
+      ${esAdmin() && !String(ct.nombre || '').startsWith('crewdeck-') && dkPuertos(ct, true) ? `<section class="tarjeta dk-ag" id="dk-ag" aria-labelledby="dk-ag-t"><div class="tit">${ic('i-agentes')}<h3 id="dk-ag-t">Agentes</h3></div><p class="dk-tenue">Cargando…</p></section>` : ''}
       <section class="tarjeta dk-reg" aria-labelledby="dk-reg-t">
         <div class="tit">${ic('i-registro')}<h3 id="dk-reg-t">Registros</h3><small class="der dk-tenue" id="dk-cuenta" aria-live="polite"></small></div>
         <div class="dk-reg-barra">
@@ -13245,6 +13342,7 @@
         <div class="dk-log" id="dk-log" role="log" aria-live="off" aria-label="Registro de ${esc(ct.nombre)}" tabindex="0"><p class="dk-tenue">Leyendo el registro…</p></div>
       </section>`;
     dkPintarUsoDetalle(D);
+    if ($('#dk-ag')) dkCargarAgentes(ct.id || ct.nombre);
     const log = $('#dk-log');
     log.addEventListener('scroll', () => {
       const abajo = log.scrollHeight - log.scrollTop - log.clientHeight < 28;

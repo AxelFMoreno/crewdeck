@@ -299,6 +299,8 @@ pub fn rutas(e: Estado) -> Router {
         .route("/api/vms/{id}/permisos", get(crate::vms_agentes::permisos_ver).put(crate::vms_agentes::permiso_cambiar))
         .route("/api/vms/{id}/de_pruebas", put(crate::vms_agentes::de_pruebas_cambiar))
         .route("/api/agentes/{id}/vms", get(crate::vms_agentes::agente_ver).put(crate::vms_agentes::agente_cambiar))
+        .route("/api/agentes/{id}/docker", get(crate::docker_agentes::agente_ver).put(crate::docker_agentes::agente_cambiar))
+        .route("/api/docker/contenedores/{id}/agentes", get(crate::apps_agentes::ver).put(crate::apps_agentes::cambiar))
         .route("/api/vms/{id}/{accion}", post(crate::vms::accion))
         .route("/api/despliegues", get(crate::despliegues::historial))
         .route("/api/despliegues/recetas", get(crate::despliegues::lista).post(crate::despliegues::crear))
@@ -1269,7 +1271,11 @@ pub(crate) async fn escribir_reglas(e: &Estado, id: i64) -> Result<(), String> {
     let (hoy, limite) = e.0.datos.fechas_locales(3);
     let pendientes = crate::git::pendientes_proximos(&e.0.config.datos, &hoy, &limite);
     let mut reglas = ag::componer_reglas(&generales, &e.0.datos.reglas_agente(id), &montajes(e, id), &pendientes, crate::vms_agentes::tiene_vms(e, id));
-    reglas.push_str(crate::complementos::instrucciones(crate::complementos::caja_para_agentes(e).is_some()));
+    reglas.push_str(&crate::complementos::instrucciones_todas(e));
+    if crate::docker_agentes::tiene_docker(e, id) {
+        reglas.push_str(crate::docker_agentes::REGLAS);
+    }
+    reglas.push_str(&crate::apps_agentes::instrucciones(id));
     let nombre = e.0.datos.agente(id).map(|f| f.nombre).unwrap_or_default();
     ag::escribir_reglas(id, &reglas, &ag::gitconfig(&nombre, id)).await
 }
@@ -1398,7 +1404,9 @@ pub fn al_arrancar(e: Estado) {
             let otra_imagen = ag::imagen_del_contenedor(f.id).await.is_some_and(|i| i != ag::imagen(&f.tipo));
             // También si no está en la red que le toca (los de antes iban en la red normal, con internet libre).
             let otra_red = crate::salida::redes_del_contenedor(&ag::contenedor(f.id)).await.is_some_and(|r| !crate::salida::red_correcta(f.id, &r));
-            if (actuales.as_ref() != Some(&esperados) || otra_imagen || otra_red) && !e.0.agentes.ocupado(f.id) {
+            // Y si no lleva el proxy con su token propio (los de antes del 2026-12-24 iban sin él).
+            let otro_proxy = crate::salida::proxy_del_contenedor(&ag::contenedor(f.id)).await.is_some_and(|p| !crate::salida::proxy_correcto(f.id, &p));
+            if (actuales.as_ref() != Some(&esperados) || otra_imagen || otra_red || otro_proxy) && !e.0.agentes.ocupado(f.id) {
                 if let Err(m) = e.0.agentes.asegurar_imagen(&f.tipo, &datos).await {
                     eprintln!("No se pudo preparar la imagen de «{}»: {m}", f.nombre);
                     continue;
@@ -1416,8 +1424,14 @@ pub fn al_arrancar(e: Estado) {
         }
         crate::chat::retomar_turnos(&e);
         crate::busqueda_ia::arrancar(&e);
+        // Las apps abiertas a los agentes: la lista del proxy y sus reglas (también cada 15 min, por si una app
+        // cambió de puerto o se borró).
+        let tocados = crate::apps_agentes::al_dia(&e).await;
+        crate::api::refrescar_reglas(&e, &tocados).await;
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(15 * 60)).await;
+            let tocados = crate::apps_agentes::al_dia(&e).await;
+            crate::api::refrescar_reglas(&e, &tocados).await;
             crate::respaldo::quizas_respaldar_git(&e).await;
             if let Err(m) = crate::git::guardar_memoria(&datos, "Guardado automático").await {
                 eprintln!("No se pudo guardar la memoria: {m}");

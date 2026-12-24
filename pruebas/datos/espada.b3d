@@ -1,0 +1,79 @@
+# Espada medieval clásica (Y arriba, apoyada en el pomo)
+mat acero color:#dfe6ee roughness:0.35 metalness:0.55
+mat oro color:#e0b040 roughness:0.35 metalness:0.6
+mat cuero color:#5a3a22 roughness:0.8 metalness:0
+mat gema color:#c0182a roughness:0.15 metalness:0.1 emissive:#5a0010 emissiveIntensity:0.6
+group espada {
+
+# Pomo
+lathe segments:48 material:oro name:pomo {
+  point 0 0
+  point 0.08 0.01
+  point 0.13 0.06
+  point 0.145 0.12
+  point 0.12 0.18
+  point 0.07 0.22
+  point 0.055 0.26
+  point 0 0.26
+}
+sphere radius:0.045 material:gema name:gema_pomo
+at:0,0.125,0.125
+sphere radius:0.045 material:gema name:gema_pomo2
+at:0,0.125,-0.125
+
+# Empuñadura con tiras de cuero
+cylinder radius:0.065 height:0.72 radialSegments:32 material:cuero name:mango
+at:0,0.6,0
+for i in 0..10 {
+  torus radius:0.066 tube:0.013 radialSegments:12 tubularSegments:40 material:cuero
+  rot:90,0,0
+  at:0,0.29+i*0.065,0
+}
+
+# Guarda
+extrude depth:0.12 bevel:0.015 bevelSegments:2 material:oro name:guarda {
+  point 0 0.92
+  point 0.12 0.95
+  point 0.42 0.97
+  point 0.55 1.0
+  point 0.6 1.08
+  point 0.52 1.07
+  point 0.4 1.04
+  point 0.12 1.05
+  point 0 1.09
+  point -0.12 1.05
+  point -0.4 1.04
+  point -0.52 1.07
+  point -0.6 1.08
+  point -0.55 1.0
+  point -0.42 0.97
+  point -0.12 0.95
+}
+at:0,0,-0.06
+sphere radius:0.05 material:oro name:remate_d
+at:0.6,1.08,0
+sphere radius:0.05 material:oro name:remate_i
+at:-0.6,1.08,0
+sphere radius:0.04 material:gema name:gema_guarda
+at:0,1.0,0.07
+
+# Hoja (sección de rombo achatado, punta afilada)
+create loft capStart:true capEnd:true material:acero name:hoja {
+  for k in 0..7 {
+    let ys = [1.04, 1.3, 2.6, 3.6, 4.1, 4.4, 4.52]
+    let ws = [0.13, 0.12, 0.112, 0.10, 0.075, 0.03, 0.004]
+    let ts = [0.035, 0.032, 0.03, 0.027, 0.022, 0.012, 0.002]
+    let y = ys[k]
+    let w = ws[k]
+    let t = ts[k]
+    ring [vec3(w,y,0), vec3(w*0.45,y,t), vec3(-w*0.45,y,t), vec3(-w,y,0), vec3(-w*0.45,y,-t), vec3(w*0.45,y,-t)]
+  }
+}
+
+}
+scale:0.33
+
+verify_manifold espada.hoja
+verify_manifold espada.guarda
+verify_manifold espada.pomo
+verify_grounded espada.pomo

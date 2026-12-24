@@ -1,6 +1,7 @@
 //! Complementos para los agentes (DISENO §5.9, encargo 56). La lista es cerrada y vive aquí.
-//! En esta primera parte solo se instala la caja de pruebas (Playwright y Chromium en un contenedor). Los demás salen
-//! en la lista con lo que harán y «Aún no se puede instalar».
+//! Se instalan la caja de pruebas (Playwright y Chromium en un contenedor, aquí o en un equipo vinculado) y, desde el
+//! 2026-12-24, Modelado 3D, Buscador y Multimedia (solo en este servidor; ver `herramientas.rs`). Los demás salen en
+//! la lista con lo que harán y «Aún no se puede instalar».
 //! Las órdenes son fijas: nada de lo que escribe la persona o el agente entra en ellas. La dirección a probar viaja
 //! en base64 (letras, números, + / =) como argumento de `probar.js`.
 
@@ -16,7 +17,7 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 pub(crate) const CAJA: &str = "pruebas";
-const IMAGEN: &str = "mcr.microsoft.com/playwright:v1.49.1-noble";
+pub(crate) const IMAGEN: &str = "mcr.microsoft.com/playwright:v1.49.1-noble";
 const PLAYWRIGHT: &str = "playwright@1.49.1";
 const CONTENEDOR: &str = "crewdeck-pruebas";
 const DIR: &str = "/home/pwuser/caja";
@@ -28,10 +29,30 @@ pub(crate) const CATALOGO: &[(&str, &str, &str, bool, &str)] = &[
     (CAJA, "Caja de pruebas", "Playwright y Chromium en un contenedor: tus agentes abren tus webs, sacan capturas y ven los errores sin tocar tu equipo.", true, ""),
     ("ia-local", "IA local", "Ollama (y Open WebUI) para tareas baratas o privadas, con tu GPU si la hay. Sus modelos se usan como agentes en las salas.", false, "Se instala en Ajustes → IA local."),
     ("git-local", "Git local", "Forgejo: el historial de todo, sin depender de GitHub.", false, "Se instala desde Repositorios, con «Instalar Forgejo»."),
+    (crate::herramientas::MODELADO, "Modelado 3D", "Tus agentes hacen modelos 3D escribiéndolos en código: 3dbuildllm para formas orgánicas y Sculta para piezas en milímetros. Devuelven la imagen y las mallas (GLB, STL, 3MF) y pueden publicarlas en la sala.", true, "Usa 3dbuildllm (o-bin, MIT) y Sculta (wrong-nebula, GPL-3.0): la imagen se construye en tu servidor desde su código."),
+    (crate::herramientas::BUSCADOR, "Buscador", "SearXNG: tus agentes buscan en internet y reciben títulos, direcciones y resúmenes, sin abrir su salida a todos los sitios.", true, "SearXNG (AGPL-3.0)."),
     ("compilador", "Compilador", "Apps Android y otros proyectos, compilados fuera de tu equipo.", false, ""),
-    ("multimedia", "Multimedia", "Quitar fondos (rembg), convertir video (ffmpeg) y trabajar con PDF.", false, ""),
+    (crate::herramientas::MULTIMEDIA, "Multimedia", "Quitar fondos (rembg), convertir y recortar video y audio (ffmpeg) y trabajar con PDF (texto, imágenes, unir).", true, "rembg (MIT), ffmpeg, poppler y qpdf."),
     ("dlna", "Televisores y bocinas (DLNA)", "Que la tele, la consola o las bocinas de la casa vean tus carpetas de películas, música y fotos sin instalar nada.", false, "Se enciende en Ajustes → Televisores y bocinas."),
 ];
+
+/// Los que se instalan solo en este servidor (sus trabajos van por la entrada y salida estándar de Docker).
+pub(crate) const SOLO_AQUI: [&str; 3] = [crate::herramientas::MODELADO, crate::herramientas::BUSCADOR, crate::herramientas::MULTIMEDIA];
+
+/// (tamaño aproximado que se baja, qué hacen los agentes con él) para la web.
+fn detalles(que: &str) -> (&'static str, &'static str) {
+    match que {
+        CAJA => ("Se bajan unos 2 GB.", "Abre las direcciones que le pidan, también las de tu red. Cada prueba queda en la bitácora."),
+        crate::herramientas::MODELADO => ("Se bajan unos 3 GB y se compila Sculta: puede tardar más de media hora.", "Cada modelo se procesa sin red en un contenedor desechable. Queda en la bitácora."),
+        crate::herramientas::BUSCADOR => ("Se baja unos 300 MB.", "Las búsquedas salen a internet desde el buscador y quedan en la bitácora. No abre páginas."),
+        crate::herramientas::MULTIMEDIA => ("Se bajan unos 2 GB (con el modelo para quitar fondos).", "Cada trabajo se hace sin red en un contenedor desechable, hasta 100 MB. Queda en la bitácora."),
+        _ => ("", ""),
+    }
+}
+
+fn nombre_de(que: &str) -> &'static str {
+    CATALOGO.iter().find(|c| c.0 == que).map(|c| c.1).unwrap_or("el complemento")
+}
 
 /// Complementos que tienen su propia sección (no se instalan desde esta lista): (id, enlace).
 pub(crate) const CON_SECCION: &[(&str, &str)] = &[("ia-local", "#/ajustes/ia-local"), ("dlna", "#/ajustes/dlna")];
@@ -168,7 +189,20 @@ fn filas(e: &Estado) -> Vec<Value> {
 
 /// La caja que usan los agentes: la primera lista con el interruptor encendido.
 pub(crate) fn caja_para_agentes(e: &Estado) -> Option<i64> {
-    filas(e).into_iter().find(|f| f["complemento"] == CAJA && f["estado"] == "lista" && f["agentes"] == true).and_then(|f| f["equipo"].as_i64())
+    para_agentes(e, CAJA)
+}
+
+/// El equipo de un complemento listo y abierto a los agentes (None si no hay).
+pub(crate) fn para_agentes(e: &Estado, que: &str) -> Option<i64> {
+    filas(e).into_iter().find(|f| f["complemento"] == que && f["estado"] == "lista" && f["agentes"] == true).and_then(|f| f["equipo"].as_i64())
+}
+
+/// Todas las secciones de las reglas de los agentes que tocan a los complementos.
+pub(crate) fn instrucciones_todas(e: &Estado) -> String {
+    use crate::herramientas as h;
+    let mut s = instrucciones(caja_para_agentes(e).is_some()).to_string();
+    s.push_str(&h::instrucciones(para_agentes(e, h::MODELADO).is_some(), para_agentes(e, h::BUSCADOR).is_some(), para_agentes(e, h::MULTIMEDIA).is_some()));
+    s
 }
 
 /// La sección del CLAUDE.md de los agentes (vacía si no hay caja para ellos).
@@ -201,7 +235,22 @@ fn poner_estado(e: &Estado, id: i64, estado: &str, fase: Option<&str>, err: Opti
     let _ = e.0.datos.c().execute("UPDATE complementos SET estado=?2, fase=?3, error=?4 WHERE id=?1", params![id, estado, fase, err]);
 }
 
-async fn instalar_trabajo(e: Estado, id: i64, equipo: i64, nombre: String) {
+async fn instalar_trabajo(e: Estado, id: i64, equipo: i64, nombre: String, que: String) {
+    if que != CAJA {
+        let n = nombre_de(&que);
+        for (fase, paso, seg) in crate::herramientas::pasos(&que) {
+            poner_estado(&e, id, "preparando", Some(fase), None);
+            if let Err(m) = crate::herramientas::ejecutar_paso(&e, &paso, seg).await {
+                poner_estado(&e, id, "error", None, Some(&m));
+                crate::bitacora::anotar(&e, "sistema", &format!("No se pudo instalar {n} en {nombre}: {m}"), json!({ "complemento": que, "equipo": equipo }));
+                return;
+            }
+        }
+        poner_estado(&e, id, "lista", None, None);
+        crate::bitacora::anotar(&e, "sistema", &format!("{n} listo en {nombre}"), json!({ "complemento": que, "equipo": equipo }));
+        refrescar_agentes(&e).await;
+        return;
+    }
     for (fase, args, seg) in pasos_instalar() {
         poner_estado(&e, id, "preparando", Some(fase), None);
         let (codigo, salida) = docker(&e, equipo, &args, seg).await;
@@ -250,7 +299,14 @@ pub async fn lista(State(e): State<Estado>, h: HeaderMap) -> R<Json<Value>> {
                 })
                 .collect();
             let enlace = CON_SECCION.iter().find(|c| c.0 == *id).map(|c| c.1);
-            json!({ "id": id, "nombre": nombre, "para": para, "instalable": se_puede, "nota": (!nota.is_empty()).then_some(*nota), "enlace": enlace, "instalados": aqui })
+            let (tam, agentes_texto) = detalles(id);
+            let probar = match *id {
+                CAJA => Some("url"),
+                crate::herramientas::BUSCADOR => Some("buscar"),
+                _ => None,
+            };
+            json!({ "id": id, "nombre": nombre, "para": para, "instalable": se_puede, "nota": (!nota.is_empty()).then_some(*nota), "enlace": enlace, "instalados": aqui,
+                    "solo_aqui": SOLO_AQUI.contains(id), "tam": tam, "agentes_texto": agentes_texto, "probar": probar })
         })
         .collect();
     Ok(Json(json!({ "complementos": catalogo, "destinos": destinos(&e), "imagen": IMAGEN })))
@@ -271,6 +327,9 @@ pub async fn instalar(State(e): State<Estado>, ConnectInfo(dir): ConnectInfo<Soc
     if !c.3 {
         return Err(error(StatusCode::CONFLICT, "Ese complemento aún no se puede instalar"));
     }
+    if SOLO_AQUI.contains(&que.as_str()) && p.equipo != 0 {
+        return Err(error(StatusCode::BAD_REQUEST, "Este complemento se instala solo en este servidor"));
+    }
     let Some(nombre) = destinos(&e).into_iter().find(|d| d["id"] == p.equipo).and_then(|d| d["nombre"].as_str().map(String::from)) else {
         return Err(error(StatusCode::BAD_REQUEST, "En ese equipo no se puede instalar: elige este servidor o uno vinculado por SSH"));
     };
@@ -290,8 +349,8 @@ pub async fn instalar(State(e): State<Estado>, ConnectInfo(dir): ConnectInfo<Soc
         }
         c.query_row("SELECT id FROM complementos WHERE complemento=?1 AND equipo=?2", params![que, p.equipo], |r| r.get::<_, i64>(0)).map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "No se pudo guardar"))?
     };
-    crate::bitacora::anotar(&e, "sistema", &format!("{} mandó instalar la caja de pruebas en {nombre}", yo.usuario), json!({ "complemento": que, "equipo": p.equipo }));
-    tokio::spawn(instalar_trabajo(e.clone(), id, p.equipo, nombre));
+    crate::bitacora::anotar(&e, "sistema", &format!("{} mandó instalar {} en {nombre}", yo.usuario, nombre_de(&que)), json!({ "complemento": que, "equipo": p.equipo }));
+    tokio::spawn(instalar_trabajo(e.clone(), id, p.equipo, nombre, que.clone()));
     Ok((StatusCode::ACCEPTED, Json(json!({ "id": id, "estado": "preparando" }))))
 }
 
@@ -306,9 +365,10 @@ pub struct Cambio {
 
 pub async fn cambiar(State(e): State<Estado>, h: HeaderMap, Path(id): Path<i64>, Json(p): Json<Cambio>) -> R<Json<Value>> {
     let yo = admin(&e, &h)?;
-    fila(&e, id)?;
+    let f = fila(&e, id)?;
     e.0.datos.c().execute("UPDATE complementos SET agentes=?2 WHERE id=?1", params![id, p.agentes as i64]).map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "No se pudo guardar"))?;
-    crate::bitacora::anotar(&e, "sistema", &format!("{} {} que los agentes usen la caja de pruebas", yo.usuario, if p.agentes { "permitió" } else { "quitó" }), Value::Null);
+    let n = nombre_de(f["complemento"].as_str().unwrap_or(""));
+    crate::bitacora::anotar(&e, "sistema", &format!("{} {} que los agentes usen {n}", yo.usuario, if p.agentes { "permitió" } else { "quitó" }), Value::Null);
     refrescar_agentes(&e).await;
     fila(&e, id).map(Json)
 }
@@ -320,21 +380,29 @@ pub async fn quitar(State(e): State<Estado>, h: HeaderMap, Path(id): Path<i64>) 
         return Err(error(StatusCode::CONFLICT, "Espera a que termine de instalarse"));
     }
     let equipo = f["equipo"].as_i64().unwrap_or(0);
-    let (codigo, salida) = docker(&e, equipo, &["rm".into(), "-f".into(), CONTENEDOR.into()], 60).await;
-    // Si el contenedor ya no estaba, se quita igual de la lista.
-    if codigo != 0 && !salida.contains("No such container") && f["estado"] == "lista" {
-        return Err(error(StatusCode::BAD_GATEWAY, &format!("No se pudo quitar: {}", motivo(&salida))));
+    let que = f["complemento"].as_str().unwrap_or("").to_string();
+    let cont = if que == CAJA { Some(CONTENEDOR) } else { crate::herramientas::contenedor_de(&que) };
+    if let Some(cont) = cont {
+        let (codigo, salida) = docker(&e, equipo, &["rm".into(), "-f".into(), cont.into()], 60).await;
+        // Si el contenedor ya no estaba, se quita igual de la lista.
+        if codigo != 0 && !salida.contains("No such container") && f["estado"] == "lista" {
+            return Err(error(StatusCode::BAD_GATEWAY, &format!("No se pudo quitar: {}", motivo(&salida))));
+        }
     }
     e.0.datos.c().execute("DELETE FROM complementos WHERE id=?1", [id]).map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "No se pudo quitar"))?;
     let nombre = nombre_equipo(&e, equipo).unwrap_or_default();
-    crate::bitacora::anotar(&e, "sistema", &format!("{} quitó la caja de pruebas de {nombre}", yo.usuario), json!({ "complemento": CAJA, "equipo": equipo }));
+    crate::bitacora::anotar(&e, "sistema", &format!("{} quitó {} de {nombre}", yo.usuario, nombre_de(&que)), json!({ "complemento": que, "equipo": equipo }));
     refrescar_agentes(&e).await;
     Ok(Json(json!({ "id": id, "quitado": true, "imagen": IMAGEN })))
 }
 
 #[derive(Deserialize)]
 pub struct Probar {
+    #[serde(default)]
     url: String,
+    /// Para el buscador: qué buscar.
+    #[serde(default)]
+    q: String,
     #[serde(default)]
     movil: bool,
     #[serde(default)]
@@ -346,7 +414,18 @@ pub async fn probar_admin(State(e): State<Estado>, h: HeaderMap, Path(id): Path<
     admin(&e, &h)?;
     let f = fila(&e, id)?;
     if f["estado"] != "lista" {
-        return Err(error(StatusCode::CONFLICT, "La caja aún no está lista"));
+        return Err(error(StatusCode::CONFLICT, "Aún no está listo"));
+    }
+    if f["complemento"] == crate::herramientas::BUSCADOR {
+        let q: String = p.q.trim().chars().take(300).collect();
+        if q.is_empty() {
+            return Err(error(StatusCode::BAD_REQUEST, "Escribe qué buscar"));
+        }
+        let r = crate::herramientas::buscar_en(crate::herramientas::CONT_BUSCADOR, &q, 8).await.map_err(|m| error(StatusCode::BAD_GATEWAY, &m))?;
+        return Ok(Json(json!({ "resultados": r })));
+    }
+    if f["complemento"] != CAJA {
+        return Err(error(StatusCode::BAD_REQUEST, "Este complemento no se prueba desde aquí"));
     }
     url_valida(&p.url).map_err(|m| error(StatusCode::BAD_REQUEST, m))?;
     probar(&e, f["equipo"].as_i64().unwrap_or(0), &p.url, p.movil, p.completa).await.map(Json).map_err(|m| error(StatusCode::BAD_GATEWAY, &m))
@@ -423,7 +502,9 @@ mod pruebas {
         assert!(PROBAR_JS.contains("process.argv[2]") && !PROBAR_JS.contains("child_process"));
         // El bloqueo de la red de casa va dentro: Chromium por el proxy propio, también para localhost.
         assert!(PROBAR_JS.contains("proxy: { server: 'http://127.0.0.1:'") && PROBAR_JS.contains("disable_non_proxied_udp") && PROBAR_JS.contains("'172.16.0.0', 12"));
-        assert!(CATALOGO.iter().filter(|c| c.3).count() == 1 && CATALOGO[0].0 == CAJA);
+        // Se instalan la caja y las tres herramientas del 2026-12-24 (estas, solo en este servidor).
+        assert!(CATALOGO[0].0 == CAJA && CATALOGO.iter().filter(|c| c.3).count() == 1 + SOLO_AQUI.len());
+        assert!(SOLO_AQUI.iter().all(|x| CATALOGO.iter().any(|c| c.0 == *x && c.3) && !detalles(x).0.is_empty()));
         // La IA local (64) tiene su sección: el complemento lleva a ella y no se instala desde aquí.
         assert!(CON_SECCION.iter().all(|(id, enlace)| CATALOGO.iter().any(|c| c.0 == *id && !c.3) && enlace.starts_with("#/ajustes/")));
     }

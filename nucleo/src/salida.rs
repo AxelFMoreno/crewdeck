@@ -14,6 +14,12 @@
 //!
 //! Un agente con «Internet libre» (Agentes → el agente) va en la red normal de Docker, como antes.
 //!
+//! **Por agente** (apps de la casa, «Dar acceso a los agentes»): cada agente lleva en su `HTTPS_PROXY` un usuario y
+//! una contraseña propios (`http://a<id>:<token>@crewdeck-salida:3128`). El proxy no guarda el token: la lista trae
+//! líneas `@<sha256 del token> host:puerto` que solo valen para quien lo presenta en `Proxy-Authorization`. El token
+//! sale de un secreto del núcleo, así que no hay que guardarlo por agente. Límite: el token lo ve el propio agente; si
+//! se lo diera a otro agente, ese otro también llegaría a esas apps (nunca a nada que no esté en la lista).
+//!
 //! Límite conocido: un sitio permitido sigue siendo un camino. Con la API de un motor y una clave ajena se podría
 //! sacar algo; eso no lo para ningún proxy que no abra el TLS.
 
@@ -28,12 +34,12 @@ use tokio::process::Command;
 pub const RED: &str = "crewdeck-agentes";
 pub const CONTENEDOR: &str = "crewdeck-salida";
 pub const PUERTO: u16 = 3128;
-/// Lo que llevan los agentes en HTTPS_PROXY / HTTP_PROXY.
-pub const PROXY: &str = "http://crewdeck-salida:3128";
 /// Lo que nunca pasa por el proxy (Ollama de este servidor va en la misma red).
 pub const SIN_PROXY: &str = "localhost,127.0.0.1,::1,crewdeck-ollama";
 const AJUSTE_EXTRAS: &str = "salida_extras";
 const AJUSTE_LIBRES: &str = "agentes_internet_libre";
+const AJUSTE_SECRETO: &str = "salida_secreto";
+const HOST_PROXY: &str = "crewdeck-salida:3128";
 
 /// Sitios de cada motor: sus APIs y el inicio de sesión de su cuenta.
 pub const MOTORES: &[(&str, &[&str])] = &[
@@ -99,7 +105,43 @@ fn separar_host_puerto(s: &str) -> Option<(String, Option<u16>)> {
 }
 
 pub fn leer_reglas(texto: &str) -> Vec<Regla> {
-    texto.lines().filter(|l| !l.trim_start().starts_with('#')).filter_map(regla).collect()
+    texto.lines().filter(|l| !l.trim_start().starts_with('#') && !l.trim_start().starts_with('@')).filter_map(regla).collect()
+}
+
+/// Las líneas `@<huella> host:puerto`: huella del token del agente → sus reglas propias.
+pub fn leer_por_agente(texto: &str) -> std::collections::HashMap<String, Vec<Regla>> {
+    let mut m: std::collections::HashMap<String, Vec<Regla>> = Default::default();
+    for l in texto.lines() {
+        let Some(r) = l.trim().strip_prefix('@') else { continue };
+        let Some((h, e)) = r.split_once(' ') else { continue };
+        if h.len() != 64 || !h.bytes().all(|b| b.is_ascii_hexdigit()) {
+            continue;
+        }
+        if let Some(x) = regla(e) {
+            m.entry(h.to_ascii_lowercase()).or_default().push(x);
+        }
+    }
+    m
+}
+
+fn sha256_hex(b: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    hex::encode(Sha256::digest(b))
+}
+
+/// La huella del token que trae la cabecera `Proxy-Authorization: Basic …` (la contraseña; el usuario no cuenta).
+pub fn clave_de_cabecera(cabecera: &str) -> Option<String> {
+    use base64::Engine;
+    let l = cabecera.split("\r\n").find(|l| l.split(':').next().is_some_and(|n| n.trim().eq_ignore_ascii_case("proxy-authorization")))?;
+    let v = l.split_once(':')?.1.trim();
+    let (tipo, b64) = v.split_once(' ')?;
+    if !tipo.eq_ignore_ascii_case("basic") {
+        return None;
+    }
+    let d = base64::engine::general_purpose::STANDARD.decode(b64.trim()).ok()?;
+    let t = String::from_utf8(d).ok()?;
+    let (_, pass) = t.split_once(':')?;
+    (!pass.is_empty()).then(|| sha256_hex(pass.as_bytes()))
 }
 
 /// ¿Se deja pasar? None: no. Some(true): por una entrada `host:puerto` (puede ser privada). Some(false): por nombre
@@ -150,20 +192,30 @@ struct Lista {
     ruta: PathBuf,
     firma: Option<(SystemTime, u64)>,
     reglas: Vec<Regla>,
+    por_agente: std::collections::HashMap<String, Vec<Regla>>,
 }
 
 static LISTA: Mutex<Option<Lista>> = Mutex::new(None);
 static ANOTADOS: Mutex<Option<std::collections::HashMap<String, std::time::Instant>>> = Mutex::new(None);
 
-fn reglas_al_dia() -> Vec<Regla> {
+/// Las reglas de todos y, con la huella de un token conocido, también las de ese agente. El segundo valor dice si
+/// alguna regla de algún agente dejaría pasar ese destino (para pedir la contraseña con un 407 a quien no la mandó).
+fn reglas_al_dia(clave: Option<&str>, host: &str, puerto: u16) -> (Vec<Regla>, bool) {
     let mut g = LISTA.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(l) = g.as_mut() else { return vec![] };
+    let Some(l) = g.as_mut() else { return (vec![], false) };
     let firma = std::fs::metadata(&l.ruta).ok().and_then(|m| Some((m.modified().ok()?, m.len())));
     if firma != l.firma {
-        l.reglas = std::fs::read_to_string(&l.ruta).map(|t| leer_reglas(&t)).unwrap_or_default();
+        let t = std::fs::read_to_string(&l.ruta).unwrap_or_default();
+        l.reglas = leer_reglas(&t);
+        l.por_agente = leer_por_agente(&t);
         l.firma = firma;
     }
-    l.reglas.clone()
+    let mut v = l.reglas.clone();
+    if let Some(r) = clave.and_then(|c| l.por_agente.get(c)) {
+        v.extend(r.iter().cloned());
+    }
+    let de_alguien = clave.is_none() && l.por_agente.values().any(|r| decide(r, host, puerto).is_some());
+    (v, de_alguien)
 }
 
 fn anotar(registro: &Path, destino: &str) {
@@ -194,7 +246,7 @@ pub fn main(args: &[String]) {
         eprintln!("Uso: crewdeck salida <permitidos> <bloqueados>");
         std::process::exit(2);
     };
-    *LISTA.lock().unwrap_or_else(|e| e.into_inner()) = Some(Lista { ruta: lista.into(), firma: None, reglas: vec![] });
+    *LISTA.lock().unwrap_or_else(|e| e.into_inner()) = Some(Lista { ruta: lista.into(), firma: None, reglas: vec![], por_agente: Default::default() });
     let registro = PathBuf::from(registro);
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("runtime");
     rt.block_on(async move {
@@ -293,7 +345,13 @@ async fn atender(mut c: tokio::net::TcpStream, registro: &Path) -> std::io::Resu
         Err(m) => return responder(&mut c, 400, m).await,
     };
     let destino = if pedido.host.contains(':') { format!("[{}]:{}", pedido.host, pedido.puerto) } else { format!("{}:{}", pedido.host, pedido.puerto) };
-    let Some(exacto) = decide(&reglas_al_dia(), &pedido.host, pedido.puerto) else {
+    let clave = clave_de_cabecera(&cabecera);
+    let (reglas, de_alguien) = reglas_al_dia(clave.as_deref(), &pedido.host, pedido.puerto);
+    let Some(exacto) = decide(&reglas, &pedido.host, pedido.puerto) else {
+        // Es de un agente con acceso y el cliente no mandó su contraseña: se la pide (algunos solo la mandan así).
+        if de_alguien {
+            return responder(&mut c, 407, "Crewdeck: este destino necesita la contraseña del agente (va en HTTPS_PROXY).").await;
+        }
         anotar(registro, &destino);
         let m = format!("Crewdeck no deja salir a {destino}: no está en la lista de sitios de los agentes. El usuario puede permitirlo en Agentes → Salida a internet.");
         return responder(&mut c, 403, &m).await;
@@ -332,9 +390,11 @@ async fn responder(c: &mut tokio::net::TcpStream, codigo: u16, m: &str) -> std::
     let texto = match codigo {
         400 => "Bad Request",
         403 => "Forbidden",
+        407 => "Proxy Authentication Required",
         _ => "Bad Gateway",
     };
-    let r = format!("HTTP/1.1 {codigo} {texto}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{m}", m.len());
+    let pedir = if codigo == 407 { "Proxy-Authenticate: Basic realm=\"crewdeck\"\r\n" } else { "" };
+    let r = format!("HTTP/1.1 {codigo} {texto}\r\n{pedir}Content-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{m}", m.len());
     c.write_all(r.as_bytes()).await?;
     c.shutdown().await
 }
@@ -342,6 +402,23 @@ async fn responder(c: &mut tokio::net::TcpStream, codigo: u16, m: &str) -> std::
 // ---------- En el núcleo ----------
 
 static LIBRES: Mutex<BTreeSet<i64>> = Mutex::new(BTreeSet::new());
+static SECRETO: Mutex<String> = Mutex::new(String::new());
+
+/// El token del proxy de un agente (sale del secreto del núcleo: no hace falta guardarlo).
+pub fn token(id: i64) -> String {
+    let s = SECRETO.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    sha256_hex(format!("{s}:agente:{id}").as_bytes())[..40].to_string()
+}
+
+/// Lo que ve el proxy de ese token (va en las líneas `@…` de la lista).
+pub fn huella(id: i64) -> String {
+    sha256_hex(token(id).as_bytes())
+}
+
+/// La dirección del proxy con el usuario y el token del agente.
+pub fn proxy_de(id: i64) -> String {
+    format!("http://a{id}:{}@{HOST_PROXY}", token(id))
+}
 
 /// ¿Este agente va con internet libre (red normal de Docker, sin proxy)?
 pub fn libre(id: i64) -> bool {
@@ -351,6 +428,13 @@ pub fn libre(id: i64) -> bool {
 pub fn cargar_libres(datos: &crate::datos::Datos) {
     let v: BTreeSet<i64> = datos.ajuste(AJUSTE_LIBRES).unwrap_or_default().split(',').filter_map(|x| x.trim().parse().ok()).collect();
     *LIBRES.lock().unwrap_or_else(|e| e.into_inner()) = v;
+    // El secreto de los tokens del proxy: se crea una vez y se queda en la base de datos.
+    let s = datos.ajuste(AJUSTE_SECRETO).filter(|s| s.len() == 64).unwrap_or_else(|| {
+        let s = hex::encode(rand::random::<[u8; 32]>());
+        let _ = datos.poner_ajuste(AJUSTE_SECRETO, &s);
+        s
+    });
+    *SECRETO.lock().unwrap_or_else(|e| e.into_inner()) = s;
 }
 
 pub fn poner_libre(datos: &crate::datos::Datos, id: i64, si: bool) -> Result<(), String> {
@@ -372,9 +456,10 @@ pub fn args_red(id: i64) -> Vec<String> {
         return vec![];
     }
     let mut v = vec!["--network".to_string(), RED.to_string()];
+    let proxy = proxy_de(id);
     for k in ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"] {
         v.push("-e".into());
-        v.push(format!("{k}={PROXY}"));
+        v.push(format!("{k}={proxy}"));
     }
     for k in ["NO_PROXY", "no_proxy"] {
         v.push("-e".into());
@@ -390,6 +475,17 @@ pub fn args_red(id: i64) -> Vec<String> {
 pub async fn redes_del_contenedor(nombre: &str) -> Option<BTreeSet<String>> {
     let s = docker(&["inspect", "-f", "{{range $k, $v := .NetworkSettings.Networks}}{{$k}}\n{{end}}", nombre]).await.ok()?;
     Some(s.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect())
+}
+
+/// El `HTTPS_PROXY` con el que se creó el contenedor (para rehacer los de antes, sin token propio).
+pub async fn proxy_del_contenedor(nombre: &str) -> Option<String> {
+    let s = docker(&["inspect", "-f", "{{range .Config.Env}}{{println .}}{{end}}", nombre]).await.ok()?;
+    Some(s.lines().find_map(|l| l.strip_prefix("HTTPS_PROXY=")).unwrap_or("").to_string())
+}
+
+/// ¿Lleva el proxy que le toca? (Con internet libre no lleva ninguno.)
+pub fn proxy_correcto(id: i64, actual: &str) -> bool {
+    if libre(id) { actual.is_empty() } else { actual == proxy_de(id) }
 }
 
 /// ¿El contenedor del agente está en la red que le toca? (Si no, hay que volver a crearlo.)
@@ -444,14 +540,23 @@ fn dir(datos: &Path) -> PathBuf {
     datos.join("salida")
 }
 
-/// Escribe la lista que lee el proxy (los motores, lo del usuario y los Ollama de casa que use OpenCode).
-pub fn escribir_lista(datos_dir: &Path, datos: &crate::datos::Datos, ollamas: &[String]) -> Result<(), String> {
+/// Escribe la lista que lee el proxy (los motores, lo del usuario y los Ollama de casa que use OpenCode) y lo de cada
+/// agente (`por_agente`: agente → `host:puerto`, las apps de la casa a las que tiene acceso).
+pub fn escribir_lista(datos_dir: &Path, datos: &crate::datos::Datos, ollamas: &[String], por_agente: &[(i64, String)]) -> Result<(), String> {
     let d = dir(datos_dir);
     std::fs::create_dir_all(&d).map_err(|e| e.to_string())?;
     let mut t = String::from("# La escribe Crewdeck: se cambia en Agentes → Salida a internet.\n");
     for s in de_motores().into_iter().chain(extras(datos)).chain(ollamas.iter().cloned()) {
         t.push_str(&s);
         t.push('\n');
+    }
+    if !por_agente.is_empty() {
+        t.push_str("# Apps de la casa, solo para el agente con ese token (Docker → el contenedor → Agentes).\n");
+    }
+    for (id, s) in por_agente {
+        if regla(s).is_some() {
+            t.push_str(&format!("@{} {s}\n", huella(*id)));
+        }
     }
     let tmp = d.join("permitidos.tmp");
     std::fs::write(&tmp, t).map_err(|e| e.to_string())?;
@@ -495,8 +600,12 @@ async fn docker(args: &[&str]) -> Result<String, String> {
     }
 }
 
+/// La imagen del proxy: versión y huella de este binario (con la misma versión y otro binario, p. ej. un arreglo, el
+/// proxy viejo no entendería la lista nueva).
 fn imagen() -> String {
-    format!("crewdeck-salida:{}", crate::VERSION)
+    static HUELLA: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let h = HUELLA.get_or_init(|| std::env::current_exe().and_then(std::fs::read).map(|b| sha256_hex(&b)[..12].to_string()).unwrap_or_default());
+    if h.is_empty() { format!("crewdeck-salida:{}", crate::VERSION) } else { format!("crewdeck-salida:{}-{h}", crate::VERSION) }
 }
 
 /// Deja lista la red sin salida y el proxy (imagen con este mismo binario). Se llama al arrancar, antes de poner al
@@ -542,6 +651,12 @@ pub async fn asegurar(datos_dir: &Path) -> Result<(), String> {
         ])
         .await
         .map_err(|m| format!("No se pudo arrancar el proxy de salida: {m}"))?;
+        // Las imágenes de proxies anteriores ya no las usa nadie.
+        if let Ok(l) = docker(&["image", "ls", "--format", "{{.Repository}}:{{.Tag}}", "crewdeck-salida"]).await {
+            for vieja in l.lines().map(str::trim).filter(|x| x.starts_with("crewdeck-salida:") && *x != img) {
+                let _ = docker(&["image", "rm", vieja]).await;
+            }
+        }
     }
     if !redes_del_contenedor(CONTENEDOR).await.is_some_and(|r| r.contains(RED)) {
         docker(&["network", "connect", RED, CONTENEDOR]).await.map_err(|m| format!("No se pudo unir el proxy a la red de los agentes: {m}"))?;
@@ -609,6 +724,34 @@ mod pruebas {
         for malo in ["GET / HTTP/1.1\r\n\r\n", "GET https://x.com/ HTTP/1.1\r\n\r\n", "CONNECT x.com HTTP/1.1\r\n\r\n", "GET http://a@b.com/ HTTP/1.1\r\n\r\n", "get http://x.com/ HTTP/1.1\r\n\r\n", "GET http://x.com/ HTTP/2\r\n\r\n"] {
             assert!(entender(malo).is_err(), "{malo}");
         }
+    }
+
+    #[test]
+    fn reglas_por_agente() {
+        use base64::Engine;
+        let h = sha256_hex(b"secreto1");
+        let t = format!("api.anthropic.com\n@{h} 192.168.0.10:8096\n@corta 192.168.0.10:22\n@{h} no vale\n");
+        assert_eq!(leer_reglas(&t).len(), 1, "las líneas @ no son de todos");
+        let m = leer_por_agente(&t);
+        assert_eq!(m.len(), 1);
+        assert_eq!(m[&h], vec![Regla::Exacto("192.168.0.10".into(), 8096)]);
+        let b = base64::engine::general_purpose::STANDARD.encode("a5:secreto1");
+        let cab = format!("CONNECT 192.168.0.10:8096 HTTP/1.1\r\nHost: x\r\nProxy-Authorization: Basic {b}\r\n\r\n");
+        assert_eq!(clave_de_cabecera(&cab).as_deref(), Some(h.as_str()));
+        assert_eq!(clave_de_cabecera(&cab.replace("Proxy-Authorization", "proxy-authorization")).as_deref(), Some(h.as_str()));
+        assert!(clave_de_cabecera("CONNECT x:1 HTTP/1.1\r\nProxy-Authorization: Bearer abc\r\n\r\n").is_none());
+        assert!(clave_de_cabecera("CONNECT x:1 HTTP/1.1\r\n\r\n").is_none());
+        let vacia = base64::engine::general_purpose::STANDARD.encode("a5:");
+        assert!(clave_de_cabecera(&format!("CONNECT x:1 HTTP/1.1\r\nProxy-Authorization: Basic {vacia}\r\n\r\n")).is_none());
+    }
+
+    #[test]
+    fn tokens_distintos_por_agente() {
+        *SECRETO.lock().unwrap() = "s".repeat(64);
+        assert_ne!(token(1), token(2));
+        assert_eq!(token(1), token(1));
+        assert_eq!(huella(1), sha256_hex(token(1).as_bytes()));
+        assert!(proxy_de(3).starts_with("http://a3:") && proxy_de(3).ends_with("@crewdeck-salida:3128"));
     }
 
     #[test]

@@ -762,6 +762,15 @@ pub(crate) fn adjunto_interno(e: &Estado, nombre: &str, datos: &[u8]) -> R<Strin
     Ok(id)
 }
 
+/// Un agente publica archivos en la sala de su turno (p. ej. `crewdeck-modelar --enviar`). Sin mención: no despierta
+/// a nadie. Devuelve si se publicó.
+pub(crate) fn publicar_de_agente(e: &Estado, sala: i64, agente: i64, nombre: &str, texto: &str, adjuntos: &[String]) -> bool {
+    if sala_o_404(e, sala).is_err() || !agentes_de(e, sala).iter().any(|a| a.id == agente) {
+        return false;
+    }
+    publicar(e, sala, Nuevo { de_tipo: "agente", de_id: Some(agente), de_nombre: nombre, para: &[], texto, tipo: "mensaje", proceso: None, coste_usd: None, duracion_ms: None }, adjuntos) > 0
+}
+
 /// Agentes de una sala (id y nombre), para validar a quién se le pide algo desde otras pantallas.
 pub(crate) fn agentes_sala(e: &Estado, sala: i64) -> R<Vec<(i64, String)>> {
     sala_o_404(e, sala)?;

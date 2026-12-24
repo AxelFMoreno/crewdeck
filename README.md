@@ -91,6 +91,20 @@ Everything goes into a **history** with filters, the commands and their output:
 ### A test box with a browser
 With the **Test box** add-on, your agents open pages in an isolated Chromium: they see the web as you do, check console errors and take screenshots, on desktop and mobile. The box can't reach your home network, except for the exact address you ask it to test.
 
+### 3D models, web search and multimedia
+Three more add-ons give your agents tools without opening anything up:
+- **3D modeling**: the agent writes the model as code, with [3dbuildllm](https://github.com/o-bin/3dbuildllm) for organic shapes or [Sculta](https://github.com/wrong-nebula/sculta) for parts in millimeters, and gets back a report, a picture and the GLB, STL and 3MF meshes. It fixes things until nothing fails, and can post the result in the room.
+- **Search engine**: its own [SearXNG](https://github.com/searxng/searxng), so agents search the web and get titles, addresses and summaries without being allowed out to every site.
+- **Multimedia**: remove backgrounds, convert and trim video and audio, and get text or images out of PDFs.
+
+Each job runs in a throwaway container **with no network**. Their code doesn't ship with Crewdeck: the images are built on your server from each project's source, at a pinned version.
+
+![Add-ons: the search engine installed and a test search](diseno/readme/imagenes/crewdeck-complementos-buscador-071f10a4a.png)
+
+| A part made with Sculta (keychain, in mm) | An object made with 3dbuildllm |
+|---|---|
+| ![Keychain modeled with Sculta](diseno/readme/imagenes/crewdeck-modelado-sculta-cdec39c86.png) | ![Sword modeled with 3dbuildllm](diseno/readme/imagenes/crewdeck-modelado-b3d-3f40e55ce.png) |
+
 ---
 
 ## Your server, complete and without a terminal
@@ -110,6 +124,14 @@ Containers grouped by project, with resource use, **live logs** and a **terminal
 A container went down? One button opens a room with an agent and hands it the state and the latest logs, **with secrets hidden**, so it can tell you what happened and how to fix it.
 
 ![The agent reviews a crashed container](diseno/readme/imagenes/crewdeck-revisar-sala-pc-468605110.png)
+
+### Agents that use your apps and your Docker
+- **Give agents access**: in each container you choose which agents can use the app, port by port, with a note on what it's for. Only those agents get in, through Crewdeck's exit with their own key. The rest still can't see it.
+- **crewdeck-docker**: in the agent's card you decide whether it sees nothing, can **see** (list, status and logs, with secrets hidden) or can also **control** (start, stop, restart). Installing apps from the store is a separate permission, and it asks for your PIN every time. Crewdeck's containers and other agents' are never shown to it.
+
+| Agents with access to an app | Docker permissions for an agent |
+|---|---|
+| ![Agents on a container](diseno/readme/imagenes/crewdeck-docker-agentes-86d25d491.png) | ![Docker tab in the agent's card](diseno/readme/imagenes/crewdeck-agente-docker-09216602f.png) |
 
 ### App store
 Compatible with the **CasaOS and ZimaOS** catalog: hundreds of apps ready to install in one click, with categories, detail pages, choice of folder, port and graphics card, and update notices.
@@ -283,6 +305,9 @@ Crewdeck comes light, and the rest is added in one click from **Settings → Add
 | Add-on | What it does |
 |---|---|
 | **Test box** | An isolated browser so your agents can test websites and take screenshots. |
+| **3D modeling** | Your agents write 3D models as code ([3dbuildllm](https://github.com/o-bin/3dbuildllm), MIT, and [Sculta](https://github.com/wrong-nebula/sculta), GPL-3.0, built on your server from their source) and get back the image and GLB/STL/3MF meshes. |
+| **Search engine** | [SearXNG](https://github.com/searxng/searxng): your agents search the web without opening their way out to every site. |
+| **Multimedia** | Remove backgrounds (rembg), convert and trim video and audio (ffmpeg) and work with PDFs, with no network. |
 | **Local AI** | Ollama and Open WebUI, with automatic power on and off of the machine with the graphics card. |
 | **Crewdeck Camera** | Your old phones' cameras as security cameras for the house. |
 | **DLNA** | Your movie, music and photo folders on TVs and speakers. |
@@ -643,6 +668,20 @@ Todo queda en un **historial** con filtros, los comandos y su salida:
 ### Una caja de pruebas con navegador
 Con el complemento **Caja de pruebas**, tus agentes abren páginas en un Chromium aislado: ven la web como tú, revisan errores de la consola y sacan capturas, en computadora y en celular. La caja no puede entrar en tu red de casa, salvo a la dirección exacta que le pidas probar.
 
+### Modelos 3D, buscador y multimedia
+Tres complementos más dan herramientas a tus agentes sin abrirles nada:
+- **Modelado 3D**: el agente escribe el modelo en código, con [3dbuildllm](https://github.com/o-bin/3dbuildllm) para formas orgánicas o [Sculta](https://github.com/wrong-nebula/sculta) para piezas en milímetros, y recibe un informe, una imagen y las mallas GLB, STL y 3MF. Corrige hasta que no falle nada y puede publicar el resultado en la sala.
+- **Buscador**: un [SearXNG](https://github.com/searxng/searxng) propio, para que los agentes busquen en internet y reciban títulos, direcciones y resúmenes sin dejarlos salir a todos los sitios.
+- **Multimedia**: quitar fondos, convertir y recortar video y audio, y sacar el texto o las imágenes de un PDF.
+
+Cada trabajo corre en un contenedor desechable **sin red**. Su código no viene con Crewdeck: las imágenes se construyen en tu servidor desde el código de cada proyecto, con la versión fijada.
+
+![Complementos: el buscador instalado y una búsqueda de prueba](diseno/readme/imagenes/crewdeck-complementos-buscador-071f10a4a.png)
+
+| Una pieza hecha con Sculta (llavero, en mm) | Un objeto hecho con 3dbuildllm |
+|---|---|
+| ![Llavero modelado con Sculta](diseno/readme/imagenes/crewdeck-modelado-sculta-cdec39c86.png) | ![Espada modelada con 3dbuildllm](diseno/readme/imagenes/crewdeck-modelado-b3d-3f40e55ce.png) |
+
 ---
 
 ## Tu servidor, completo y sin terminal
@@ -662,6 +701,14 @@ Contenedores agrupados por proyecto, con consumo, **registros en vivo** y **term
 ¿Un contenedor se cayó? Un botón abre una sala con un agente y le pasa el estado y los últimos registros, **con las claves ocultas**, para que te diga qué pasó y cómo arreglarlo.
 
 ![El agente revisa un contenedor caído](diseno/readme/imagenes/crewdeck-revisar-sala-pc-468605110.png)
+
+### Agentes que usan tus apps y tu Docker
+- **Dar acceso a los agentes**: en cada contenedor eliges qué agentes pueden usar la app, puerto por puerto, con una nota de para qué es. Solo esos agentes entran, por la salida de Crewdeck y con su propia clave. Los demás siguen sin verla.
+- **crewdeck-docker**: en la ficha del agente decides si no ve nada, si puede **ver** (lista, estado y registros, con las claves tapadas) o si además puede **controlar** (iniciar, detener, reiniciar). Instalar apps de la tienda es un permiso aparte y te pide el PIN cada vez. Los contenedores de Crewdeck y los de otros agentes nunca se le muestran.
+
+| Agentes con acceso a una app | Permisos de Docker de un agente |
+|---|---|
+| ![Agentes en un contenedor](diseno/readme/imagenes/crewdeck-docker-agentes-86d25d491.png) | ![Pestaña Docker en la ficha del agente](diseno/readme/imagenes/crewdeck-agente-docker-09216602f.png) |
 
 ### Tienda de apps
 Compatible con el catálogo de **CasaOS y ZimaOS**: cientos de apps listas para instalar con un clic, con categorías, fichas, elección de carpeta, puerto y tarjeta gráfica, y aviso de actualizaciones.
@@ -835,6 +882,9 @@ Crewdeck viene ligero, y lo demás se añade con un clic desde **Ajustes → Com
 | Complemento | Qué hace |
 |---|---|
 | **Caja de pruebas** | Un navegador aislado para que tus agentes prueben webs y saquen capturas. |
+| **Modelado 3D** | Tus agentes escriben modelos 3D en código ([3dbuildllm](https://github.com/o-bin/3dbuildllm), MIT, y [Sculta](https://github.com/wrong-nebula/sculta), GPL-3.0, que se construyen en tu servidor desde su código) y reciben la imagen y las mallas GLB/STL/3MF. |
+| **Buscador** | [SearXNG](https://github.com/searxng/searxng): tus agentes buscan en internet sin abrir su salida a todos los sitios. |
+| **Multimedia** | Quitar fondos (rembg), convertir y recortar video y audio (ffmpeg) y trabajar con PDF, sin red. |
 | **IA local** | Ollama y Open WebUI, con encendido y apagado automático del equipo de la tarjeta gráfica. |
 | **Crewdeck Cámara** | Las cámaras de tus teléfonos viejos como cámaras de vigilancia de la casa. |
 | **DLNA** | Tus carpetas de películas, música y fotos en televisores y bocinas. |

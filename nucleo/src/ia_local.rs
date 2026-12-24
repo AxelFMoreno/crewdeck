@@ -711,7 +711,7 @@ pub(crate) fn ollamas_para_salida(e: &Estado) -> Vec<String> {
 
 /// Vuelve a escribir la lista del proxy de salida (motores, lo del usuario y los Ollama de casa).
 pub(crate) fn salida_al_dia(e: &Estado) {
-    if let Err(m) = crate::salida::escribir_lista(&e.0.config.datos, &e.0.datos, &ollamas_para_salida(e)) {
+    if let Err(m) = crate::salida::escribir_lista(&e.0.config.datos, &e.0.datos, &ollamas_para_salida(e), &crate::apps_agentes::para_salida()) {
         eprintln!("No se pudo escribir la lista de salida de los agentes: {m}");
     }
 }

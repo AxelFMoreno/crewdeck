@@ -1,0 +1,6 @@
+base = box(50, 20, 4) | bevel(vertical, 4, segs=6)
+base = base | cut(cyl(2.5, 10), at=(-19, 0, 0))
+letras = text3d("CREW", height=9, depth=2) | on(base)
+llavero = base | add(letras) | mat("pla", color=(0.2, 0.5, 0.9))
+del("base")
+del("letras")
