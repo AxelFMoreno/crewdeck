@@ -52,7 +52,7 @@ pub fn crear_tablas(c: &rusqlite::Connection) -> rusqlite::Result<()> {
 /// `CREWDECK_TIENDA_OFICIAL` en el entorno del servicio (por ejemplo, un Forgejo de la red de casa); `no` la desactiva.
 const TIENDA_OFICIAL: &str = "";
 /// Clave pública (línea base64 del `.pub` de minisign) con la que se comprueba la tienda oficial. Vacía hasta que
-/// Axel genere la de verdad (DISENO §5.18: `crewdeck tienda clave`); se puede poner con `CREWDECK_TIENDA_OFICIAL_CLAVE`.
+/// el responsable genere la de verdad (DISENO §5.18: `crewdeck tienda clave`); se puede poner con `CREWDECK_TIENDA_OFICIAL_CLAVE`.
 /// Sin clave, la tienda oficial no se usa: nunca se acepta sin firma.
 const CLAVE_OFICIAL: &str = "";
 

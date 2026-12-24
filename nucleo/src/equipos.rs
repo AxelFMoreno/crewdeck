@@ -1,4 +1,4 @@
-//! Equipos por SSH (DISENO §5.5 y §5.23), incluido **este servidor** (decisión de Axel, 2026-12-16):
+//! Equipos por SSH (DISENO §5.5 y §5.23), incluido **este servidor** (decisión del proyecto, 2026-12-16):
 //! la persona escribe usuario y contraseña **una vez**; Crewdeck instala su propia llave SSH en ese usuario y
 //! **no guarda la contraseña**. Desde entonces entra solo con la llave (secretos/ssh, 600). La terminal del servidor
 //! es una conexión SSH al propio equipo, con los permisos de ese usuario.
@@ -709,7 +709,7 @@ pub async fn terminal(State(e): State<Estado>, h: HeaderMap, Path(id): Path<i64>
 // El guion es fijo (sin comillas simples: va dentro de `sh -c '…'` con sudo) y no lleva nada de fuera: el usuario al
 // que se da el grupo docker es $1 (validado; vacío con el agente de equipo, que corre como root) y la variante es $2
 // («distro» o «oficial», validada). Paquetes de la distribución por defecto; el repositorio oficial de Docker solo
-// para Debian, Ubuntu y derivadas, con la huella de su clave fijada aquí (decisión de Axel, 2026-12-24).
+// para Debian, Ubuntu y derivadas, con la huella de su clave fijada aquí (decisión del proyecto, 2026-12-24).
 // Salidas: 5 = distribución no soportada, 6 = falló la instalación, 7 = la clave de Docker no es la esperada.
 pub(crate) const GUION_DOCKER: &str = r#"U="${1:-}"; V="${2:-distro}"
 . /etc/os-release 2>/dev/null || { echo "No se reconoce la distribución de ese equipo" >&2; exit 5; }
@@ -882,7 +882,7 @@ pub async fn docker_instalar(State(e): State<Estado>, axum::extract::ConnectInfo
                     // sudo-rs (Ubuntu 26.04) con una contraseña mala: «Authentication required but not attempted».
                     error(StatusCode::FORBIDDEN, &format!("Esa no es la contraseña de «{usuario}» en ese equipo"))
                 } else if l.contains("sudoers") || l.contains("not allowed") || l.contains("afraid i can't") || l.contains("no está en el archivo") {
-                    // Sin sudo no se puede desde aquí: la web ofrece instalar el agente de equipo (respuesta de Axel).
+                    // Sin sudo no se puede desde aquí: la web ofrece instalar el agente de equipo (respuesta del proyecto).
                     return Err(crate::api::Error(StatusCode::FORBIDDEN, format!("«{usuario}» no puede usar sudo en ese equipo"), Some(json!({ "sin_sudo": true }))));
                 } else {
                     error(StatusCode::BAD_GATEWAY, &if (5..=7).contains(&c) { explicar_docker(c, &m) } else if c == 255 { explicar(c, &m) } else { explicar_docker(c, &m) })

@@ -1,4 +1,4 @@
-//! Encargo 68a: Tailscale en el servidor (decisión de Axel, 2026-12-21: la VPN de Crewdeck y Tailscale, que elija el
+//! Encargo 68a: Tailscale en el servidor (decisión del proyecto, 2026-12-21: la VPN de Crewdeck y Tailscale, que elija el
 //! usuario; contrato en PLAN-FASE7 §68). Entrar desde fuera sin abrir puertos, con la cuenta de Tailscale de la persona.
 //!
 //! Reparto de confianza:
@@ -7,7 +7,7 @@
 //!   paquetes (para dar acceso a la red de casa) y deja al usuario `crewdeck` como **operador**. No lee nada del núcleo.
 //! - **El núcleo** (usuario crewdeck, operador): `tailscale status --json`, `up`, `down` y `logout`. Los argumentos
 //!   son fijos o calculados aquí (nombre del equipo limpio y la subred de casa validada), nunca texto de la persona.
-//! - **Dos modos, que elige la persona al conectar** (decisión de Axel, 2026-12-21):
+//! - **Dos modos, que elige la persona al conectar** (decisión del proyecto, 2026-12-21):
 //!   - «Sencillo»: lo de arriba; `crewdeck` es operador.
 //!   - «Más cerrado»: sin operador (`tailscale set --operator=`). Root hace `up`, `down` y `logout` con la lista
 //!     cerrada `tailscale_up|down|logout|modo` del ayudante, sin argumentos libres: el único dato es si se da acceso a la
@@ -442,7 +442,7 @@ mod pruebas {
         assert_eq!(subred_de(r).as_deref(), Some("192.168.0.0/24"));
         assert_eq!(subred_de(r#"[{"dst":"default","dev":"eth0"},{"dst":"8.8.0.0/16","dev":"eth0"}]"#), None);
         assert_eq!(subred_de("[]"), None);
-        assert_eq!(nombre_limpio("Servidor de Axel"), "servidor-de-axel");
+        assert_eq!(nombre_limpio("Servidor de Lucas"), "servidor-de-lucas");
         assert_eq!(nombre_limpio("--ñu  pc--"), "u-pc");
         assert_eq!(nombre_limpio("¡¡!!"), "crewdeck");
         assert_eq!(nombre_limpio(&"a".repeat(80)).len(), 63);
@@ -472,7 +472,7 @@ mod pruebas {
         assert!(v["qr"].as_str().unwrap().contains("<svg"));
         assert_eq!(vista(&json!({ "BackendState": "NeedsLogin", "AuthURL": "javascript:x" }), None)["estado"], "sin-sesion");
         let st = json!({ "BackendState": "Running", "Self": { "HostName": "casa", "DNSName": "casa.tail1234.ts.net.", "TailscaleIPs": ["100.101.102.103", "fd7a:115c:a1e0::1"], "PrimaryRoutes": ["192.168.0.0/24"] },
-            "CurrentTailnet": { "Name": "axel@ejemplo.com" }, "Peer": { "a": { "Online": true }, "b": { "Online": false } } });
+            "CurrentTailnet": { "Name": "lucas@ejemplo.com" }, "Peer": { "a": { "Online": true }, "b": { "Online": false } } });
         let v = vista(&st, Some("192.168.0.0/24"));
         assert_eq!((v["estado"].as_str(), v["ip"].as_str(), v["dns"].as_str(), v["en_linea"].as_u64()), (Some("conectado"), Some("100.101.102.103"), Some("casa.tail1234.ts.net"), Some(1)));
         assert_eq!(v["ruta_aprobada"], true);

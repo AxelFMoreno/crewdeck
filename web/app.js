@@ -14,7 +14,7 @@
   let LOC = 'es-MX';
   const I18N = { idioma: 'es', dic: {} };
   const trK = (s) => s; // marca una clave para herramientas/idiomas.mjs; se traduce después con tr()
-  // ---------- Traducción de lo que se ve (decisión de Axel, 2026-12-22: todo en español y en inglés) ----------
+  // ---------- Traducción de lo que se ve (decisión del proyecto, 2026-12-22: todo en español y en inglés) ----------
   // Con un idioma que no es el español, una capa traduce los textos y atributos visibles en cuanto aparecen:
   // primero la frase exacta; si no, una plantilla del diccionario con datos ({1}, {2}… o {nombre}), cuyos datos
   // también se traducen si son una frase conocida. Lo que escriben las personas (chat, notas, nombres de archivo,
@@ -863,7 +863,7 @@
   const enMenu = (k) => hayRuta(k) || (k === 'tienda' && esTelefono() && puede('apps_android'));
   function navDelRol() {
     const suyas = NAV.map(([g, l]) => [g, l.filter(([k]) => rutaPermitida(k))]);
-    // Crewdeck Lite: lo que el teléfono no puede hacer no se muestra (decisión de Axel, 2026-12-23).
+    // Crewdeck Lite: lo que el teléfono no puede hacer no se muestra (decisión del proyecto, 2026-12-23).
     return suyas.map(([g, l]) => [g, l.filter(([k]) => enMenu(k))]).filter(([, l]) => l.length);
   }
   function paginaConPc(c, r) {
@@ -3311,7 +3311,7 @@
         <label class="campo">Para apagar ${nom}, escribe su nombre<input class="input" name="confirmar" autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="${nom}"><small>Ollama dejará de responder hasta que se vuelva a encender. Se avisa por Telegram.</small></label>
         <div class="acciones izq"><button type="button" class="boton chico fantasma" data-ia-acc="cancelar-apagar" data-id="${s.id}">Cancelar</button><button type="submit" class="boton chico peligro">${ic('i-encender')}Apagar</button></div></form>` : ''}</div>`;
   }
-  // Instalar en otro equipo: la persona elige cómo se llega a Ollama (respuesta de Axel del 2026-12-21).
+  // Instalar en otro equipo: la persona elige cómo se llega a Ollama (respuesta del proyecto del 2026-12-21).
   const iaExpoCaja = () => `<fieldset class="ia-expo-f"><legend>Cómo llega Crewdeck a Ollama en ese equipo</legend>
       <label class="rp-ag"><input type="radio" name="exposicion" value="red"><span>Abierto en la red de casa<small>El puerto 11434 queda abierto en tu red, sin contraseña: cualquiera en tu wifi puede usar sus modelos o borrarlos.</small></span></label>
       <label class="rp-ag"><input type="radio" name="exposicion" value="crewdeck"><span>Solo a través de Crewdeck<small>Ollama solo escucha dentro de ese equipo y Crewdeck llega por SSH con su llave. Otros programas de tu red no lo ven. Sin Open WebUI.</small></span></label></fieldset>`;
@@ -17617,7 +17617,7 @@
     const f = $('form', caja);
     ($('input[name=contrasena]', f) || $('input[name=variante]', f)).focus();
   }
-  // Sin sudo: hace falta el agente de equipo en ese equipo. Se dice antes de instalarlo (respuesta de Axel, §5.35).
+  // Sin sudo: hace falta el agente de equipo en ese equipo. Se dice antes de instalarlo (respuesta del proyecto, §5.35).
   function idkSinSudo(caja, msg) {
     caja.innerHTML = `<form class="aj-form idk-f" data-idk-ag novalidate><div class="error" role="alert" hidden></div>
       <p class="dc-nota aviso">${ic('i-aviso')}<span>${esc(msg)}. Para instalar Docker, Crewdeck instalará en ese equipo su <b>agente de equipo</b>: un servicio que corre como administrador y solo acepta una lista cerrada de órdenes (arrancar, reiniciar o detener contenedores, reiniciar o apagar el equipo e instalar Docker). El equipo seguirá conectado por SSH como hasta ahora.</span></p>

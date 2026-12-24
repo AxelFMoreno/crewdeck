@@ -314,14 +314,14 @@ mod pruebas {
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(std::fs::metadata(d.join("tls/llave.pem")).unwrap().permissions().mode() & 0o777, 0o600);
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let n: BTreeSet<String> = ["localhost", "127.0.0.1", "192.168.0.115", "crewdeck.local"].iter().map(|x| x.to_string()).collect();
+        let n: BTreeSet<String> = ["localhost", "127.0.0.1", "192.168.0.33", "crewdeck.local"].iter().map(|x| x.to_string()).collect();
         assert_eq!(crear(&a, &n).unwrap().cert.len(), 1);
         let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
     fn hosts() {
-        assert!(host_valido("192.168.0.115:8080") && host_valido("crewdeck.local") && host_valido("[fd00::1]:8080"));
+        assert!(host_valido("192.168.0.33:8080") && host_valido("crewdeck.local") && host_valido("[fd00::1]:8080"));
         assert!(!host_valido("evil.com/@x") && !host_valido("a b") && !host_valido("") && !host_valido("x\r\nSet-Cookie: a"));
     }
 }

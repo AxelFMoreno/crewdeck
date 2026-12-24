@@ -184,7 +184,7 @@ pub async fn quitar(State(e): State<Estado>, ConnectInfo(dir): ConnectInfo<Socke
 mod pruebas {
     #[test]
     fn nombres() {
-        assert!(super::nombre_valido("axel") && super::nombre_valido("maria.g") && super::nombre_valido("tv_sala-2"));
+        assert!(super::nombre_valido("lucas") && super::nombre_valido("maria.g") && super::nombre_valido("tv_sala-2"));
         assert!(!super::nombre_valido("") && !super::nombre_valido("ab") && !super::nombre_valido("a b") && !super::nombre_valido("a/b"));
     }
 }

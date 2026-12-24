@@ -2,7 +2,7 @@
 //!
 //! Un paquete es un `.tar.gz` con `crewdeck.json` (las tablas, conservando los ids), `memoria.bundle`,
 //! `compose/` y, si se piden, los chats y sus adjuntos.
-//! - **Manual** (decisión de Axel): siempre cifrado con una contraseña, y lleva también los secretos
+//! - **Manual** (decisión del proyecto): siempre cifrado con una contraseña, y lleva también los secretos
 //!   (contraseñas y segundo factor de los usuarios, tokens de repos y cuentas de los agentes).
 //! - **A git** (Forgejo/GitHub): nunca lleva secretos.
 //!

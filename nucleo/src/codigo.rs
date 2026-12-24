@@ -454,7 +454,7 @@ pub(crate) fn licencia_de_texto(t: &str) -> (Option<&'static str>, bool) {
     (id, limita)
 }
 
-/// Frases dirigidas a una IA (respuesta 5 de Axel): nunca se le pasan estos textos a un agente, pero se avisa.
+/// Frases dirigidas a una IA (respuesta 5 de Lucas): nunca se le pasan estos textos a un agente, pero se avisa.
 const FRASES_IA: [&str; 14] = [
     "ignore previous instructions", "ignore all previous", "ignore the above", "disregard previous", "disregard all previous", "you are an ai", "you are a large language model",
     "as an ai agent", "system prompt", "ignora las instrucciones", "ignora todas las instrucciones", "eres un agente", "eres una ia", "<|im_start|>",

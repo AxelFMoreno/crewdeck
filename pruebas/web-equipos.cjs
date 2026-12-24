@@ -44,7 +44,7 @@ const falsa = (puerto, extra, env) => new Promise((ok) => {
   [c, p] = await nueva({ viewport: { width: 1280, height: 860 } });
   await p.goto('http://localhost:8791/'); await p.waitForSelector('#a-codigo');
   await p.fill('#a-codigo', 'ABC123'); await p.click('#asis button[type=submit]');
-  await p.waitForSelector('#a-usuario'); await p.fill('#a-usuario', 'axel'); await p.fill('#a-contrasena', 'frase larga'); await p.fill('#a-repetir', 'frase larga');
+  await p.waitForSelector('#a-usuario'); await p.fill('#a-usuario', 'lucas'); await p.fill('#a-contrasena', 'frase larga'); await p.fill('#a-repetir', 'frase larga');
   await p.click('#asis button[type=submit]'); await p.waitForSelector('input[name=modo]'); await p.click('#asis button[type=submit]');
   await p.waitForSelector('#asis-eq form'); await p.click('#asis-eq [type=submit]'); await p.waitForSelector('#asis-eq [data-eq-f=sin]'); await p.waitForTimeout(400);
   await p.screenshot({ path: `${SAL}/46-asistente-terminal-pc.png`, fullPage: true });

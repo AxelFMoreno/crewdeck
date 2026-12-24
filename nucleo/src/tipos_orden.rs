@@ -1556,13 +1556,13 @@ mod pruebas {
     fn rutas_sensibles_sin_ventana() {
         for c in [
             "echo 'ssh-ed25519 AAAA x' >> ~/.ssh/authorized_keys",
-            "tee -a /home/axel/.ssh/authorized_keys",
+            "tee -a /home/lucas/.ssh/authorized_keys",
             "cp x /etc/cron.d/tarea",
             "echo '* * * * * x' > /etc/crontab",
             "crontab nueva.txt",
             "sudo cp x.service /etc/systemd/system/",
             "cp x ~/.config/systemd/user/x.service",
-            "echo 'axel ALL=(ALL) NOPASSWD:ALL' | sudo tee /etc/sudoers.d/axel",
+            "echo 'lucas ALL=(ALL) NOPASSWD:ALL' | sudo tee /etc/sudoers.d/lucas",
             "echo x >> /etc/profile.d/x.sh",
             "echo x >> ~/.bashrc",
             "echo x >> .profile",

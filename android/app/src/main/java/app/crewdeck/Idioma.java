@@ -16,7 +16,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Textos de la app en español o en inglés (decisión de Axel, 2026-12-22). Cada persona elige el idioma de la app en
+ * Textos de la app en español o en inglés (decisión del proyecto, 2026-12-22). Cada persona elige el idioma de la app en
  * los ajustes de Android (idioma por app, Android 13 o más nuevo; si no, el del teléfono). El panel web usa la
  * preferencia de cada cuenta de Crewdeck.
  *

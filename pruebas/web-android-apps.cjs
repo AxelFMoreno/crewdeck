@@ -30,7 +30,7 @@ const falsa = (puerto, extra) => new Promise((ok) => {
   await foto(8981, { ...MOVIL, ...claro }, '283-tel-apps-no-apto-movil', '#ta .vacia, #ta .mv-req, #ta');
   await foto(8980, MOVIL, '284-tel-apps-instalar-movil', T, (p) => p.click(B('dufs', 'instalar')));
   await foto(8980, ALTO, '285-tel-apps-instalando-pc', T, async (p) => {
-    await p.click(B('dufs', 'instalar')); await p.fill('[name=op-usuario]', 'axel'); await p.fill('[name=op-contrasena]', 'de-prueba'); await p.press('[name=op-contrasena]', 'Enter');
+    await p.click(B('dufs', 'instalar')); await p.fill('[name=op-usuario]', 'lucas'); await p.fill('[name=op-contrasena]', 'de-prueba'); await p.press('[name=op-contrasena]', 'Enter');
     await p.waitForSelector('[data-ta=dufs] [role=progressbar]', { timeout: 15000 });
   });
   console.log(errores.length ? 'ERRORES: ' + errores.join(' | ') : 'sin errores');

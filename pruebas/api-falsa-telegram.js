@@ -18,7 +18,7 @@ module.exports = ({ json, error, opcion, usuarios }) => {
     const ad = usuarios().filter((u) => u.rol === 'administrador');
     const yo = ad.find((u) => u.usuario === 'admin'), otro = ad.find((u) => u !== yo);
     if (otro) T.chats.set(otro.id, { telegram: 'Claude @claude_casa', pin: false, vinculado: ahora() - 9 * 86400 });
-    if (yo && opcion('telegram-vinculado')) T.chats.set(yo.id, { telegram: 'Axel @axel_casa', pin: true, vinculado: ahora() - 2 * 86400 });
+    if (yo && opcion('telegram-vinculado')) T.chats.set(yo.id, { telegram: 'Lucas @lucas_casa', pin: true, vinculado: ahora() - 2 * 86400 });
   }
   async function apiTelegram(req, res, ruta, m, b, yo, exigir) {
     b = b || {};
@@ -28,14 +28,14 @@ module.exports = ({ json, error, opcion, usuarios }) => {
       // {de: ID}: escribe esa persona; el ID autorizado se vincula solo y a los desconocidos no se les contesta.
       if (b.de) {
         const mio = [...T.ids].find(([, i]) => i === b.de);
-        if (mio) T.chats.set(mio[0], { telegram: b.nombre || 'Axel', pin: false, vinculado: ahora(), id: b.de });
+        if (mio) T.chats.set(mio[0], { telegram: b.nombre || 'Lucas', pin: false, vinculado: ahora(), id: b.de });
         return json(res, 200, { respuesta: mio ? 'Listo' : null }), true;
       }
       const c = String(b.texto || '').replace(/^\/vincular\s*/, ''), x = T.codigos.get(c);
       T.codigos.delete(c);
       if (!x || x.hasta < Date.now()) return json(res, 200, { respuesta: 'Ese código no vale o caducó. Genera otro en Crewdeck: Ajustes > Telegram.' }), true;
       const antes = T.chats.get(x.id);
-      T.chats.set(x.id, { telegram: b.nombre || 'Axel @axel_casa', pin: !!(antes && antes.pin), vinculado: ahora() });
+      T.chats.set(x.id, { telegram: b.nombre || 'Lucas @lucas_casa', pin: !!(antes && antes.pin), vinculado: ahora() });
       return json(res, 200, { respuesta: 'Listo: este chat queda vinculado a Crewdeck.' }), true;
     }
     if (!yo) return error(res, 401, 'Inicia sesión'), true;

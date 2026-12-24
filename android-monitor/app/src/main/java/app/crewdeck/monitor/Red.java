@@ -202,7 +202,7 @@ final class Red {
      */
     String vincular(String direccion, String codigo, String nombre, String version) {
         String base = normalizar(direccion);
-        if (base.length() == 0) return "Escribe la dirección de Crewdeck (por ejemplo 192.168.0.108:8080)";
+        if (base.length() == 0) return "Escribe la dirección de Crewdeck (por ejemplo 192.168.0.31:8080)";
         String hostPuerto = base.substring(base.indexOf("://") + 3);
         String huella = "";
         // La huella la da /api/estado por http (como el QR de Crewdeck); luego todo va por https con esa huella.

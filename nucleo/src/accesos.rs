@@ -551,7 +551,7 @@ mod pruebas {
         assert!(anfitrion("http://usuario:clave@nas.lan/").is_none());
         assert!(anfitrion("http://x y.lan").is_none());
         assert!(anfitrion("ftp://nas.lan").is_none());
-        assert!(de_casa("192.168.0.116") && de_casa("nas.local") && de_casa("nas") && de_casa("fd00::5"));
+        assert!(de_casa("192.168.0.34") && de_casa("nas.local") && de_casa("nas") && de_casa("fd00::5"));
         assert!(!de_casa("8.8.8.8") && !de_casa("jellyfin.casa.org"));
         assert!(icono_valido("/api/tienda/apps/1/jellyfin/icono") && icono_valido("https://x.org/i.png"));
         assert!(icono_solo_publico(None, "contenedor", "administrador"), "icono de etiqueta fijado en el menú: solo público");

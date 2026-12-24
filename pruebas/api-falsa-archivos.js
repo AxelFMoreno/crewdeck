@@ -60,7 +60,7 @@ module.exports = function crearArchivos({ json, error }) {
         'roto': enlace('enlace_roto', '/mnt/crewdeck/datos/ya-no-esta'),
         'tuberia': enlace('otro', null),
       }) },
-    { id: 'carpeta:1', nombre: 'proyectos', tipo: 'carpeta', ruta: '/home/axel/proyectos', existe: true, escritura: false, total: 465 * G, libre: 280 * G,
+    { id: 'carpeta:1', nombre: 'proyectos', tipo: 'carpeta', ruta: '/home/lucas/proyectos', existe: true, escritura: false, total: 465 * G, libre: 280 * G,
       raiz: carpeta({ crewdeck: carpeta({ 'README.md': archivo('# Crewdeck\n') }), 'ideas.txt': archivo('Una idea\n') }) },
     { id: 'carpeta:2', nombre: 'viejo', tipo: 'carpeta', ruta: '/srv/viejo', existe: false, escritura: false, total: null, libre: null, raiz: null },
   ];

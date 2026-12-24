@@ -707,10 +707,10 @@ mod pruebas {
         let ins = |commit: &str, estado: &str, por: &str, de_agente: i64| {
             c.execute("INSERT INTO despliegues (receta,rama,commit_id,estado,por,de_agente,inicio) VALUES (1,'main',?1,?2,?3,?4,0)", params![commit, estado, por, de_agente]).unwrap();
         };
-        ins("a1", "hecho", "axel", 0);
-        ins("a2", "hecho", "Pixel (aprobó axel)", 1);
+        ins("a1", "hecho", "lucas", 0);
+        ins("a2", "hecho", "Pixel (aprobó lucas)", 1);
         ins("a3", "hecho", "Pixel", 1);
-        ins("a4", "fallo", "axel", 0);
+        ins("a4", "fallo", "lucas", 0);
         assert_eq!(ultimo_aprobado(&c, 1).as_deref(), Some("a2"), "el del agente sin aprobación y el fallido no cuentan");
     }
 

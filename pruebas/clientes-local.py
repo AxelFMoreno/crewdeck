@@ -76,7 +76,7 @@ try:
     s, r = tel('POST', '/api/dispositivos/conectar', None, {'codigo': 'ZZZZZZZZ', 'nombre': 'x'})
     ok(s == 403, 'código equivocado: 403')
     s, r = tel('POST', '/api/dispositivos/conectar', None, {'codigo': c['codigo'][:4].lower() + '-' + c['codigo'][4:], 'nombre': 'Galaxy  de\nAxel', 'modelo': 'samsung SM-S918B'})
-    ok(s == 201 and len(r['token']) == 64 and r['dispositivo']['nombre'] == 'Galaxy de Axel' and r['ya_subidas'] == [], f'conectado ({s})')
+    ok(s == 201 and len(r['token']) == 64 and r['dispositivo']['nombre'] == 'Galaxy de Lucas' and r['ya_subidas'] == [], f'conectado ({s})')
     T = r['token']
     ok(tel('POST', '/api/dispositivos/conectar', None, {'codigo': c['codigo'], 'nombre': 'otro'})[0] == 403, 'el código no sirve dos veces')
 
@@ -84,7 +84,7 @@ try:
     ok(tel('GET', '/api/notas', T)[0] == 401 and tel('GET', '/api/dispositivos', T)[0] == 401 and tel('GET', '/api/sistema', T)[0] == 401, 'con el token no se abre el panel (401)')
     ok(n.api('GET', '/api/fotos/yo')[0] == 401, 'y con la sesión del panel no se sube como teléfono (401)')
     s, r = tel('GET', '/api/fotos/yo', T)
-    ok(s == 200 and r['usuario'] == 'admin' and r['carpeta'] == 'Fotos del teléfono/Galaxy de Axel', 'el teléfono sabe quién es')
+    ok(s == 200 and r['usuario'] == 'admin' and r['carpeta'] == 'Fotos del teléfono/Galaxy de Lucas', 'el teléfono sabe quién es')
 
     print('Subir y reanudar')
     foto = os.urandom(300_000)
@@ -97,7 +97,7 @@ try:
     s, r = tel('PUT', ruta.replace('desde=0', 'desde=5'), T, foto[5:], 'application/octet-stream')
     ok(s == 409 and r['bytes'] == hay, f'desde equivocado: 409 con lo que hay ({s})')
     s, r = tel('PUT', ruta.replace('desde=0', f'desde={hay}'), T, foto[hay:], 'application/octet-stream')
-    ok(s == 201 and r['completa'] and r['ruta'].startswith('Fotos del teléfono/Galaxy de Axel/2026/12/') and r['ruta'].endswith('IMG_0001.jpg'), f'sigue desde ahí y queda en su carpeta ({r.get("ruta")})')
+    ok(s == 201 and r['completa'] and r['ruta'].startswith('Fotos del teléfono/Galaxy de Lucas/2026/12/') and r['ruta'].endswith('IMG_0001.jpg'), f'sigue desde ahí y queda en su carpeta ({r.get("ruta")})')
     archivo = os.path.join(DATOS, 'personal', '1', r['ruta'])
     ok(open(archivo, 'rb').read() == foto, 'el archivo, idéntico byte a byte')
     ok(abs(os.stat(archivo).st_mtime - fecha) < 2, 'con la fecha de la foto')
@@ -114,7 +114,7 @@ try:
     print('Liberar espacio y compartir')
     s, r = tel('POST', '/api/fotos/comprobar', T, {'ids': ['i:101', 'i:102', 'i:999', '../x']})
     ok(s == 200 and sorted(r['confirmadas']) == ['i:101', 'i:102'], f'solo confirma lo que está ({r})')
-    os.remove(os.path.join(DATOS, 'personal', '1', 'Fotos del teléfono', 'Galaxy de Axel', '2026', '12', 'IMG_0001 (2).jpg'))
+    os.remove(os.path.join(DATOS, 'personal', '1', 'Fotos del teléfono', 'Galaxy de Lucas', '2026', '12', 'IMG_0001 (2).jpg'))
     s, r = tel('POST', '/api/fotos/comprobar', T, {'ids': ['i:101', 'i:102']})
     ok(r['confirmadas'] == ['i:101'], 'si alguien borró el archivo en el servidor, ya no lo confirma (no se borra del teléfono)')
     ok(tel('POST', '/api/fotos/liberado', T, {'cantidad': 1, 'bytes': 300000})[0] == 200, 'avisa de lo liberado')
@@ -125,14 +125,14 @@ try:
     print('En el panel')
     s, r = n.api('GET', '/api/dispositivos')
     d = r['dispositivos'][0]
-    ok(s == 200 and d['nombre'] == 'Galaxy de Axel' and d['fotos'] == 3 and d['bytes'] == 300_008 and d['mio'] and d['ultima_ip'] == '127.0.0.1', f'la lista con lo respaldado ({d})')
+    ok(s == 200 and d['nombre'] == 'Galaxy de Lucas' and d['fotos'] == 3 and d['bytes'] == 300_008 and d['mio'] and d['ultima_ip'] == '127.0.0.1', f'la lista con lo respaldado ({d})')
     s, r = n.api('GET', '/api/bitacora?tipo=sistema')
     t = json.dumps(r, ensure_ascii=False)
-    ok('conectó el teléfono «Galaxy de Axel»' in t and 'liberó espacio en «Galaxy de Axel»' in t, 'conectar y liberar quedan en la bitácora')
+    ok('conectó el teléfono «Galaxy de Lucas»' in t and 'liberó espacio en «Galaxy de Lucas»' in t, 'conectar y liberar quedan en la bitácora')
 
     print('Volver a conectar y quitar')
     s, c = n.api('POST', '/api/dispositivos/codigo', {'direccion': f'http://127.0.0.1:{PUERTO}'})
-    s, r = tel('POST', '/api/dispositivos/conectar', None, {'codigo': c['codigo'], 'nombre': 'Galaxy de Axel', 'modelo': 'samsung SM-S918B'})
+    s, r = tel('POST', '/api/dispositivos/conectar', None, {'codigo': c['codigo'], 'nombre': 'Galaxy de Lucas', 'modelo': 'samsung SM-S918B'})
     ok(s == 201 and r['dispositivo']['id'] == d['id'] and sorted(r['ya_subidas']) == ['i:101', 'i:102', 'i:103'], 'el mismo teléfono (reinstalado) recupera su lista: no vuelve a subir todo')
     ok(tel('GET', '/api/fotos/yo', T)[0] == 401, 'el token viejo ya no sirve')
     T = r['token']

@@ -447,7 +447,7 @@ mod pruebas {
 
     #[test]
     fn interfaz() {
-        assert_eq!(interfaz_de("default via 192.168.0.1 dev enp2s0 proto dhcp src 192.168.0.107 metric 100\n").as_deref(), Some("enp2s0"));
+        assert_eq!(interfaz_de("default via 192.168.0.1 dev enp2s0 proto dhcp src 192.168.0.30 metric 100\n").as_deref(), Some("enp2s0"));
         assert_eq!(interfaz_de("default via 10.0.0.1 dev wlp3s0.5 proto static"), Some("wlp3s0.5".into()));
         assert_eq!(interfaz_de(""), None);
         assert_eq!(interfaz_de("default via 1.1.1.1 dev ;reboot"), None);

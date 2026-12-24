@@ -1,4 +1,4 @@
-//! Complementos con herramienta para los agentes (2026-12-24, decisión de Axel): **Modelado 3D**, **Buscador** y
+//! Complementos con herramienta para los agentes (2026-12-24, decisión del proyecto): **Modelado 3D**, **Buscador** y
 //! **Multimedia**. Se instalan en este servidor desde Ajustes → Complementos (la lista y el interruptor «los agentes
 //! pueden usarlo» son los de `complementos.rs`).
 //!

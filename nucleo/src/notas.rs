@@ -343,7 +343,7 @@ pub fn ver_de_agente(e: &Estado, id: i64) -> (StatusCode, Value) {
     }
 }
 
-// ---------- Exportar a Markdown (encargo 59, decisión de Axel: «solo lector y poder exportar .md») ----------
+// ---------- Exportar a Markdown (encargo 59, decisión del proyecto: «solo lector y poder exportar .md») ----------
 
 /// Un nombre de archivo o de carpeta que sirva en Windows, Mac y Linux: sin `/\:*?"<>|` ni controles,
 /// sin puntos ni espacios al final, hasta 80 caracteres. Vacío, «.» o «..» → «_».

@@ -1,4 +1,4 @@
-//! «Dar acceso a los agentes» (2026-12-24, decisión de Axel): una app de la casa (un contenedor con un puerto
+//! «Dar acceso a los agentes» (2026-12-24, decisión del proyecto): una app de la casa (un contenedor con un puerto
 //! publicado) se abre a los agentes que elija el administrador, y solo a esos.
 //!
 //! Los agentes salen por el proxy de Crewdeck (`salida.rs`); cada uno lleva su token. Aquí se guarda qué agente

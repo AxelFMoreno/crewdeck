@@ -2947,7 +2947,7 @@ html[data-tema="claro"][data-fondo] body::before{opacity:.35}
 .td-ia-ico .i{width:22px;height:22px}
 .td-ia-txt{display:flex;flex-direction:column;gap:2px;flex:1;min-width:200px}
 .td-ia-txt small{color:var(--texto2);font-size:13px}
-/* IA local en otro equipo: cómo se llega y encender o apagar (respuestas de Axel, 2026-12-21) */
+/* IA local en otro equipo: cómo se llega y encender o apagar (respuestas del proyecto, 2026-12-21) */
 .ia-expo{display:flex;align-items:flex-start;gap:8px}
 .ia-expo .i{width:16px;height:16px;flex:none;margin-top:2px}
 .ia-expo-f{border:1px solid var(--borde);border-radius:12px;padding:10px 14px;margin:10px 0;display:flex;flex-direction:column;gap:8px}

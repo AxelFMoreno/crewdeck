@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
-/// El aviso de la clave de recuperación, literal (decisión de Axel). Sale en la activación, la hoja para imprimir, el
+/// El aviso de la clave de recuperación, literal (decisión del proyecto). Sale en la activación, la hoja para imprimir, el
 /// modo bloqueado y Ajustes mientras el TPM está activo. Una frase por línea (la web la traduce línea a línea).
 pub const AVISO_TPM: [&str; 6] = [
     "Importante: si pierdes esta clave y la necesitas, tus secretos no se pueden recuperar.",

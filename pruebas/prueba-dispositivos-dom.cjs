@@ -131,7 +131,7 @@ async function dispositivos() {
     await entrar(w, 'admin');
     await hasta(() => hay(w, '#aj-disp .di-d'), 'Ajustes → Mis dispositivos');
     const nombres = () => $$(w, '#aj-disp .di-d b').map((x) => x.textContent);
-    ok(nombres().join('|') === 'Galaxy de Axel|Pixel de Lucía', `el administrador ve los de todos (${nombres().join(', ')})`);
+    ok(nombres().join('|') === 'Galaxy de Lucas|Pixel de Lucía', `el administrador ve los de todos (${nombres().join(', ')})`);
     ok(/de lucia/.test(texto(w, '[data-di-id="2"]')) && !/de admin/.test(texto(w, '[data-di-id="1"]')), 'los de otro usuario dicen de quién son');
     ok(/Sin respaldar desde hace 9 días/.test(texto(w, '[data-di-id="1"]')), 'el que lleva 9 días sin respaldar lo dice');
     ok(/1234 fotos y videos \(/.test(texto(w, '[data-di-id="1"]')) && /aún no ha respaldado nada/.test(texto(w, '[data-di-id="2"]')), 'cuánto lleva cada uno');
@@ -161,7 +161,7 @@ async function dispositivos() {
     await hasta(() => /no es correcta/.test(texto(w, '[data-di-quitar] .error')), 'con la contraseña mala, el error');
     $(w, '[data-di-quitar] [name=mi_contrasena]').value = 'prueba1234';
     enviar(w, $(w, '[data-di-quitar]'));
-    await hasta(() => !nombres().includes('Galaxy de Axel') && /Teléfono quitado/.test(aviso(w)), 'quitado');
+    await hasta(() => !nombres().includes('Galaxy de Lucas') && /Teléfono quitado/.test(aviso(w)), 'quitado');
     ok(w.document.activeElement === $(w, '[data-di=conectar]'), 'el foco vuelve a «Conectar un teléfono»');
 
     console.log('Cerrar el código');

@@ -1,4 +1,4 @@
-/* Prueba con jsdom de la capa de traducción (decisión de Axel, 2026-12-22: cada persona elige español o inglés).
+/* Prueba con jsdom de la capa de traducción (decisión del proyecto, 2026-12-22: cada persona elige español o inglés).
    Con idioma «en»: el menú y los títulos salen en inglés, lo que aparece después también (texto, plantillas con datos,
    atributos), y no se tocan lo marcado translate="no", .md, .mono ni code. Otra persona con «es» lo ve en español.
    NODE_PATH=~/pruebas-dom/node_modules node pruebas/prueba-idioma-capa-dom.cjs */

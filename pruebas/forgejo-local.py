@@ -175,7 +175,7 @@ try:
     ok(n.api('GET', '/api/forgejo/cuentas')[0] == 409, 'sin Forgejo no hay cuentas')
 
     print('Validar')
-    base_ok = {'usuario': 'axel', 'contrasena': CLAVE_FJ, 'mi_contrasena': CLAVE}
+    base_ok = {'usuario': 'lucas', 'contrasena': CLAVE_FJ, 'mi_contrasena': CLAVE}
     for cambio, st_, que in [({'usuario': 'admin'}, 400, '«admin»'), ({'usuario': 'con espacio'}, 400, 'letras'), ({'contrasena': 'corta'}, 400, '8 caracteres'),
                              ({'correo': 'nada'}, 400, 'correo'), ({'puerto': 80}, 400, 'puerto'), ({'mi_contrasena': 'mala'}, 403, '')]:
         s, r = n.api('POST', '/api/forgejo/instalar', {**base_ok, **cambio})
@@ -183,11 +183,11 @@ try:
     ok(not ordenes(), 'y no se ejecutó nada')
 
     print('Instalar')
-    s, r = n.api('POST', '/api/forgejo/instalar', {**base_ok, 'correo': 'axel@casa.mx'})
+    s, r = n.api('POST', '/api/forgejo/instalar', {**base_ok, 'correo': 'lucas@casa.mx'})
     ok(s == 202 and r['estado'] == 'preparando', f'202, en segundo plano ({s} {r})')
     ok(n.api('POST', '/api/forgejo/instalar', base_ok)[0] == 409, 'otra vez mientras se instala: 409')
     r = esperar(n)
-    ok(r['estado'] == 'lista' and r['funcionando'] and r['version'] == '15.0.14' and r['admin'] == 'axel' and r['destino'] is True, f'listo, con la cuenta y como destino ({r})')
+    ok(r['estado'] == 'lista' and r['funcionando'] and r['version'] == '15.0.14' and r['admin'] == 'lucas' and r['destino'] is True, f'listo, con la cuenta y como destino ({r})')
     o = ordenes()
     run = next(x for x in o if x[0] == 'run')
     ok(o[0] == ['pull', 'codeberg.org/forgejo/forgejo:15.0.14'] and 'FORGEJO__security__INSTALL_LOCK=true' in run and f'{os.path.join(DATOS, "forgejo")}:/data' in run, 'las órdenes de docker')
@@ -199,8 +199,8 @@ try:
     pedidos = sorted(x[x.index('--scopes') + 1] for x in o if 'generate-access-token' in x)
     ok(pedidos == ['write:admin,write:repository', 'write:repository'], f'tokens con lo mínimo, ninguno con «all» ({pedidos})')
     ok(TOKEN not in json.dumps(n.api('GET', '/api/forgejo')[1]), 'y nunca se devuelve')
-    u = FG['usuarios'].get('axel', {})
-    ok(u.get('is_admin') and u.get('email') == 'axel@casa.mx' and u.get('clave') == CLAVE_FJ, 'la cuenta de Axel, administradora, con su contraseña (solo en Forgejo)')
+    u = FG['usuarios'].get('lucas', {})
+    ok(u.get('is_admin') and u.get('email') == 'lucas@casa.mx' and u.get('clave') == CLAVE_FJ, 'la cuenta de Lucas, administradora, con su contraseña (solo en Forgejo)')
     ok(CLAVE_FJ not in open(os.path.join(DATOS, 'nucleo.log')).read() and not any(CLAVE_FJ.encode() in open(os.path.join(dp, f), 'rb').read() for dp, _, fs in os.walk(DATOS) if 'falso' not in dp for f in fs if os.path.getsize(os.path.join(dp, f)) < 5_000_000), 'Crewdeck no guarda la contraseña de Forgejo en ningún archivo')
     l = n.api('GET', '/api/accesos')[1]['accesos']
     ok(any(a['nombre'] == 'Forgejo' and a['tipo'] == 'contenedor' and a['contenedor'] == 'crewdeck-forgejo' and a['compartido'] for a in l), 'Forgejo en Mis apps de toda la casa')
@@ -208,8 +208,8 @@ try:
     print('Repositorios')
     s, r = n.api('POST', '/api/repos', {'nombre': 'web'})
     rep = next((x for x in (r if isinstance(r, list) else []) if x['nombre'] == 'web'), {})
-    ok(s == 200 and rep.get('url') == f'{BASE}/axel/web.git' and rep.get('tiene_token'), f'sin dirección: se crea en Forgejo y se conecta ({s} {rep or r})')
-    ok(FG['repos'] and FG['repos'][-1] == ('axel', {'name': 'web', 'private': True, 'auto_init': False, 'description': 'Creado desde Crewdeck'}), 'privado, a nombre de Axel')
+    ok(s == 200 and rep.get('url') == f'{BASE}/lucas/web.git' and rep.get('tiene_token'), f'sin dirección: se crea en Forgejo y se conecta ({s} {rep or r})')
+    ok(FG['repos'] and FG['repos'][-1] == ('lucas', {'name': 'web', 'private': True, 'auto_init': False, 'description': 'Creado desde Crewdeck'}), 'privado, a nombre de Lucas')
     ok(FG['git'] and set(FG['git']) == {TOKEN_GIT}, 'git clona con el token de git (solo write:repository), no con el de administración')
     guardados = [open(os.path.join(DATOS, 'secretos', f)).read() for f in os.listdir(os.path.join(DATOS, 'secretos')) if f.startswith('repo-')]
     ok(guardados and all(TOKEN_GIT in g and TOKEN not in g for g in guardados), 'el token que se guarda con el repositorio es el de git')
@@ -217,19 +217,19 @@ try:
     rep = next((x for x in (r if isinstance(r, list) else []) if x['nombre'] == 'apuntes'), {})
     ok(s == 200 and rep.get('url') is None and len(FG['repos']) == 1, '«solo local» no va a Forgejo')
     shutil.rmtree(os.path.join(DATOS, 'repos', 'web'), ignore_errors=True)
-    os.makedirs(os.path.join(REPOS, 'axel', 'choca.git'))
+    os.makedirs(os.path.join(REPOS, 'lucas', 'choca.git'))
     s, r = n.api('POST', '/api/repos', {'nombre': 'choca'})
     ok(s == 502 and 'ya hay un repositorio' in r.get('error', ''), f'si ya existe en Forgejo, lo dice ({s} {r})')
-    ok(os.path.isdir(os.path.join(REPOS, 'axel', 'choca.git')) and not any(x[0] == 'DELETE' for x in FG['peticiones']), 'y no borra uno que no creó él')
+    ok(os.path.isdir(os.path.join(REPOS, 'lucas', 'choca.git')) and not any(x[0] == 'DELETE' for x in FG['peticiones']), 'y no borra uno que no creó él')
     # Falla la parte local después de crearlo en Forgejo (aquí: ya hay una carpeta con ese nombre): se borra en Forgejo.
     os.makedirs(os.path.join(DATOS, 'repos', 'huerfano'))
     s, r = n.api('POST', '/api/repos', {'nombre': 'huerfano'})
     ok(s == 502 and 'se deshizo el repositorio en Forgejo' in r.get('error', ''), f'falla lo local: lo dice ({s} {r})')
-    ok(('DELETE', '/api/v1/repos/axel/huerfano') in [(x[0], x[1]) for x in FG['peticiones']] and not os.path.exists(os.path.join(REPOS, 'axel', 'huerfano.git')), 'y el repositorio de Forgejo no queda huérfano')
+    ok(('DELETE', '/api/v1/repos/lucas/huerfano') in [(x[0], x[1]) for x in FG['peticiones']] and not os.path.exists(os.path.join(REPOS, 'lucas', 'huerfano.git')), 'y el repositorio de Forgejo no queda huérfano')
     ok(not any(x['nombre'] == 'huerfano' for x in n.api('GET', '/api/repos')[1]), 'ni en la lista de Crewdeck')
     os.rmdir(os.path.join(DATOS, 'repos', 'huerfano'))
     s, r = n.api('POST', '/api/repos', {'nombre': 'huerfano'})
-    ok(s == 200 and any(x['nombre'] == 'huerfano' and x.get('url') == f'{BASE}/axel/huerfano.git' for x in r), f'reintentar con el mismo nombre funciona ({s})')
+    ok(s == 200 and any(x['nombre'] == 'huerfano' and x.get('url') == f'{BASE}/lucas/huerfano.git' for x in r), f'reintentar con el mismo nombre funciona ({s})')
     ok(n.api('PUT', '/api/forgejo/destino', {'activo': False})[1] == {'destino': False}, 'apagar el destino')
     s, r = n.api('POST', '/api/repos', {'nombre': 'sin-forgejo'})
     ok(s == 200 and next(x for x in r if x['nombre'] == 'sin-forgejo')['url'] is None and len(FG['repos']) == 2, 'sin destino: solo local')
@@ -243,7 +243,7 @@ try:
         s, r = n.api('POST', '/api/forgejo/cuentas', cuerpo)
         ok(s == st_ and que in r.get('error', ''), f'{cuerpo["usuario"]} {cuerpo["rol"]}: {s} {r.get("error", "")}')
     s, r = n.api('GET', '/api/forgejo/cuentas')
-    ok(r['cuentas'] == [{'usuario': 'axel', 'correo': 'axel@casa.mx', 'rol': 'administrador'}, {'usuario': 'lucia', 'correo': 'lucia@crewdeck.local', 'rol': 'usuario'}, {'usuario': 'beto', 'correo': 'beto@crewdeck.local', 'rol': 'administrador'}], f'la lista, sin la cuenta de servicio ({r})')
+    ok(r['cuentas'] == [{'usuario': 'lucas', 'correo': 'lucas@casa.mx', 'rol': 'administrador'}, {'usuario': 'lucia', 'correo': 'lucia@crewdeck.local', 'rol': 'usuario'}, {'usuario': 'beto', 'correo': 'beto@crewdeck.local', 'rol': 'administrador'}], f'la lista, sin la cuenta de servicio ({r})')
     b = json.dumps(n.api('GET', '/api/bitacora?tipo=sistema')[1], ensure_ascii=False)
     ok('Forgejo listo' in b and 'creó la cuenta «beto» (administrador)' in b and CLAVE_FJ not in b, 'queda en la bitácora, sin contraseñas')
 
@@ -255,7 +255,7 @@ try:
     ok(not any(a['nombre'] == 'Forgejo' for a in n.api('GET', '/api/accesos')[1]['accesos']), 'y sale de Mis apps')
     s, r = n.api('POST', '/api/forgejo/instalar', base_ok)
     r = esperar(n)
-    ok(r['estado'] == 'lista' and r['admin'] == 'axel', f'reinstalar con los datos de antes: la cuenta de servicio y la de Axel ya estaban, y sigue ({r})')
+    ok(r['estado'] == 'lista' and r['admin'] == 'lucas', f'reinstalar con los datos de antes: la cuenta de servicio y la de Lucas ya estaban, y sigue ({r})')
 
     print('Si falla')
     n.api('POST', '/api/forgejo/quitar', {'mi_contrasena': CLAVE, 'borrar_datos': True})

@@ -62,7 +62,7 @@ if a == ['status', '--json']:
     if st['b'] == 'NeedsLogin' and st.get('url'): v['AuthURL'] = st['url']
     if st['b'] == 'Running':
         v['Self'] = {{'HostName': st.get('nombre'), 'DNSName': (st.get('nombre') or '') + '.tail1234.ts.net.', 'TailscaleIPs': ['100.101.102.103', 'fd7a:115c:a1e0::1'], 'PrimaryRoutes': st.get('aprobadas', [])}}
-        v['CurrentTailnet'] = {{'Name': 'axel@ejemplo.com'}}
+        v['CurrentTailnet'] = {{'Name': 'lucas@ejemplo.com'}}
         v['Peer'] = {{'x': {{'Online': True}}, 'y': {{'Online': False}}}}
     print(json.dumps(v)); sys.exit(0)
 if a[:1] == ['set']:
@@ -166,7 +166,7 @@ try:
     ok('--operator=crewdeck' in up and not PEDIDOS, 'modo «Sencillo»: up mantiene a crewdeck de operador y no pasa por root')
     open(os.path.join(FALSO, 'aceptar'), 'w').write('1')
     r = esperar(n, lambda r: r.get('estado') == 'conectado')
-    ok(r['estado'] == 'conectado' and r['ip'] == '100.101.102.103' and r['ipv6'] == 'fd7a:115c:a1e0::1' and r['red'] == 'axel@ejemplo.com' and r['en_linea'] == 1 and r['dns'].endswith('.tail1234.ts.net'), f'conectado ({r})')
+    ok(r['estado'] == 'conectado' and r['ip'] == '100.101.102.103' and r['ipv6'] == 'fd7a:115c:a1e0::1' and r['red'] == 'lucas@ejemplo.com' and r['en_linea'] == 1 and r['dns'].endswith('.tail1234.ts.net'), f'conectado ({r})')
     ok(r['subred'] is None and r['ruta_aprobada'] is False, 'sin la red de casa')
     for _ in range(25):
         b = json.dumps(n.api('GET', '/api/bitacora?tipo=sistema')[1], ensure_ascii=False)

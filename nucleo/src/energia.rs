@@ -73,7 +73,7 @@ pub(crate) fn mac_valida(m: &str) -> Option<[u8; 6]> {
     (b != [0; 6] && b != [0xff; 6]).then_some(b)
 }
 
-/// Dirección de difusión de una red «192.168.0.115/24» → 192.168.0.255.
+/// Dirección de difusión de una red «192.168.0.33/24» → 192.168.0.255.
 pub(crate) fn difusion(cidr: &str) -> Option<std::net::Ipv4Addr> {
     let (ip, pre) = cidr.split_once('/')?;
     let ip: std::net::Ipv4Addr = ip.parse().ok()?;
@@ -632,7 +632,7 @@ mod pruebas {
         assert_eq!(mac_valida("84:47:09:04:BC:9F"), Some([0x84, 0x47, 0x09, 0x04, 0xbc, 0x9f]));
         assert!(mac_valida("84-47-09-04-bc-9f").is_some());
         assert!(mac_valida("00:00:00:00:00:00").is_none() && mac_valida("84:47:09:04:bc").is_none() && mac_valida("zz:47:09:04:bc:9f").is_none());
-        assert_eq!(difusion("192.168.0.115/24").map(|d| d.to_string()).as_deref(), Some("192.168.0.255"));
+        assert_eq!(difusion("192.168.0.33/24").map(|d| d.to_string()).as_deref(), Some("192.168.0.255"));
         assert_eq!(difusion("10.1.2.3/16").map(|d| d.to_string()).as_deref(), Some("10.1.255.255"));
         assert!(difusion("10.1.2.3/32").is_none() && difusion("hola").is_none());
         let p = paquete_magico([1, 2, 3, 4, 5, 6]);

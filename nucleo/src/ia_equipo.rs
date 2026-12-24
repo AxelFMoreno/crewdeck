@@ -1,4 +1,4 @@
-//! IA local en otro equipo (encargo 64, respuestas de Axel del 2026-12-21):
+//! IA local en otro equipo (encargo 64, respuestas del proyecto del 2026-12-21):
 //! - «Solo a través de Crewdeck»: Ollama escucha en 127.0.0.1 de ese equipo y Crewdeck llega por un túnel SSH
 //!   (`ssh -N -L`, con la llave propia de `equipos.rs`), que se mantiene vivo y se vuelve a abrir si se cae.
 //! - El equipo de la tarjeta gráfica se enciende solo (Wake-on-LAN) cuando a su agente le llega un turno, y se puede
@@ -512,7 +512,7 @@ mod pruebas {
     #[test]
     fn tunel_con_la_llave_de_crewdeck() {
         let d = std::path::PathBuf::from("/var/lib/crewdeck");
-        let a = argumentos_tunel(&d, 2222, "axel", "192.168.0.50", 40123);
+        let a = argumentos_tunel(&d, 2222, "lucas", "192.168.0.50", 40123);
         let j = a.join(" ");
         assert!(j.contains("-i /var/lib/crewdeck/"), "{j}");
         assert!(j.contains("BatchMode=yes") && j.contains("ExitOnForwardFailure=yes") && j.contains("StrictHostKeyChecking=yes"), "{j}");
@@ -520,7 +520,7 @@ mod pruebas {
         // Solo hacia 127.0.0.1 en los dos lados: nada queda abierto en la red de este servidor.
         let i = a.iter().position(|x| x == "-L").unwrap();
         assert_eq!(a[i + 1], "127.0.0.1:40123:127.0.0.1:11434");
-        assert_eq!(a.last().unwrap(), "axel@192.168.0.50");
+        assert_eq!(a.last().unwrap(), "lucas@192.168.0.50");
         assert!(a.contains(&"-N".to_string()));
     }
 

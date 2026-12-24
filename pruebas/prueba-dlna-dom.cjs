@@ -129,7 +129,7 @@ async function dlna() {
     await entrar(w, 'admin');
     await hasta(() => hay(w, '#aj-dlna') && hay(w, '#aj-dlna-c .nota a[href="#/agentes"]'), 'sin carpetas: dice dónde crearlas');
     ok(/Apagado/.test(texto(w, '#aj-dlna-c')) && !hay(w, '#aj-dlna-c form'), 'apagado y sin formulario');
-    for (const [nombre, ruta] of [['peliculas', '/srv/datos/peliculas'], ['musica', '/home/axel/Descargas']]) await a('POST', '/api/carpetas', { nombre, ruta });
+    for (const [nombre, ruta] of [['peliculas', '/srv/datos/peliculas'], ['musica', '/home/lucas/Descargas']]) await a('POST', '/api/carpetas', { nombre, ruta });
     await ir(w, 'inicio'); await ir(w, 'ajustes/dlna');
     await hasta(() => hay(w, '#aj-dlna-c [data-dlna=form]'), 'con carpetas: el formulario');
     const f = '#aj-dlna-c [data-dlna=form]';

@@ -1,4 +1,4 @@
-//! Idiomas en lo que el núcleo manda fuera de la web (decisión de Axel, 2026-12-22: todo en español y en inglés).
+//! Idiomas en lo que el núcleo manda fuera de la web (decisión del proyecto, 2026-12-22: todo en español y en inglés).
 //!
 //! Usa los mismos diccionarios de la web (`web/idiomas/<código>.json`, dentro del binario): la clave es el texto
 //! en español y los datos van como `{1}`, `{2}`… (o `{nombre}`). Igual que la capa de la web (`trTexto` en

@@ -2955,16 +2955,16 @@ mod pruebas {
         assert!(matches!(comprobar_codigo(&mut g, ""), Factor::Falta(_)));
         // autorizar_root: con contraseña buena pero sin código, no.
         g.fallos.clear();
-        aplicar_admins(&mut g, &json!({ "axel": hash("clave-de-axel-1") }));
-        let r = autorizar_root(&mut g, &json!({ "usuario": "axel", "contrasena": "clave-de-axel-1", "codigo_portero": "" })).unwrap();
+        aplicar_admins(&mut g, &json!({ "lucas": hash("clave-de-lucas-1") }));
+        let r = autorizar_root(&mut g, &json!({ "usuario": "lucas", "contrasena": "clave-de-lucas-1", "codigo_portero": "" })).unwrap();
         assert_eq!(r.unwrap()["falta_codigo"], true);
         // Solo con la contraseña (portero_admins, blindado): no entra un administrador nuevo; el cambio propio y las bajas sí.
-        aplicar_admins(&mut g, &json!({ "axel": hash("clave-de-axel-1"), "ana": hash("clave-de-ana-1") }));
-        aplicar_admins_parcial(&mut g, "axel", &json!({ "axel": hash("clave-nueva-axel"), "ana": hash("otra-de-ana"), "intruso": hash("del-nucleo") }));
+        aplicar_admins(&mut g, &json!({ "lucas": hash("clave-de-lucas-1"), "ana": hash("clave-de-ana-1") }));
+        aplicar_admins_parcial(&mut g, "lucas", &json!({ "lucas": hash("clave-nueva-lucas"), "ana": hash("otra-de-ana"), "intruso": hash("del-nucleo") }));
         assert!(g.datos["claves"]["intruso"].is_null());
         assert!(comprobar_clave(&mut g, "ana", "clave-de-ana-1").is_ok(), "el hash de otro no cambia sin el código");
-        assert!(comprobar_clave(&mut g, "axel", "clave-nueva-axel").is_ok());
-        aplicar_admins_parcial(&mut g, "axel", &json!({ "axel": hash("clave-nueva-axel") }));
+        assert!(comprobar_clave(&mut g, "lucas", "clave-nueva-lucas").is_ok());
+        aplicar_admins_parcial(&mut g, "lucas", &json!({ "lucas": hash("clave-nueva-lucas") }));
         assert!(g.datos["claves"]["ana"].is_null(), "las bajas sí");
         // Olvidar (consola): fuera las claves y el código.
         olvidar(&mut g);
@@ -2987,20 +2987,20 @@ mod pruebas {
         let mut g = Estado::default();
         g.datos = json!({});
         // Primera vez: se guarda la de quien autoriza (ya validada por el núcleo).
-        assert!(comprobar_clave(&mut g, "Axel", "clave-de-axel-1").is_ok());
-        assert!(comprobar_clave(&mut g, "axel", "clave-de-axel-1").is_ok());
-        assert!(comprobar_clave(&mut g, "axel", "otra").is_err());
+        assert!(comprobar_clave(&mut g, "Lucas", "clave-de-lucas-1").is_ok());
+        assert!(comprobar_clave(&mut g, "lucas", "clave-de-lucas-1").is_ok());
+        assert!(comprobar_clave(&mut g, "lucas", "otra").is_err());
         // Otro administrador que el portero no conoce: no vale (ni se guarda solo).
         assert!(comprobar_clave(&mut g, "ana", "clave-de-ana-1").is_err());
         // Un administrador conocido trae la lista al día: ahora vale la de ana; los hashes que no son argon2 no.
-        aplicar_admins(&mut g, &json!({ "axel": hash("clave-de-axel-1"), "ana": hash("clave-de-ana-1"), "malo": "texto" }));
+        aplicar_admins(&mut g, &json!({ "lucas": hash("clave-de-lucas-1"), "ana": hash("clave-de-ana-1"), "malo": "texto" }));
         assert!(g.datos["claves"]["malo"].is_null());
         assert!(comprobar_clave(&mut g, "ana", "clave-de-ana-1").is_ok());
         // Cambio de contraseña: la lista nueva sustituye a la vieja.
-        aplicar_admins(&mut g, &json!({ "axel": hash("clave-nueva-axel"), "ana": hash("clave-de-ana-1") }));
+        aplicar_admins(&mut g, &json!({ "lucas": hash("clave-nueva-lucas"), "ana": hash("clave-de-ana-1") }));
         g.fallos.clear();
-        assert!(comprobar_clave(&mut g, "axel", "clave-de-axel-1").is_err());
-        assert!(comprobar_clave(&mut g, "axel", "clave-nueva-axel").is_ok());
+        assert!(comprobar_clave(&mut g, "lucas", "clave-de-lucas-1").is_err());
+        assert!(comprobar_clave(&mut g, "lucas", "clave-nueva-lucas").is_ok());
         // Una lista vacía no deja el portero sin claves (ni vuelve a la primera vez).
         aplicar_admins(&mut g, &json!({}));
         assert!(comprobar_clave(&mut g, "ana", "clave-de-ana-1").is_ok());

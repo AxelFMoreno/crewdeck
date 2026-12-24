@@ -34,7 +34,7 @@ import java.util.List;
  * o a mano con la dirección y un código de Equipos → Agregar), y ver el estado.
  */
 public class Principal extends Activity {
-    // Paleta del panel web (oscuro con el naranja de Crewdeck). Rediseño «Tablero» elegido por Axel el 2026-12-23.
+    // Paleta del panel web (oscuro con el naranja de Crewdeck). Rediseño «Tablero» elegido el 2026-12-23.
     static final int FONDO = 0xFF262624, OSCURO = 0xFF1F1E1D, TARJETA = 0xFF2C2C2A, TARJETA2 = 0xFF30302E, BORDE = 0xFF3A3A35,
             TEXTO3 = 0xFF9A988E, ACENTO2 = 0xFFEC9A72, BIEN = 0xFF7FB069, APAGADO = 0xFF4A4A44;
     // Nombres de antes, que usan las secciones que no cambiaron (servidor Lite, fotos…), con los colores nuevos.
@@ -1038,7 +1038,7 @@ public class Principal extends Activity {
 
     private String firmaServidor = "";
 
-    /** Crewdeck Lite, diseño aprobado por Axel (2026-12-23): tarjeta del servidor con interruptor, accesos y barra propia.
+    /** Crewdeck Lite, diseño aprobado (2026-12-23): tarjeta del servidor con interruptor, accesos y barra propia.
      *  Solo lo que funciona en el teléfono: nada de «necesitas una computadora». */
     private void tableroServidor() {
         boolean activo = a.servidorActivo(), cuenta = Servidor.conCuenta(this);

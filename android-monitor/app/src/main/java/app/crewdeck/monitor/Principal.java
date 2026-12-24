@@ -223,7 +223,7 @@ public class Principal extends Activity {
         pantalla = "vincular"; parar();
         LinearLayout caja = cajaCentral(null, 0, "Crewdeck Monitor",
                 "Muestra el monitoreo de tu Crewdeck en esta tablet. En Crewdeck: Equipos → Agregar equipo → «Con código». Escribe aquí la dirección y el código.");
-        final EditText url = campo(red.servidor().replace("https://", ""), "192.168.0.108:8080", InputType.TYPE_TEXT_VARIATION_URI | InputType.TYPE_CLASS_TEXT);
+        final EditText url = campo(red.servidor().replace("https://", ""), "192.168.0.31:8080", InputType.TYPE_TEXT_VARIATION_URI | InputType.TYPE_CLASS_TEXT);
         final EditText cod = campo("", "Código de Crewdeck", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         final EditText nom = campo(red.nombre().length() > 0 ? red.nombre() : "Tablet " + Build.MODEL, "Nombre de esta tablet", InputType.TYPE_CLASS_TEXT);
         caja.addView(etiqueta("Dirección de Crewdeck")); caja.addView(url, margen(lp(-1, dp(56)), 0, 6, 0, 0));

@@ -10,7 +10,7 @@
 */
 module.exports = function crearSmb({ json, error }) {
   const RESERVADOS = new Set(['homes', 'printers', 'print$', 'global', 'ipc$']);
-  const CUENTAS_SISTEMA = new Set(['root', 'axel', 'crewdeck', 'daemon', 'www-data', 'nobody']);
+  const CUENTAS_SISTEMA = new Set(['root', 'lucas', 'crewdeck', 'daemon', 'www-data', 'nobody']);
   const MONTADOS = new Set(['disco:datos']);
   const S = {
     activo: false,

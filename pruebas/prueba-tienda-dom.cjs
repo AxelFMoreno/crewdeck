@@ -335,7 +335,7 @@ async function ficha(w, app) {
     elegir('2');
     await hasta(() => /no tiene Docker/.test(texto(w, '.td-capa .td-donde-nota')) && w.document.querySelector('.td-capa [type=submit]').disabled, 'equipo sin Docker: lo dice y no deja instalar');
     elegir('1');
-    await hasta(() => /no hay portero/.test(texto(w, '.td-capa .td-donde-nota')) && w.document.querySelector('.td-capa [name=base]').value === '/home/axel/crewdeck-datos', 'nas-casa: su carpeta personal y el aviso del portero');
+    await hasta(() => /no hay portero/.test(texto(w, '.td-capa .td-donde-nota')) && w.document.querySelector('.td-capa [name=base]').value === '/home/lucas/crewdeck-datos', 'nas-casa: su carpeta personal y el aviso del portero');
     ok(!w.document.querySelector('.td-capa [type=submit]').disabled, 'y deja instalar');
     ok(!hay(w, '.td-capa .td-ocupado') || !/8080/.test(texto(w, '.td-capa .td-ocupado')), 'el aviso de puerto ocupado de este servidor desaparece en ese equipo');
     escribir(w, '.td-capa input[data-interno]', '8096');
@@ -396,7 +396,7 @@ async function ficha(w, app) {
     donde2('2');
     await hasta(() => /no tiene Docker/.test(texto(w, '[data-td-cod-i] .td-donde-nota')) && fi2.querySelector('[type=submit]').disabled, 'equipo sin Docker: no deja construir');
     donde2('1');
-    await hasta(() => fi2.elements.base_datos.value === '/home/axel/crewdeck-datos' && /el código viaja allí/.test(texto(w, '[data-td-cod-i] .td-donde-nota')), 'nas-casa: su carpeta y el aviso de que el código se ejecuta allí');
+    await hasta(() => fi2.elements.base_datos.value === '/home/lucas/crewdeck-datos' && /el código viaja allí/.test(texto(w, '[data-td-cod-i] .td-donde-nota')), 'nas-casa: su carpeta y el aviso de que el código se ejecuta allí');
     mandar(fi2);
     await hasta(() => hay(w, '.id-capa form input[type=password]') && /nas-casa/.test(texto(w, '.id-capa')), 'pide la contraseña y dice dónde se construye', 6000);
     escribir(w, '.id-capa form input[type=password]', 'prueba1234'); clic(w, '.id-capa form [type=submit]');

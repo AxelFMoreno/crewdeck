@@ -59,7 +59,7 @@ pub fn crear_tablas(c: &rusqlite::Connection) -> rusqlite::Result<()> {
            agente INTEGER PRIMARY KEY REFERENCES agentes(id) ON DELETE CASCADE,
            servidor INTEGER NOT NULL REFERENCES ia_servidores(id), modelo TEXT NOT NULL);",
     )?;
-    // Respuestas de Axel (2026-12-21): cómo se llega al Ollama de otro equipo y el apagado automático.
+    // Respuestas del proyecto (2026-12-21): cómo se llega al Ollama de otro equipo y el apagado automático.
     let _ = c.execute("ALTER TABLE ia_servidores ADD COLUMN exposicion TEXT", []);
     let _ = c.execute("ALTER TABLE ia_servidores ADD COLUMN apagar_min INTEGER", []);
     // El acceso de «Mis apps» con el que se abre Open WebUI de este servidor (por el intermediario, con la sesión).
@@ -1453,7 +1453,7 @@ mod pruebas {
     #[test]
     fn flujo_del_chat() {
         let mut t = String::new();
-        let lineas = [r#"{"message":{"role":"assistant","content":"<think>pienso"},"done":false}"#, r#"{"message":{"content":" mucho</think>Hola"},"done":false}"#, r#"{"message":{"content":", Axel."},"done":true,"total_duration":2500000000}"#];
+        let lineas = [r#"{"message":{"role":"assistant","content":"<think>pienso"},"done":false}"#, r#"{"message":{"content":" mucho</think>Hola"},"done":false}"#, r#"{"message":{"content":", Lucas."},"done":true,"total_duration":2500000000}"#];
         let mut fin = None;
         for l in lineas {
             let v: Value = serde_json::from_str(l).unwrap();
@@ -1461,7 +1461,7 @@ mod pruebas {
                 fin = Some(v);
             }
         }
-        assert_eq!(quitar_pensamiento(&t), "Hola, Axel.");
+        assert_eq!(quitar_pensamiento(&t), "Hola, Lucas.");
         assert_eq!(fin.unwrap()["total_duration"].as_u64().unwrap() / 1_000_000, 2500);
         assert_eq!(quitar_pensamiento("a<think>x</think>b<think>y</think> c "), "ab c");
         assert_eq!(quitar_pensamiento("<think>sin cerrar"), "");

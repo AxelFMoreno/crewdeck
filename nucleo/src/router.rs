@@ -1,4 +1,4 @@
-//! Encargo 60: acceso «Mi router» (decisión de Axel, 2026-12-21). Crewdeck detecta la puerta de enlace de la red de
+//! Encargo 60: acceso «Mi router» (decisión del proyecto, 2026-12-21). Crewdeck detecta la puerta de enlace de la red de
 //! casa y la ofrece en Inicio como un acceso de «Mis apps» (tipo red de casa), que se abre por el intermediario como
 //! cualquier otro: también desde fuera, con el túnel o la VPN. No guarda claves del router ni entra en él.
 //!

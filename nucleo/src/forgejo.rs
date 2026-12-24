@@ -1,4 +1,4 @@
-//! Encargo 66: «Instalar Forgejo» con un botón (decisiones de Axel, 2026-12-21; contrato en PLAN-FASE7 §66).
+//! Encargo 66: «Instalar Forgejo» con un botón (decisiones del proyecto, 2026-12-21; contrato en PLAN-FASE7 §66).
 //! Receta propia (imagen fijada, como la caja de pruebas del 56): un contenedor `crewdeck-forgejo` con SQLite y los
 //! datos en `datos/forgejo`, sin asistente web (INSTALL_LOCK), sin registro abierto y sin SSH.
 //!
@@ -586,14 +586,14 @@ mod pruebas {
 
     #[test]
     fn validaciones() {
-        for u in ["axel", "Axel_2", "a.b-c", "x"] {
+        for u in ["lucas", "Lucas_2", "a.b-c", "x"] {
             assert!(usuario_valido(u), "{u}");
         }
-        for u in ["", "-axel", "axel-", "con espacio", "ñandú", "crewdeck", "Admin", "a/b", &"x".repeat(41)] {
+        for u in ["", "-lucas", "lucas-", "con espacio", "ñandú", "crewdeck", "Admin", "a/b", &"x".repeat(41)] {
             assert!(!usuario_valido(u), "{u}");
         }
-        assert!(correo_valido("axel@crewdeck.local") && correo_valido("a.b@casa.mx"));
-        for c in ["", "axel", "@casa.mx", "a@casa", "a@.casa", "a b@casa.mx", "a@casa.mx\"x"] {
+        assert!(correo_valido("lucas@crewdeck.local") && correo_valido("a.b@casa.mx"));
+        for c in ["", "lucas", "@casa.mx", "a@casa", "a@.casa", "a b@casa.mx", "a@casa.mx\"x"] {
             assert!(!correo_valido(c), "{c}");
         }
         assert!(contrasena_valida("corta").is_err() && contrasena_valida("buena-clave").is_ok() && contrasena_valida("con\nsalto123").is_err());

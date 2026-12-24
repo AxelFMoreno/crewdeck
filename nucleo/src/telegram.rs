@@ -601,7 +601,7 @@ mod pruebas {
     #[test]
     fn ids_de_telegram() {
         assert_eq!(leer_id(" 123456789 "), Some(123456789));
-        for malo in ["", "@axel", "-100123456", "12", "+526621234567", "1234567890123456"] {
+        for malo in ["", "@lucas", "-100123456", "12", "+526621234567", "1234567890123456"] {
             assert!(leer_id(malo).is_none(), "{malo}");
         }
     }

@@ -164,7 +164,7 @@ async function desdeCero() {
     console.log('Con mi ID');
     ok(/no le contesta/.test(z(w)), 'dice que no contesta a desconocidos');
     clic(w, boton('id'));
-    poner(dlg(w), { mi_id: '@axel', mi_contrasena: CLAVE }); enviar(w, dlg(w));
+    poner(dlg(w), { mi_id: '@lucas', mi_contrasena: CLAVE }); enviar(w, dlg(w));
     await hasta(() => /es un número/.test(errDlg(w)), 'un @usuario no vale');
     poner(dlg(w), { mi_id: '123456789', mi_contrasena: CLAVE }); enviar(w, dlg(w));
     await hasta(() => !dlg(w) && /123456789 está autorizado/.test(z(w)), 'ID guardado: pide pulsar Iniciar');
@@ -186,9 +186,9 @@ async function desdeCero() {
     ok(!hay(w, '.tg-codigo') && w.document.activeElement === $(w, boton('codigo')), 'cancelar vuelve al botón');
     clic(w, boton('codigo')); await hasta(() => orden(w), 'otro código');
     ok(primera === orden(w) || /no vale/.test((await alBot(B, primera)).respuesta), 'el anterior ya no sirve');
-    await alBot(B, orden(w), 'Axel <b>x</b> @axel');
+    await alBot(B, orden(w), 'Lucas <b>x</b> @lucas');
     await hasta(() => chip(w) === 'Vinculado' && !hay(w, '.tg-codigo'), 'al llegar el mensaje aparece vinculado', 8000);
-    ok(/quedó vinculado/.test(toast(w)) && z(w).includes('Axel <b>x</b> @axel'), 'avisa, y el nombre sale como texto');
+    ok(/quedó vinculado/.test(toast(w)) && z(w).includes('Lucas <b>x</b> @lucas'), 'avisa, y el nombre sale como texto');
     const n = consultas(); await espera(3600);
     ok(consultas() === n, 'deja de preguntar al servidor');
 

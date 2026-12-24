@@ -1301,7 +1301,7 @@ mod pruebas {
     #[test]
     fn origen_de_la_peticion() {
         assert!(frase_origen("agente", "Pixel").contains("agente Pixel, no tuyo"));
-        assert_eq!(frase_origen("usuario", "axel"), " (a raíz de un mensaje de axel)");
+        assert_eq!(frase_origen("usuario", "lucas"), " (a raíz de un mensaje de lucas)");
         assert_eq!(frase_origen("sistema", "Crewdeck"), "");
         poner_origen(991, Some(("agente".into(), "Pixel".into())));
         assert!(con(&ORIGEN, |m| m.contains_key(&991)));

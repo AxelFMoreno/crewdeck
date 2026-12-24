@@ -135,7 +135,7 @@ async function instalarYConectar() {
     ok(/Esperando tu inicio de sesión/.test(texto(w, `${TS} .chip`)) && hay(w, `${TS} .ts-qr .di-qr svg`) && $(w, `${TS} [data-ts=copiar]`).dataset.texto.startsWith('https://login.tailscale.com/'), 'con su QR y el botón de copiar');
     await fetch(B + '/api/_prueba/tailscale-aceptar', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
     await hasta(() => /Conectado/.test(texto(w, `${TS} .chip`)), 'al iniciar sesión, la tarjeta cambia sola', 10000);
-    ok(/100\.101\.102\.103/.test(texto(w, TS)) && /crewdeck\.tail1234\.ts\.net/.test(texto(w, TS)) && /axel@ejemplo\.com/.test(texto(w, TS)), 'la IP, el nombre y la red de Tailscale');
+    ok(/100\.101\.102\.103/.test(texto(w, TS)) && /crewdeck\.tail1234\.ts\.net/.test(texto(w, TS)) && /lucas@ejemplo\.com/.test(texto(w, TS)), 'la IP, el nombre y la red de Tailscale');
     ok(/Falta un paso para llegar a la red de casa/.test(texto(w, TS)) && hay(w, `${TS} a[href="https://login.tailscale.com/admin/machines"]`), 'falta aprobar la ruta: lo explica con el enlace a la consola');
     ok(/http:\/\/100\.101\.102\.103:9041\//.test(texto(w, TS)), 'dice qué dirección abrir en el teléfono o la computadora');
     ok(/ModoMás cerrado/.test(texto(w, `${TS} .ts-datos`).replace(/\s/g, ' ').replace(/Modo\s*/, 'Modo')), 'muestra el modo elegido');

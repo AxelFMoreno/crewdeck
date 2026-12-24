@@ -1,7 +1,7 @@
 plugins { id("com.android.application") }
 
 // Crewdeck para Android (Plan de la fase 5, «Android, parte 1»): el teléfono o la tablet como agente de equipo,
-// vigilante y monitor. Java sin más dependencias que wireguard-android (modo VPN, encargo 68c; decisión de Axel).
+// vigilante y monitor. Java sin más dependencias que wireguard-android (modo VPN, encargo 68c; decisión del proyecto).
 android {
     namespace = "app.crewdeck"
     compileSdk = 36

@@ -1,4 +1,4 @@
-# Prueba de la IA local en otro equipo (encargo 64, respuestas de Axel del 2026-12-21) con un núcleo de verdad,
+# Prueba de la IA local en otro equipo (encargo 64, respuestas del proyecto del 2026-12-21) con un núcleo de verdad,
 # un `ssh` de mentira en el PATH, un Ollama de mentira y un receptor UDP del paquete mágico.
 #   python3 -I pruebas/ia-local-equipo-local.py <binario crewdeck x86_64>
 # - Al instalar en otro equipo hay que elegir: «red» (puerto 11434 en la red) o «crewdeck» (127.0.0.1 de ese equipo y
@@ -72,7 +72,7 @@ if '-N' in a and '-L' in a:
     print('client_loop: send disconnect: Broken pipe', file=sys.stderr); sys.exit(255)
 orden = a[a.index('--') + 1] if '--' in a else ''
 if orden in ('true', ''): sys.exit(0)
-if orden == 'id -un': print('axel'); sys.exit(0)
+if orden == 'id -un': print('lucas'); sys.exit(0)
 if orden == 'cat /etc/machine-id':
     print(open('/etc/machine-id').read().strip() if host == '127.0.0.4' else '0123456789abcdef0123456789abcdef'); sys.exit(0)
 if orden.startswith('for d in /dev/nvidia0'): sys.exit(0)
@@ -206,11 +206,11 @@ try:
     codigo = open(os.path.join(DATOS, 'primer-arranque')).read().strip()
     ok(n.api('POST', '/api/primer-arranque', {'codigo': codigo, 'usuario': 'admin', 'contrasena': CLAVE})[0] == 200, 'cuenta de administrador')
     n.api('POST', '/api/sesion', {'usuario': 'admin', 'contrasena': CLAVE})
-    s, A = n.api('POST', '/api/equipos', {'nombre': 'gpu-red', 'host': RED_HOST, 'usuario': 'axel'})
+    s, A = n.api('POST', '/api/equipos', {'nombre': 'gpu-red', 'host': RED_HOST, 'usuario': 'lucas'})
     ok(s == 201, f'equipo gpu-red vinculado por SSH (de mentira) ({s}, {A})')
-    s, B = n.api('POST', '/api/equipos', {'nombre': 'gpu-tunel', 'host': TUNEL_NOMBRE, 'usuario': 'axel'})
+    s, B = n.api('POST', '/api/equipos', {'nombre': 'gpu-tunel', 'host': TUNEL_NOMBRE, 'usuario': 'lucas'})
     ok(s == 201, 'equipo gpu-tunel vinculado (por nombre, gpu-tunel.casa)')
-    s, Y = n.api('POST', '/api/equipos', {'nombre': 'yo-mismo', 'host': YO_NOMBRE, 'usuario': 'axel'})
+    s, Y = n.api('POST', '/api/equipos', {'nombre': 'yo-mismo', 'host': YO_NOMBRE, 'usuario': 'lucas'})
     ok(s == 201, 'equipo yo-mismo vinculado (es este servidor, por su nombre de la red)')
     A, B, Y = A['id'], B['id'], Y['id']
 

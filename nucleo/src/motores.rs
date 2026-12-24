@@ -16,11 +16,11 @@
 //! - **Antigravity** (CLI `agy` de Google, 63c): `agy -p … --output-format stream-json --dangerously-skip-permissions
 //!   [--conversation id]`. Cuenta: clave de Google AI Studio (`GEMINI_API_KEY` y `"modelProvider": "gemini"` en sus
 //!   ajustes) o la cuenta de suscripción (`agy login --no-browser`: enlace y código que se pega de vuelta). Google no
-//!   ha aclarado si permite la suscripción desde programas como Crewdeck: la web lo avisa (decisión de Axel: las dos,
+//!   ha aclarado si permite la suscripción desde programas como Crewdeck: la web lo avisa (decisión del proyecto: las dos,
 //!   con el aviso). `agy` guarda la cuenta en el llavero del sistema; en el contenedor va en un gnome-keyring propio
 //!   (`agy-llavero`, en la imagen).
 //!
-//! Modo automático dentro del contenedor (decisión de Axel, 2026-12-21): el límite es el contenedor, y las aprobaciones
+//! Modo automático dentro del contenedor (decisión del proyecto, 2026-12-21): el límite es el contenedor, y las aprobaciones
 //! de Crewdeck (VMs, `crewdeck-ssh`) se siguen pidiendo en la sala. Las claves se leen de un archivo 600 dentro del
 //! contenedor y solo pasan por variable de entorno a esa orden: nunca en argumentos, base de datos ni registro.
 
@@ -421,7 +421,7 @@ pub(crate) fn orden_cuenta(tipo: &str) -> Option<Vec<&'static str>> {
 }
 
 /// `settings.json` de Antigravity: con clave, `modelProvider: gemini` (si no, usa la cuenta). Sin preguntas: el
-/// límite es el contenedor (decisión de Axel), y la carpeta de trabajo de confianza.
+/// límite es el contenedor (decisión del proyecto), y la carpeta de trabajo de confianza.
 pub(crate) fn ajustes_agy(con_clave: bool) -> String {
     let mut v = serde_json::json!({
         "toolPermission": "always-proceed",
@@ -554,11 +554,11 @@ mod pruebas {
             json!({"event":"step_update","step_update":{"conversation_id":"0b1c2d3e-aaaa","step_index":1,"state":"ACTIVE","step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","parameters":{"CommandLine":"ls"}}}}),
             json!({"event":"step_update","step_update":{"conversation_id":"0b1c2d3e-aaaa","step_index":1,"state":"DONE","step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","parameters":{"CommandLine":"ls -la"},"output":"x"}}}),
             json!({"event":"step_update","step_update":{"conversation_id":"0b1c2d3e-aaaa","step_index":2,"state":"ACTIVE","step_type":"agent_response","text_delta":"Hola"}}),
-            json!({"event":"result","result":{"conversation_id":"0b1c2d3e-aaaa","status":"SUCCESS","response":"Hola, Axel.","usage":{"input_tokens":50,"output_tokens":7,"total_tokens":60}}}),
+            json!({"event":"result","result":{"conversation_id":"0b1c2d3e-aaaa","status":"SUCCESS","response":"Hola, Lucas.","usage":{"input_tokens":50,"output_tokens":7,"total_tokens":60}}}),
         ];
         let (l, pasos) = leer_todo("antigravity", &ev);
         assert_eq!(pasos, vec!["run_command: ls -la"]);
-        assert_eq!((l.texto.as_str(), l.sesion.as_deref(), l.tokens, l.terminado, l.error.is_none()), ("Hola, Axel.", Some("0b1c2d3e-aaaa"), 60, true, true));
+        assert_eq!((l.texto.as_str(), l.sesion.as_deref(), l.tokens, l.terminado, l.error.is_none()), ("Hola, Lucas.", Some("0b1c2d3e-aaaa"), 60, true, true));
         let (l, _) = leer_todo("antigravity", &[json!({"event":"result","result":{"status":"ERROR","error":{"type":"auth","message":"authentication required"}}})]);
         assert_eq!(l.error.as_deref(), Some("authentication required"));
         // Tal cual lo da agy 1.6.2 sin cuenta (VM, 22-dic): el error es texto y la conversación viene vacía.
@@ -590,12 +590,12 @@ mod pruebas {
             json!({"type":"step_start","sessionID":"ses_abc123","part":{"type":"step-start"}}),
             json!({"type":"tool_use","sessionID":"ses_abc123","part":{"type":"tool","tool":"bash","state":{"status":"completed","input":{"command":"ls -la\nmás","description":"Ver la carpeta"}}}}),
             json!({"type":"text","sessionID":"ses_abc123","part":{"type":"text","text":"Hola, "}}),
-            json!({"type":"text","sessionID":"ses_abc123","part":{"type":"text","text":"Axel."}}),
+            json!({"type":"text","sessionID":"ses_abc123","part":{"type":"text","text":"Lucas."}}),
             json!({"type":"step_finish","sessionID":"ses_abc123","part":{"type":"step-finish","reason":"stop","cost":0.0123,"tokens":{"input":100,"output":20,"reasoning":5,"cache":{"read":0,"write":0}}}}),
         ];
         let pasos: Vec<String> = ev.iter().filter_map(|v| leer("opencode", v, &mut l)).collect();
         assert_eq!(pasos, vec!["bash: Ver la carpeta"]);
-        assert_eq!((l.texto.as_str(), l.sesion.as_deref(), l.tokens, l.terminado), ("Hola, Axel.", Some("ses_abc123"), 125, true));
+        assert_eq!((l.texto.as_str(), l.sesion.as_deref(), l.tokens, l.terminado), ("Hola, Lucas.", Some("ses_abc123"), 125, true));
         assert!((l.coste - 0.0123).abs() < 1e-9);
         leer("opencode", &json!({"type":"error","sessionID":"","error":{"name":"ProviderAuthError","data":{"message":"invalid x-api-key"}}}), &mut l);
         assert_eq!(l.error.as_deref(), Some("invalid x-api-key"));

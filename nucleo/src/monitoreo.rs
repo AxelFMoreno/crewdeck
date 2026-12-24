@@ -598,7 +598,7 @@ mod pruebas {
     #[test]
     fn analiza_la_salida() {
         let t = "cpu 1000 800 1400 1000\nnucleos 4\nmem MemTotal: 8000000\nmem MemAvailable: 2000000\ncarga 0.52\nencendido 3600.12\n\
-                 temp 45000\ntemp 61500\ntemp 0\ntemp 200000\nred 1000 2000\ndisco 100 25 /\ndisco 1000 900 /mnt/mis datos\nmac 84:47:09:04:bc:9f 192.168.0.115/24\nbasura\n";
+                 temp 45000\ntemp 61500\ntemp 0\ntemp 200000\nred 1000 2000\ndisco 100 25 /\ndisco 1000 900 /mnt/mis datos\nmac 84:47:09:04:bc:9f 192.168.0.33/24\nbasura\n";
         let m = analizar(t);
         assert_eq!(m.cpu, Some(50.0));
         assert_eq!(m.nucleos, Some(4));
@@ -608,7 +608,7 @@ mod pruebas {
         assert_eq!((m.rx, m.tx), (Some(1000), Some(2000)));
         assert_eq!(m.discos[1].0, "/mnt/mis datos");
         assert_eq!(m.disco_pct(), Some(90.0));
-        assert_eq!((m.mac.as_deref(), m.cidr.as_deref()), (Some("84:47:09:04:bc:9f"), Some("192.168.0.115/24")));
+        assert_eq!((m.mac.as_deref(), m.cidr.as_deref()), (Some("84:47:09:04:bc:9f"), Some("192.168.0.33/24")));
         assert_eq!(analizar("").cpu, None);
     }
 }

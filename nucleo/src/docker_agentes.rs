@@ -1,4 +1,4 @@
-//! `crewdeck-docker` (2026-12-24, decisión de Axel): los agentes usan el Docker de este servidor sin tener el socket
+//! `crewdeck-docker` (2026-12-24, decisión del proyecto): los agentes usan el Docker de este servidor sin tener el socket
 //! (con él podrían montar el disco entero y saltarse todo). Lo piden a Crewdeck, como `crewdeck-vm`:
 //!
 //! - **Nivel por agente** (`docker_agentes.nivel`): `prohibido` (por defecto), `ver` (lista, estado y registros, con

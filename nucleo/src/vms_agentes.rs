@@ -1,4 +1,4 @@
-//! Máquinas virtuales, V5 (Plan de la fase 6, con el cambio de Axel del 2026-12-21, DISENO §5.25): los agentes y
+//! Máquinas virtuales, V5 (Plan de la fase 6, con el cambio del 2026-12-21, DISENO §5.25): los agentes y
 //! las VMs.
 //!
 //! - **Nivel por agente y VM** (`vm_permisos`): `prohibido` (por defecto: ni la ve), `ver` (lista, estado y

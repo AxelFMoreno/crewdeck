@@ -631,7 +631,7 @@ pub async fn nuevo(State(e): State<Estado>, h: HeaderMap, Json(p): Json<NuevoDis
     }
     let nombre = p.nombre.trim().to_string();
     if !nombre_valido(&nombre) {
-        return Err(error(StatusCode::BAD_REQUEST, "Ponle un nombre de hasta 40 letras (por ejemplo, «Celular de Axel»)"));
+        return Err(error(StatusCode::BAD_REQUEST, "Ponle un nombre de hasta 40 letras (por ejemplo, «Celular de Lucas»)"));
     }
     if dispositivos(&e).iter().any(|d| d.nombre.eq_ignore_ascii_case(&nombre)) {
         return Err(error(StatusCode::CONFLICT, "Ya hay un dispositivo con ese nombre"));

@@ -118,7 +118,7 @@ async function instalar() {
     campo(w, F, 'contrasena', 'forgejo-1234'); campo(w, F, 'mi_contrasena', 'prueba1234');
     enviar(w, $(w, F));
     await hasta(() => /no puede ser «crewdeck» ni «admin»/.test(texto(w, `${F} .error`)), '«admin» no se puede usar en Forgejo: lo dice');
-    campo(w, F, 'usuario', 'axel'); campo(w, F, 'contrasena', 'corta');
+    campo(w, F, 'usuario', 'lucas'); campo(w, F, 'contrasena', 'corta');
     enviar(w, $(w, F));
     await hasta(() => /al menos 8 caracteres/.test(texto(w, `${F} .error`)), 'contraseña corta');
     campo(w, F, 'contrasena', 'forgejo-1234'); campo(w, F, 'mi_contrasena', '');
@@ -129,13 +129,13 @@ async function instalar() {
     await hasta(() => /Instalando Forgejo/.test(aviso(w)) && /Instalando/.test(texto(w, '#rp-forgejo .chip')), 'instalando, con su fase');
     ok(w.document.activeElement === $(w, '#fj-t'), 'el foco va al título de la tarjeta');
     await hasta(() => /Funcionando/.test(texto(w, '#rp-forgejo .chip')), 'listo', 25000);
-    ok(/cuenta axel/.test(texto(w, '#rp-forgejo')) && $(w, '[data-fj=destino]').checked && hay(w, '#rp-forgejo a[href="http://localhost:3000/"]'), 'con la cuenta, el enlace y el destino encendido');
+    ok(/cuenta lucas/.test(texto(w, '#rp-forgejo')) && $(w, '[data-fj=destino]').checked && hay(w, '#rp-forgejo a[href="http://localhost:3000/"]'), 'con la cuenta, el enlace y el destino encendido');
     ok(texto(w, '#rp-form input[name=tipo][value=local] + span') === 'En Forgejo' && hay(w, '#rp-form [name=solo_local]'), 'el repositorio nuevo se ofrece «En Forgejo»');
     clic(w, '#rp-nuevo');
     campo(w, '#rp-form', 'nombre', 'web');
     enviar(w, $(w, '#rp-form'));
     await hasta(() => /Creando el repositorio en Forgejo/.test(texto(w, '.rp-clonando')), 'creándolo en Forgejo');
-    await hasta(() => /127\.0\.0\.1:3000\/axel\/web\.git/.test(texto(w, '#rp-lista')), 'creado en Forgejo y conectado', 10000);
+    await hasta(() => /127\.0\.0\.1:3000\/lucas\/web\.git/.test(texto(w, '#rp-lista')), 'creado en Forgejo y conectado', 10000);
     // Encargo 66b: si falla lo local después de crearlo en Forgejo, se deshace allí y se dice.
     if (!hay(w, '#rp-form') || $(w, '#rp-form').hidden) clic(w, '#rp-nuevo');
     campo(w, '#rp-form', 'nombre', 'rompe');
@@ -145,7 +145,7 @@ async function instalar() {
 
     console.log('Cuentas');
     clic(w, '[data-fj=panel][data-panel=cuentas]');
-    await hasta(() => hay(w, '.fj-cuentas li') && /axel/.test(texto(w, '.fj-cuentas')) && /Administrador/.test(texto(w, '.fj-cuentas')), 'la lista de cuentas');
+    await hasta(() => hay(w, '.fj-cuentas li') && /lucas/.test(texto(w, '.fj-cuentas')) && /Administrador/.test(texto(w, '.fj-cuentas')), 'la lista de cuentas');
     const C = '[data-fj-form=cuenta]';
     campo(w, C, 'usuario', 'lucia'); campo(w, C, 'contrasena', 'lucia-1234'); campo(w, C, 'mi_contrasena', 'prueba1234');
     $(w, `${C} [name=rol]`).value = 'usuario';
@@ -192,7 +192,7 @@ async function falla() {
     clic(w, '[data-fj=abrir-instalar]');
     await hasta(() => hay(w, '[data-fj-form=instalar]'), 'el formulario');
     const F = '[data-fj-form=instalar]';
-    campo(w, F, 'usuario', 'axel'); campo(w, F, 'contrasena', 'forgejo-1234'); campo(w, F, 'mi_contrasena', 'prueba1234');
+    campo(w, F, 'usuario', 'lucas'); campo(w, F, 'contrasena', 'forgejo-1234'); campo(w, F, 'mi_contrasena', 'prueba1234');
     enviar(w, $(w, F));
     await hasta(() => /port is already allocated/.test(texto(w, '#rp-forgejo .error')) && /Intentar otra vez/.test(texto(w, '[data-fj=abrir-instalar]')), 'si falla, lo dice y deja reintentar', 25000);
   } finally { p.kill(); }

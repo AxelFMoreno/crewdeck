@@ -1,4 +1,4 @@
-// Textos visibles de Crewdeck para los diccionarios (decisión de Axel, 2026-12-22: todo en español y en inglés).
+// Textos visibles de Crewdeck para los diccionarios (decisión del proyecto, 2026-12-22: todo en español y en inglés).
 // La clave es el texto en español tal como queda en pantalla (espacios juntados), y los datos van como {1}, {2}…
 //   - web/app.js: cadenas '…'/"…" y plantillas `…` (texto entre etiquetas y atributos visibles: placeholder,
 //     title, aria-label, alt). Un ${…} que da HTML (iconos, listas) corta el texto; uno que da un dato es {n}.
