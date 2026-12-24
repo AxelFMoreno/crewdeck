@@ -422,6 +422,7 @@ pub(crate) fn resumen_app(carpeta: &str, v: &Value, icono: bool) -> Value {
         "autor": x["developer"].as_str().or(x["author"].as_str()),
         "arquitecturas": x["architectures"],
         "icono": icono,
+        "codigo": v["x-crewdeck"]["fuente"].is_object(),
     })
 }
 
@@ -1235,6 +1236,7 @@ pub async fn detalle(State(e): State<Estado>, h: HeaderMap, Path((tid, app)): Pa
     let extra = json!({
         "tienda": tid,
         "firma": t_info["firma"],
+        "fuente": crate::tienda_codigo::resumen(&c),
         "imagenes_instaladas": instaladas_con_datos(&e).get(&(tid, app.clone())).map(|x| x.1["imagenes"].clone()),
         "descripcion": texto(&x["description"]),
         "consejos": texto(&x["tips"]["before_install"]),
@@ -1496,6 +1498,9 @@ pub async fn instalar(State(e): State<Estado>, axum::extract::ConnectInfo(dir): 
     }
     let t = leer_compose_app(&e, tid, &app)?;
     let c = leer_compose(&t).map_err(|m| error(StatusCode::UNPROCESSABLE_ENTITY, &m))?;
+    if !c["x-crewdeck"]["fuente"].is_null() {
+        return Err(crate::api::Error(StatusCode::CONFLICT, "Esta app se construye desde su código: analízala primero («Construir desde el código»)".into(), Some(json!({ "codigo": true }))));
+    }
     if !compatible(&resumen_app(&app, &c, false)) {
         return Err(error(StatusCode::CONFLICT, &format!("Esta app no funciona en este equipo ({})", arquitectura())));
     }
@@ -1554,6 +1559,9 @@ pub(crate) fn apps_para_agente(e: &Estado, q: &str) -> Vec<Value> {
 pub(crate) async fn preparar_para_agente(e: &Estado, tid: i64, app: &str) -> Result<(String, Value, String), String> {
     let t = leer_compose_app(e, tid, app).map_err(|x| x.1)?;
     let c = leer_compose(&t)?;
+    if !c["x-crewdeck"]["fuente"].is_null() {
+        return Err("Esta app se construye desde su código: que la instale el usuario desde la tienda (Construir desde el código)".into());
+    }
     if !compatible(&resumen_app(app, &c, false)) {
         return Err(format!("Esta app no funciona en este equipo ({})", arquitectura()));
     }
@@ -1616,7 +1624,7 @@ pub struct Actualizar {
 }
 
 /// Puertos publicados ahora mismo en el compose instalado: interno → del equipo (para conservarlos al actualizar).
-fn puertos_instalados(compose: &Value) -> HashMap<String, u16> {
+pub(crate) fn puertos_instalados(compose: &Value) -> HashMap<String, u16> {
     let mut m = HashMap::new();
     for (_, s) in compose["services"].as_object().into_iter().flatten() {
         for p in s["ports"].as_array().into_iter().flatten() {
@@ -1637,6 +1645,9 @@ pub async fn actualizar_app(State(e): State<Estado>, axum::extract::ConnectInfo(
     let (proyecto, datos) = instaladas_con_datos(&e).remove(&(tid, app.clone())).ok_or_else(|| error(StatusCode::NOT_FOUND, "Esa app no está instalada desde esta tienda"))?;
     let t = leer_compose_app(&e, tid, &app)?;
     let c = leer_compose(&t).map_err(|m| error(StatusCode::UNPROCESSABLE_ENTITY, &m))?;
+    if !c["x-crewdeck"]["fuente"].is_null() {
+        return Err(error(StatusCode::CONFLICT, "La versión nueva de la tienda se construye desde su código: instálala de nuevo con «Construir desde el código»"));
+    }
     // Mismo compose: ya está al día. Las imágenes van fijadas por digest, así que solo cambian cuando cambia la tienda.
     if datos["huella"].as_str() == Some(huella(&t).as_str()) {
         return Err(error(StatusCode::CONFLICT, "Ya está al día con la tienda"));
@@ -1688,7 +1699,7 @@ fn sin_digest(img: &str) -> &str {
 
 /// Cada servicio cuya imagen (sin digest) es la misma que la instalada se queda con el digest instalado: mover la
 /// etiqueta en el registro no cambia nada si la tienda no cambió esa imagen.
-fn conservar_digests(compose: &mut Value, instaladas: &Value) {
+pub(crate) fn conservar_digests(compose: &mut Value, instaladas: &Value) {
     for (n, s) in compose["services"].as_object_mut().into_iter().flatten() {
         let (Some(img), Some(antes)) = (s["image"].as_str().map(String::from), instaladas[n.as_str()].as_str()) else { continue };
         if digest_de(&img).is_none() && digest_de(antes).is_some() && sin_digest(antes) == img {
@@ -1698,7 +1709,7 @@ fn conservar_digests(compose: &mut Value, instaladas: &Value) {
 }
 
 /// Servicio → (antes, ahora) de las imágenes que cambian.
-fn imagenes_que_cambian(antes: &Value, ahora: &Value) -> Vec<Value> {
+pub(crate) fn imagenes_que_cambian(antes: &Value, ahora: &Value) -> Vec<Value> {
     ahora.as_object().into_iter().flatten().filter(|(s, v)| antes[s.as_str()] != **v).map(|(s, v)| json!({ "servicio": s, "antes": antes[s.as_str()], "ahora": v })).collect()
 }
 

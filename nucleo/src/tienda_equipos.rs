@@ -22,15 +22,20 @@ pub fn crear_tablas(c: &rusqlite::Connection) -> rusqlite::Result<()> {
             equipo INTEGER NOT NULL, proyecto TEXT NOT NULL, tienda INTEGER NOT NULL, app TEXT NOT NULL,
             base_datos TEXT NOT NULL, carpeta TEXT NOT NULL, compose TEXT NOT NULL, imagenes TEXT, huella TEXT,
             instalada INTEGER NOT NULL, por TEXT NOT NULL, PRIMARY KEY (equipo, proyecto));",
-    )
+    )?;
+    // Actualizar y volver atrás en otros equipos: el origen de una app desde código, la versión nueva vista y lo de antes.
+    for col in ["fuente TEXT", "nueva TEXT", "anterior TEXT"] {
+        let _ = c.execute(&format!("ALTER TABLE apps_equipos ADD COLUMN {col}"), []);
+    }
+    Ok(())
 }
 
 /// Carpeta del agente de equipo (su token): ninguna app la puede montar.
 const CARPETA_AGENTE: &str = "/etc/crewdeck-equipo";
 /// Dónde quedan los proyectos, dentro del HOME del usuario vinculado.
-const CARPETA_APPS: &str = "crewdeck-apps";
+pub(crate) const CARPETA_APPS: &str = "crewdeck-apps";
 
-fn cs(s: &str) -> String {
+pub(crate) fn cs(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 
@@ -113,7 +118,7 @@ fn home_valido(h: &str) -> bool {
     ruta_valida(h) && h != "/" && !h.contains("..") && !h.chars().any(|c| "'\"$`\\".contains(c))
 }
 
-fn equipo_ssh(e: &Estado, id: i64) -> R<String> {
+pub(crate) fn equipo_ssh(e: &Estado, id: i64) -> R<String> {
     let (nombre, local): (String, i64) = e.0.datos.c().query_row("SELECT nombre, local FROM equipos WHERE id=?1", [id], |r| Ok((r.get(0)?, r.get(1)?))).map_err(|_| error(StatusCode::NOT_FOUND, "Ese equipo no existe"))?;
     if local == 1 {
         return Err(error(StatusCode::BAD_REQUEST, "Ese equipo es este servidor: instálala aquí"));
@@ -124,7 +129,7 @@ fn equipo_ssh(e: &Estado, id: i64) -> R<String> {
     Ok(nombre)
 }
 
-async fn preguntar(e: &Estado, id: i64, rutas: &[String]) -> R<Datos> {
+pub(crate) async fn preguntar(e: &Estado, id: i64, rutas: &[String]) -> R<Datos> {
     if rutas.len() > 200 || rutas.iter().any(|r| !ruta_valida(r)) {
         return Err(error(StatusCode::BAD_REQUEST, "El compose pide rutas que no son válidas"));
     }
@@ -140,7 +145,7 @@ async fn preguntar(e: &Estado, id: i64, rutas: &[String]) -> R<Datos> {
     Ok(d)
 }
 
-fn docker_listo(d: &Datos, usuario: &str) -> R<()> {
+pub(crate) fn docker_listo(d: &Datos, usuario: &str) -> R<()> {
     match (d.docker.as_str(), &d.compose) {
         ("si", Some(_)) => Ok(()),
         ("si", None) => Err(error(StatusCode::CONFLICT, "Ese equipo tiene Docker pero no «docker compose» (instala docker-compose-v2 o el plugin compose)")),
@@ -149,11 +154,11 @@ fn docker_listo(d: &Datos, usuario: &str) -> R<()> {
     }
 }
 
-fn usuario_de(e: &Estado, id: i64) -> String {
+pub(crate) fn usuario_de(e: &Estado, id: i64) -> String {
     e.0.datos.c().query_row("SELECT usuario FROM equipos WHERE id=?1", [id], |r| r.get(0)).unwrap_or_default()
 }
 
-fn lugar(d: &Datos, nombre: &str) -> Lugar {
+pub(crate) fn lugar(d: &Datos, nombre: &str) -> Lugar {
     let home = PathBuf::from(&d.home);
     Lugar { datos: PathBuf::from(CARPETA_AGENTE), proyecto: home.join(CARPETA_APPS).join(nombre), remoto: Some(Remoto { home, rutas: d.rutas.clone() }) }
 }
@@ -176,7 +181,7 @@ pub async fn ver(State(e): State<Estado>, h: HeaderMap, Path(id): Path<i64>) -> 
 }
 
 /// Imágenes por su digest, bajándolas **en ese equipo** (su arquitectura; el digest de la lista es el mismo para todas).
-async fn fijar_imagenes(e: &Estado, id: i64, compose: &mut Value) -> R<Value> {
+pub(crate) async fn fijar_imagenes(e: &Estado, id: i64, compose: &mut Value) -> R<Value> {
     let mut m = serde_json::Map::new();
     let Some(servicios) = compose["services"].as_object_mut() else { return Ok(Value::Object(m)) };
     for (n, s) in servicios.iter_mut() {
@@ -225,7 +230,7 @@ pub(crate) async fn crear_carpeta(e: &Estado, id: i64, carpeta: &str, nombre: &s
 }
 
 /// `compose.yaml` y el archivo de datos de Crewdeck, solo legibles por su usuario.
-async fn escribir(e: &Estado, id: i64, carpeta: &str, compose: &str, extra: &str, equipo: &str) -> R<()> {
+pub(crate) async fn escribir(e: &Estado, id: i64, carpeta: &str, compose: &str, extra: &str, equipo: &str) -> R<()> {
     for (archivo, contenido) in [("compose.yaml", compose), (crate::tienda::ARCHIVO_EXTRA, extra)] {
         let destino = cs(&format!("{carpeta}/{archivo}"));
         if let Err((_, m)) = crate::equipos::ejecutar_con_entrada(e, id, &format!("umask 077; cat > {destino}"), contenido, 60).await {
@@ -262,6 +267,9 @@ pub(crate) async fn instalar(e: &Estado, ip: std::net::IpAddr, yo: &crate::datos
     let usuario = usuario_de(e, id);
     let t = crate::tienda::leer_compose_app(e, tid, app)?;
     let c = crate::tienda::leer_compose(&t).map_err(|m| error(StatusCode::UNPROCESSABLE_ENTITY, &m))?;
+    if !c["x-crewdeck"]["fuente"].is_null() {
+        return Err(crate::api::Error(StatusCode::CONFLICT, "Esta app se construye desde su código: analízala primero («Construir desde el código»)".into(), Some(json!({ "codigo": true }))));
+    }
     let nombre = crate::tienda::nombre_proyecto(&c, app);
     if !crate::docker::proyecto_valido(&nombre) {
         return Err(error(StatusCode::BAD_REQUEST, &format!("La app tiene un nombre que Crewdeck no admite: {nombre}")));
@@ -350,6 +358,9 @@ pub(crate) async fn preparar_para_agente(e: &Estado, equipo: &str, tid: i64, app
     let usuario = usuario_de(e, id);
     let t = crate::tienda::leer_compose_app(e, tid, app).map_err(|x| x.1)?;
     let c = crate::tienda::leer_compose(&t)?;
+    if !c["x-crewdeck"]["fuente"].is_null() {
+        return Err("Esta app se construye desde su código: que la instale el usuario desde la tienda (Construir desde el código)".into());
+    }
     let nombre = crate::tienda::nombre_proyecto(&c, app);
     if !crate::docker::proyecto_valido(&nombre) {
         return Err(format!("La app tiene un nombre que Crewdeck no admite: {nombre}"));
@@ -428,10 +439,14 @@ pub(crate) struct Codigo {
     pub codigo: String,
     pub informe: Value,
     pub imagenes: Vec<String>,
+    /// La fuente (`Fuente::a_json`), para buscar versiones nuevas después.
+    pub fuente: Value,
+    /// Ya aprobado con el PIN en una sala (lo pidió un agente): no se vuelve a pedir la contraseña.
+    pub aprobado: bool,
 }
 
 /// El código (sin `.git` ni enlaces) a `<carpeta>/codigo` del equipo, por rsync sobre la misma conexión SSH.
-async fn copiar_codigo(e: &Estado, id: i64, origen: &Ruta, carpeta: &str, equipo: &str) -> R<()> {
+pub(crate) async fn copiar_codigo(e: &Estado, id: i64, origen: &Ruta, carpeta: &str, equipo: &str) -> R<()> {
     let (host, puerto, usuario): (String, i64, String) = e.0.datos.c().query_row("SELECT host,puerto,usuario FROM equipos WHERE id=?1", [id], |x| Ok((x.get(0)?, x.get(1)?, x.get(2)?))).map_err(|_| error(StatusCode::NOT_FOUND, "Ese equipo no existe"))?;
     let mut opc = crate::equipos::opciones(&e.0.config.datos, puerto as u16, false);
     opc.extend(["-o".into(), "BatchMode=yes".into()]);
@@ -489,7 +504,9 @@ pub(crate) async fn instalar_codigo(e: &Estado, ip: std::net::IpAddr, yo: &crate
     let corto = &k.commit[..k.commit.len().min(12)];
     let mut especiales = vec![format!("Construye y ejecuta el código de {} @ {corto} en {equipo} (allí no hay portero que lo revise)", k.repo)];
     especiales.extend(crate::tienda::delicados(&r));
-    crate::tienda::reautenticar(e, ip, yo, nombre, &especiales, &k.mi_contrasena, &k.codigo, "", "app desde su código en otro equipo").await?;
+    if !k.aprobado {
+        crate::tienda::reautenticar(e, ip, yo, nombre, &especiales, &k.mi_contrasena, &k.codigo, "", "app desde su código en otro equipo").await?;
+    }
     let datos_codigo = json!({ "repo": k.repo, "referencia": k.referencia, "commit": k.commit, "licencia": k.licencia });
     if let Some(x) = compose.as_object_mut().and_then(|m| m.get_mut("x-crewdeck")) {
         x["titulo"] = json!(k.titulo);
@@ -511,8 +528,8 @@ pub(crate) async fn instalar_codigo(e: &Estado, ip: std::net::IpAddr, yo: &crate
     crate::bitacora::anotar(e, "docker", &format!("{} construye e instala {} @ {corto} como «{nombre}» en {equipo}", yo.usuario, k.repo), json!({ "proyecto": nombre, "repo": k.repo, "commit": k.commit, "equipo": id }));
     let salida = arrancar(e, id, &carpeta, nombre, &equipo, &yo.usuario, true).await?;
     let _ = e.0.datos.c().execute(
-        "INSERT OR REPLACE INTO apps_equipos (equipo,proyecto,tienda,app,base_datos,carpeta,compose,imagenes,huella,instalada,por) VALUES (?1,?2,0,?3,?4,?5,?6,?7,?8,?9,?10)",
-        params![id, nombre, k.repo, k.base_datos, carpeta, texto, json!({ "construidas": k.imagenes, "fijadas": fijadas, "informe": k.informe }).to_string(), k.commit, crate::datos::ahora(), yo.usuario],
+        "INSERT OR REPLACE INTO apps_equipos (equipo,proyecto,tienda,app,base_datos,carpeta,compose,imagenes,huella,instalada,por,fuente) VALUES (?1,?2,0,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+        params![id, nombre, k.repo, k.base_datos, carpeta, texto, json!({ "construidas": k.imagenes, "fijadas": fijadas, "informe": k.informe }).to_string(), k.commit, crate::datos::ahora(), yo.usuario, k.fuente.to_string()],
     );
     avisos.insert(0, format!("Quedó en {equipo}, en ~/{CARPETA_APPS}/{nombre} del usuario {usuario}. Sus contenedores se ven en Docker → otros equipos."));
     Ok((StatusCode::CREATED, Json(json!({ "proyecto": nombre, "equipo": id, "equipo_nombre": equipo, "avisos": avisos, "salida": salida, "imagenes": k.imagenes }))))

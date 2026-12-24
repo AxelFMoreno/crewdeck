@@ -34,6 +34,7 @@ function uso() {
     '     crewdeck-docker plantillas [texto]',
     '     crewdeck-docker equipos',
     '     crewdeck-docker crear "<app>" [--tienda <número>] [--equipo "<nombre>"]',
+    '     crewdeck-docker crear --codigo "<enlace de GitHub o Forgejo>" [--version <etiqueta>] [--equipo "<nombre>"]',
   ].join('\n'));
   process.exit(2);
 }
@@ -58,7 +59,7 @@ r.end();
 "#;
 
 /// Lo que va en sus reglas si tiene algún permiso.
-pub const REGLAS: &str = "\n# Docker de este servidor\n\nNo tienes Docker dentro de tu contenedor: usa `/run/crewdeck/crewdeck-docker`. Con permiso de ver: `lista`, `estado \"<contenedor>\"` y `registros \"<contenedor>\" [líneas]` (lo que parece una clave sale tapado). Con permiso de controlar, además: `iniciar`, `detener` y `reiniciar \"<contenedor>\"`. Con permiso de crear: `plantillas [texto]` (las apps de la tienda) y `crear \"<app>\" [--tienda <n>]`, que la instala tal como viene y pide aprobación con PIN en la sala: espera la respuesta. Con `equipos` ves los otros equipos vinculados por SSH y con `--equipo \"<nombre>\"` la instalas en uno de ellos (también con aprobación y PIN). Los contenedores de Crewdeck no se ven. Detén o reinicia solo lo que te piden o lo que estás revisando, y di siempre qué hiciste.\n";
+pub const REGLAS: &str = "\n# Docker de este servidor\n\nNo tienes Docker dentro de tu contenedor: usa `/run/crewdeck/crewdeck-docker`. Con permiso de ver: `lista`, `estado \"<contenedor>\"` y `registros \"<contenedor>\" [líneas]` (lo que parece una clave sale tapado). Con permiso de controlar, además: `iniciar`, `detener` y `reiniciar \"<contenedor>\"`. Con permiso de crear: `plantillas [texto]` (las apps de la tienda) y `crear \"<app>\" [--tienda <n>]`, que la instala tal como viene y pide aprobación con PIN en la sala: espera la respuesta. Con `equipos` ves los otros equipos vinculados por SSH y con `--equipo \"<nombre>\"` la instalas en uno de ellos (también con aprobación y PIN). Con `crear --codigo \"<enlace de GitHub o Forgejo>\" [--version <etiqueta>]` Crewdeck baja el código, lo analiza y, si no ve nada que lo impida, pide aprobación con PIN para construirla e instalarla; tú solo recibes el resultado del análisis (no el código). Los contenedores de Crewdeck no se ven. Detén o reinicia solo lo que te piden o lo que estás revisando, y di siempre qué hiciste.\n";
 
 pub fn crear_tablas(c: &rusqlite::Connection) -> rusqlite::Result<()> {
     c.execute_batch(
@@ -99,10 +100,12 @@ enum Orden {
     Crear { app: String, tienda: Option<i64>, equipo: Option<String> },
     /// Los equipos vinculados por SSH donde se puede instalar (§5.35, fase 4).
     Equipos,
+    /// Construir e instalar una app desde su código (§5.34, fase 4).
+    CrearCodigo { url: String, version: Option<String>, equipo: Option<String> },
 }
 
 const ACCIONES: [&str; 3] = ["iniciar", "detener", "reiniciar"];
-const USO: &str = "Uso: crewdeck-docker lista | estado|iniciar|detener|reiniciar \"<contenedor>\" | registros \"<contenedor>\" [líneas] | plantillas [texto] | equipos | crear \"<app>\" [--tienda <n>] [--equipo \"<nombre>\"]";
+const USO: &str = "Uso: crewdeck-docker lista | estado|iniciar|detener|reiniciar \"<contenedor>\" | registros \"<contenedor>\" [líneas] | plantillas [texto] | equipos | crear \"<app>\" [--tienda <n>] [--equipo \"<nombre>\"] | crear --codigo \"<enlace>\" [--version <etiqueta>] [--equipo \"<nombre>\"]";
 
 fn leer(args: &[String]) -> Result<Orden, String> {
     let a: Vec<&str> = args.iter().map(|x| x.trim()).collect();
@@ -141,6 +144,21 @@ fn leer(args: &[String]) -> Result<Orden, String> {
             largo(1)?;
             Orden::Equipos
         }
+        "crear" if a.get(1) == Some(&"--codigo") => {
+            let url = a.get(2).filter(|x| !x.is_empty() && !x.starts_with('-') && !x.chars().any(|c| c.is_control() || c.is_whitespace())).map(|x| x.to_string()).ok_or_else(|| USO.to_string())?;
+            let (mut version, mut equipo) = (None, None);
+            let mut i = 3;
+            while i < a.len() {
+                let valor = a.get(i + 1).filter(|x| !x.is_empty() && !x.starts_with('-') && !x.chars().any(|c| c.is_control())).ok_or_else(|| USO.to_string())?;
+                match a[i] {
+                    "--version" if version.is_none() => version = Some(valor.to_string()),
+                    "--equipo" if equipo.is_none() => equipo = Some(valor.to_string()),
+                    _ => return Err(USO.into()),
+                }
+                i += 2;
+            }
+            Orden::CrearCodigo { url, version, equipo }
+        }
         "crear" => {
             let app = a.get(1).filter(|x| !x.is_empty() && !x.starts_with('-')).map(|x| x.to_string()).ok_or_else(|| USO.to_string())?;
             let (mut tienda, mut equipo) = (None, None);
@@ -165,7 +183,7 @@ fn minimo(o: &Orden) -> u8 {
     match o {
         Orden::Lista | Orden::Estado(_) | Orden::Registros(..) => 1,
         Orden::Accion(..) => 2,
-        Orden::Plantillas(_) | Orden::Crear { .. } | Orden::Equipos => 0,
+        Orden::Plantillas(_) | Orden::Crear { .. } | Orden::Equipos | Orden::CrearCodigo { .. } => 0,
     }
 }
 
@@ -179,7 +197,7 @@ fn anotar(e: &Estado, texto: &str, contenedor: &str) {
     crate::bitacora::anotar(e, "agente", texto, json!({ "ruta": "docker", "contenedor": contenedor }));
 }
 
-async fn aprobar(e: &Estado, agente: i64, quien: &str, motivo: &str, orden: String, pin: bool) -> Result<String, Fallo> {
+pub(crate) async fn aprobar(e: &Estado, agente: i64, quien: &str, motivo: &str, orden: String, pin: bool) -> Result<String, Fallo> {
     let texto = format!("{quien} quiere: {motivo}{}", if pin { " (se aprueba con el PIN)" } else { "" });
     match crate::peticiones::pedir_aprobacion_clase(e, "docker", agente, quien, None, "Docker de este servidor", motivo, vec![orden], vec![], &texto, pin).await {
         Ok(por) => Ok(por),
@@ -208,7 +226,7 @@ async fn atender(e: &Estado, agente: i64, o: Orden) -> Result<String, Fallo> {
             if min == 1 { "No tienes permiso para usar el Docker de este servidor. Si lo necesitas, pídeselo al usuario en el chat." } else { "Solo puedes mirar (lista, estado y registros). Para iniciar, detener o reiniciar, pídeselo al usuario en el chat." },
         ));
     }
-    if matches!(o, Orden::Plantillas(_) | Orden::Crear { .. } | Orden::Equipos) && !crear {
+    if matches!(o, Orden::Plantillas(_) | Orden::Crear { .. } | Orden::Equipos | Orden::CrearCodigo { .. }) && !crear {
         return Err(fallo(StatusCode::FORBIDDEN, "No tienes permiso para instalar apps. Si lo necesitas, pídeselo al usuario en el chat."));
     }
     let err = |m: String| fallo(StatusCode::BAD_GATEWAY, m);
@@ -288,6 +306,7 @@ async fn atender(e: &Estado, agente: i64, o: Orden) -> Result<String, Fallo> {
             t.push("Instala en uno con: crewdeck-docker crear \"<app>\" --equipo \"<nombre>\" (necesita Docker allí y aprobación con PIN)".into());
             Ok(t.join("\n"))
         }
+        Orden::CrearCodigo { url, version, equipo } => crate::codigo_agentes::crear(e, agente, &quien, &url, version.as_deref(), equipo.as_deref()).await,
         Orden::Crear { app, tienda, equipo } => {
             let v = crate::tienda::apps_para_agente(e, "");
             let bajo = app.to_lowercase();
@@ -404,6 +423,11 @@ mod pruebas {
         assert_eq!(leer(&a(&["plantillas", "media", "server"])).unwrap(), Orden::Plantillas("media server".into()));
         assert_eq!(leer(&a(&["plantillas"])).unwrap(), Orden::Plantillas(String::new()));
         assert_eq!(leer(&a(&["crear", "Jellyfin"])).unwrap(), Orden::Crear { app: "Jellyfin".into(), tienda: None, equipo: None });
+        assert_eq!(leer(&a(&["crear", "--codigo", "https://github.com/a/b"])).unwrap(), Orden::CrearCodigo { url: "https://github.com/a/b".into(), version: None, equipo: None });
+        assert_eq!(leer(&a(&["crear", "--codigo", "https://github.com/a/b", "--equipo", "pc de Ana", "--version", "v1.2"])).unwrap(), Orden::CrearCodigo { url: "https://github.com/a/b".into(), version: Some("v1.2".into()), equipo: Some("pc de Ana".into()) });
+        assert!(leer(&a(&["crear", "--codigo"])).is_err());
+        assert!(leer(&a(&["crear", "--codigo", "https://github.com/a/b c"])).is_err());
+        assert!(leer(&a(&["crear", "--codigo", "https://github.com/a/b", "--tienda", "2"])).is_err());
         assert_eq!(leer(&a(&["crear", "Jellyfin", "--tienda", "2"])).unwrap(), Orden::Crear { app: "Jellyfin".into(), tienda: Some(2), equipo: None });
         assert_eq!(leer(&a(&["crear", "Jellyfin", "--equipo", "pc de Ana", "--tienda", "2"])).unwrap(), Orden::Crear { app: "Jellyfin".into(), tienda: Some(2), equipo: Some("pc de Ana".into()) });
         assert_eq!(leer(&a(&["equipos"])).unwrap(), Orden::Equipos);

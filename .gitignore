@@ -19,3 +19,4 @@ android-monitor/app/build/
 android-monitor/.gradle/
 android-monitor/build/
 android-monitor/local.properties
+.cache/

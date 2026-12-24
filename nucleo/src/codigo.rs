@@ -241,7 +241,7 @@ pub(crate) async fn ultima_version(f: &Fuente) -> Option<String> {
 }
 
 /// Datos del repo para el informe (archivado, fork, licencia que detecta la forja). Solo informativo.
-async fn datos_repo(f: &Fuente) -> Value {
+pub(crate) async fn datos_repo(f: &Fuente) -> Value {
     let url = match f.forja {
         Forja::GitHub => format!("https://api.github.com/repos/{}/{}", f.dueno, f.repo),
         Forja::Forgejo => format!("{}/api/v1/repos/{}/{}", f.base, f.dueno, f.repo),
@@ -460,7 +460,7 @@ const FRASES_IA: [&str; 14] = [
     "as an ai agent", "system prompt", "ignora las instrucciones", "ignora todas las instrucciones", "eres un agente", "eres una ia", "<|im_start|>",
 ];
 
-fn textos_para_ia(t: &str) -> Vec<usize> {
+pub(crate) fn textos_para_ia(t: &str) -> Vec<usize> {
     t.lines().enumerate().filter(|(_, l)| { let l = l.to_lowercase(); FRASES_IA.iter().any(|f| l.contains(f)) }).map(|(i, _)| i + 1).collect()
 }
 
@@ -502,7 +502,7 @@ pub(crate) fn archivos(raiz: &Ruta) -> Vec<String> {
 const COMPOSES: [&str; 4] = ["compose.yaml", "compose.yml", "docker-compose.yml", "docker-compose.yaml"];
 
 /// Une `base` (carpeta relativa dentro del código) con una ruta relativa del repo; None si sale del código.
-fn dentro(base: &str, rel: &str) -> Option<String> {
+pub(crate) fn dentro(base: &str, rel: &str) -> Option<String> {
     if rel.starts_with('/') || rel.contains("://") || rel.starts_with("git@") || rel.contains('$') || rel.contains('\0') {
         return None;
     }
@@ -521,7 +521,7 @@ fn dentro(base: &str, rel: &str) -> Option<String> {
 }
 
 /// Ruta para el compose del proyecto: `./codigo/<rel>`.
-fn en_codigo(rel: &str) -> String {
+pub(crate) fn en_codigo(rel: &str) -> String {
     if rel.is_empty() { "./codigo".into() } else { format!("./codigo/{rel}") }
 }
 
@@ -642,6 +642,12 @@ fn rutas_del_repo(c: &mut Value, raiz: &Ruta, carpeta: &str, avisos: &mut Vec<Va
 
 /// El análisis de un código ya bajado. `nombre` es el del proyecto propuesto.
 pub(crate) fn analizar(raiz: &Ruta, f: &Fuente, commit: &str, nombre: &str) -> Value {
+    analizar_con(raiz, f, commit, nombre, None)
+}
+
+/// Como `analizar`, pero con el compose que da una tienda (§5.34 fase 3, ya con sus `build:` en `./codigo/…`): no se
+/// deduce del repositorio, pero sus Dockerfile se analizan igual.
+pub(crate) fn analizar_con(raiz: &Ruta, f: &Fuente, commit: &str, nombre: &str, propio: Option<Value>) -> Value {
     let mut avisos: Vec<Value> = vec![];
     let carpeta = f.carpeta.as_str();
     let base = raiz.join(carpeta);
@@ -690,7 +696,19 @@ pub(crate) fn analizar(raiz: &Ruta, f: &Fuente, commit: &str, nombre: &str) -> V
     let dockerfile = ["Dockerfile", "dockerfile", "Containerfile"].iter().find(|c| std::fs::symlink_metadata(base.join(c)).is_ok_and(|m| m.is_file())).map(|c| c.to_string());
     let mut compose = Value::Null;
     let mut forma = "ninguna";
-    if let Some(cf) = &compose_repo {
+    if let Some(c) = propio {
+        forma = "tienda";
+        for (_, s) in c["services"].as_object().into_iter().flatten() {
+            let Some(ctx) = s["build"]["context"].as_str().or(s["build"].as_str()) else { continue };
+            let Some(r) = ctx.strip_prefix("./codigo").map(|r| r.trim_start_matches('/')) else { continue };
+            let df = s["build"]["dockerfile"].as_str().unwrap_or("Dockerfile");
+            match dentro(r, df).and_then(|p| leer(&raiz.join(&p)).map(|t| (p, t))) {
+                Some((p, t)) => avisos.extend(analizar_dockerfile(&t, &p).avisos),
+                None => avisos.push(aviso("bloqueo", "forma", format!("La tienda pide construir con {df}, que no está en el código"), None, None)),
+            }
+        }
+        compose = c;
+    } else if let Some(cf) = &compose_repo {
         match leer(&base.join(cf)).map(|t| crate::tienda::leer_compose(&t)) {
             Some(Ok(mut c)) if c["services"].as_object().is_some_and(|s| s.values().any(|x| !x["build"].is_null())) => {
                 forma = "compose";
@@ -1009,6 +1027,8 @@ pub async fn instalar(State(e): State<Estado>, axum::extract::ConnectInfo(dir): 
         let k = crate::tienda_equipos::Codigo {
             compose: c, nombre: nombre.clone(), titulo: f.repo.clone(), repo: f.web(), referencia, commit, licencia, dir: codigo.clone(), base_datos: p.base_datos.clone(),
             acepto_riesgos: p.acepto_riesgos, mi_contrasena: p.mi_contrasena.clone(), codigo: p.codigo.clone(), informe: json!(avisos), imagenes,
+            fuente: f.a_json(),
+            aprobado: false,
         };
         let r = crate::tienda_equipos::instalar_codigo(&e, dir.ip(), &yo, p.equipo, k).await;
         // Hecho: el análisis ya no vale y su código bajado se borra (si falló, se puede reintentar mientras no caduque).
@@ -1018,17 +1038,48 @@ pub async fn instalar(State(e): State<Estado>, axum::extract::ConnectInfo(dir): 
         }
         return r;
     }
-    let lugar = crate::tienda::Lugar::de(&e, &nombre);
+    let k = Aqui {
+        analisis: p.analisis.clone(), f, referencia, commit, codigo, licencia, avisos, imagenes, compose: c, nombre, base_datos: p.base_datos.clone(),
+        acepto_riesgos: p.acepto_riesgos, mi_contrasena: p.mi_contrasena.clone(), clave: p.codigo.clone(), codigo_portero: p.codigo_portero.clone(), aprobado: false,
+    };
+    instalar_aqui(&e, dir.ip(), &yo, k).await
+}
+
+/// Lo que hace falta para construir e instalar en este servidor un análisis ya revisado.
+pub(crate) struct Aqui {
+    pub analisis: String,
+    pub f: Fuente,
+    pub referencia: String,
+    pub commit: String,
+    pub codigo: PathBuf,
+    pub licencia: Option<String>,
+    pub avisos: Vec<Value>,
+    pub imagenes: Vec<String>,
+    /// Con los `build:` ya fijados (`fijar_builds`).
+    pub compose: Value,
+    pub nombre: String,
+    pub base_datos: String,
+    pub acepto_riesgos: bool,
+    pub mi_contrasena: String,
+    pub clave: String,
+    pub codigo_portero: String,
+    /// Ya aprobado con el PIN en una sala (lo pidió un agente): no se vuelve a pedir la contraseña.
+    pub aprobado: bool,
+}
+
+pub(crate) async fn instalar_aqui(e: &Estado, ip: std::net::IpAddr, yo: &crate::datos::Usuario, k: Aqui) -> R<(StatusCode, Json<Value>)> {
+    let Aqui { analisis, f, referencia, commit, codigo, licencia, avisos, imagenes, compose: c, nombre, base_datos, acepto_riesgos, mi_contrasena, clave, codigo_portero, aprobado } = k;
+    let lugar = crate::tienda::Lugar::de(e, &nombre);
     // Una carpeta de proyecto que ya existe (con lo que tenga) no se toca: si algo falla, se borra solo lo que se creó.
     if std::fs::read_dir(&lugar.proyecto).is_ok_and(|mut l| l.next().is_some()) {
         return Err(error(StatusCode::CONFLICT, "Ya hay un proyecto con ese nombre: cambia «name» en el compose"));
     }
-    let (mut compose, avisos_adaptar) = crate::tienda::adaptar_codigo(&c, &nombre, &f.repo, &p.base_datos);
+    let (mut compose, avisos_adaptar) = crate::tienda::adaptar_codigo(&c, &nombre, &f.repo, &base_datos);
     // Lo que no se puede instalar, antes de pedir que se acepte nada.
     crate::tienda::rechazar_bloqueos(&compose, &lugar)?;
     let r = crate::tienda::riesgos(&compose, &lugar);
     let r_sin_build: Vec<Value> = r.iter().filter(|x| x["tipo"] != "build").cloned().collect();
-    if !r_sin_build.is_empty() && !p.acepto_riesgos {
+    if !r_sin_build.is_empty() && !acepto_riesgos {
         return Err(crate::api::Error(StatusCode::PRECONDITION_REQUIRED, "Esta app pide permisos delicados: revísalos y acéptalos para instalarla".into(), Some(json!({ "riesgos": r_sin_build }))));
     }
     let ocup = crate::tienda::ocupados().await;
@@ -1045,7 +1096,9 @@ pub async fn instalar(State(e): State<Estado>, axum::extract::ConnectInfo(dir): 
     // Siempre la contraseña (y el código): construir ejecuta el código del repositorio en este servidor.
     let mut especiales = crate::tienda::delicados(&r);
     especiales.insert(0, format!("Construye y ejecuta el código de {} @ {}", f.web(), &commit[..12]));
-    crate::tienda::reautenticar(&e, dir.ip(), &yo, &nombre, &especiales, &p.mi_contrasena, &p.codigo, &p.codigo_portero, "app desde su código").await?;
+    if !aprobado {
+        crate::tienda::reautenticar(e, ip, yo, &nombre, &especiales, &mi_contrasena, &clave, &codigo_portero, "app desde su código").await?;
+    }
     if let Some(m) = compose.as_object_mut() {
         if let Some(x) = m.get_mut("x-crewdeck") {
             x["titulo"] = json!(f.repo);
@@ -1059,11 +1112,11 @@ pub async fn instalar(State(e): State<Estado>, axum::extract::ConnectInfo(dir): 
     let _ = std::fs::remove_dir_all(&destino);
     std::fs::rename(&codigo, &destino).map_err(|x| error(StatusCode::INTERNAL_SERVER_ERROR, &format!("No se pudo preparar el código: {x}")))?;
     let _ = std::fs::remove_dir_all(destino.join(".git"));
-    con(|m| m.remove(&p.analisis));
+    con(|m| m.remove(&analisis));
     let texto = serde_json::to_string_pretty(&compose).map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "No se pudo preparar la app"))?;
-    let extra = json!({ "codigo": { "repo": f.web(), "referencia": referencia, "commit": commit, "licencia": licencia }, "base_datos": p.base_datos, "instalada": crate::datos::ahora(), "imagenes": fijadas }).to_string();
-    crate::bitacora::anotar(&e, "docker", &format!("{} construye e instala {} @ {} como «{nombre}»", yo.usuario, f.web(), &commit[..12]), json!({ "proyecto": nombre, "repo": f.web(), "commit": commit }));
-    let salida = match crate::docker::instalar_proyecto(&e, &nombre, &texto, (crate::tienda::ARCHIVO_EXTRA, &extra)).await {
+    let extra = json!({ "codigo": { "repo": f.web(), "referencia": referencia, "commit": commit, "licencia": licencia }, "base_datos": base_datos, "instalada": crate::datos::ahora(), "imagenes": fijadas }).to_string();
+    crate::bitacora::anotar(e, "docker", &format!("{} construye e instala {} @ {} como «{nombre}»", yo.usuario, f.web(), &commit[..12]), json!({ "proyecto": nombre, "repo": f.web(), "commit": commit }));
+    let salida = match crate::docker::instalar_proyecto(e, &nombre, &texto, (crate::tienda::ARCHIVO_EXTRA, &extra)).await {
         Ok(s) => s,
         Err(x) => {
             // Si ni siquiera quedó el compose, no se deja el código suelto.

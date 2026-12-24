@@ -6946,5 +6946,22 @@
  "{1} archivos cambiados": "{1} files changed",
  "{1} commits": "{1} commits",
  "«{1}» volvió a {2}.": "“{1}” went back to {2}.",
- "¿Volver «{1}» a {2}? Se usan la imagen, el compose y el código de antes de la última actualización.": "Take “{1}” back to {2}? The image, compose file and code from before the last update are used."
+ "¿Volver «{1}» a {2}? Se usan la imagen, el compose y el código de antes de la última actualización.": "Take “{1}” back to {2}? The image, compose file and code from before the last update are used.",
+ "Actualizar o volver atrás lo instalado en otros equipos": "Update or roll back what is installed on other machines",
+ "Al instalar una app de la tienda o desde su código, elige otro equipo en «Dónde».": "When you install an app from the store or from its source code, pick another machine under “Where”.",
+ "Apps en otros equipos": "Apps on other machines",
+ "Aún no hay apps en otros equipos": "No apps on other machines yet",
+ "Lo que Crewdeck instaló en otros equipos. Actualizar pide tu contraseña (allí no hay portero que lo revise) y siempre puedes volver a la versión anterior.": "What Crewdeck installed on other machines. Updating asks for your password (there is no gatekeeper there to check it) and you can always go back to the previous version.",
+ "Versión nueva en la tienda": "New version in the store",
+ "Bajando el código que fija la tienda y analizándolo. Puede tardar un minuto.": "Downloading the code pinned by the store and analyzing it. This can take a minute.",
+ "Construir desde el código": "Build from source",
+ "Esta app no trae imagen hecha: se construye en tu servidor (o en otro equipo) desde este código, con el commit que fija la tienda.": "This app has no prebuilt image: it is built on your server (or on another machine) from this code, at the commit pinned by the store.",
+ "La tienda está firmada: el commit va dentro de su firma.": "The store is signed: the commit is covered by its signature.",
+ "compose de la tienda": "store compose",
+ "Abrir la sala": "Open the room",
+ "El agente recibe el análisis y los archivos que importan (compose, Dockerfile, scripts de arranque y licencia), con lo que parece una clave tapado. Solo da su opinión: no puede aprobar ni instalar.": "The agent gets the analysis and the files that matter (compose, Dockerfile, startup scripts and license), with anything that looks like a secret masked. It only gives its opinion: it cannot approve or install.",
+ "Le pediste a {1} que revise el código.": "You asked {1} to review the code.",
+ "No hay salas con agentes: crea una en Salas y añádele un agente.": "There are no rooms with agents: create one in Rooms and add an agent to it.",
+ "Pedido en la sala: la respuesta llega allí.": "Requested in the room: the answer will arrive there.",
+ "Pedir revisión del código": "Ask for a code review"
 }

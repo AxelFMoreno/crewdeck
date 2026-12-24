@@ -28,9 +28,9 @@ const TOPE_COMPARAR: u64 = 1024 * 1024;
 /// Proyectos que se están actualizando: dos actualizaciones a la vez mezclarían las carpetas de código.
 static ACTUALIZANDO: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
-struct Turno(String);
+pub(crate) struct Turno(String);
 impl Turno {
-    fn tomar(p: &str) -> Option<Turno> {
+    pub(crate) fn tomar(p: &str) -> Option<Turno> {
         let mut v = ACTUALIZANDO.lock().unwrap_or_else(|x| x.into_inner());
         if v.iter().any(|x| x == p) {
             return None;
@@ -64,7 +64,7 @@ fn fila(e: &Estado, proyecto: &str) -> Option<Fila> {
 }
 
 /// La última versión publicada y su commit, si es otra que la instalada.
-async fn version_nueva(e: &Estado, f: &Fuente, instalado: &str) -> Result<Option<(String, String)>, String> {
+pub(crate) async fn version_nueva(e: &Estado, f: &Fuente, instalado: &str) -> Result<Option<(String, String)>, String> {
     let Some(tag) = crate::codigo::ultima_version(f).await else { return Ok(None) };
     let tmp = e.0.config.datos.clone();
     let mut g = f.clone();
@@ -91,6 +91,17 @@ pub fn al_arrancar(e: Estado) {
                         let _ = e.0.datos.c().execute("UPDATE apps_codigo SET nueva=?1 WHERE proyecto=?2 AND commit_=?3", rusqlite::params![v, p, commit]);
                     }
                     Err(m) => eprintln!("Apps desde código: {p}: {m}"),
+                }
+            }
+            // Las de otros equipos (§5.35): la misma consulta, aquí (no hace falta el equipo).
+            for (eq, p, fuente, commit) in crate::apps_remotas::de_codigo(&e) {
+                let Some(f) = Fuente::de_json(&fuente) else { continue };
+                match version_nueva(&e, &f, &commit).await {
+                    Ok(n) => {
+                        let v = n.map(|(r, c)| json!({ "referencia": r, "commit": c, "visto": crate::datos::ahora() }).to_string());
+                        let _ = e.0.datos.c().execute("UPDATE apps_equipos SET nueva=?1 WHERE equipo=?2 AND proyecto=?3 AND huella=?4", rusqlite::params![v, eq, p, commit]);
+                    }
+                    Err(m) => eprintln!("Apps desde código en el equipo {eq}: {p}: {m}"),
                 }
             }
             tokio::time::sleep(CADA).await;
@@ -208,7 +219,7 @@ async fn commits_entre(f: &Fuente, antes: &str, ahora: &str) -> Option<i64> {
 pub struct Revisar {
     /// Una versión concreta (etiqueta) en vez de la última publicada.
     #[serde(default)]
-    referencia: String,
+    pub(crate) referencia: String,
 }
 
 /// `POST /api/tienda/codigo/apps/{proyecto}/revisar`: baja la versión nueva (sin ejecutar nada), la analiza y dice qué
@@ -221,16 +232,25 @@ pub async fn revisar(State(e): State<Estado>, h: HeaderMap, Path(proyecto): Path
     }
     let x = fila(&e, &proyecto).ok_or_else(|| error(StatusCode::NOT_FOUND, "Ese proyecto no se instaló desde su código"))?;
     let f = x.fuente.clone().ok_or_else(|| error(StatusCode::CONFLICT, "Esta app se instaló con una versión de Crewdeck que no guardaba su origen: vuelve a instalarla"))?;
-    let (referencia, commit) = if p.referencia.trim().is_empty() {
-        match version_nueva(&e, &f, &x.commit).await.map_err(|m| error(StatusCode::BAD_GATEWAY, &m))? {
+    let v = revisar_comun(&e, &yo, &f, &x.repo, &x.referencia, &x.commit, x.licencia.as_deref(), &proyecto, proyecto.clone(), &p.referencia).await?;
+    if v["al_dia"] == true {
+        let _ = e.0.datos.c().execute("UPDATE apps_codigo SET nueva=NULL WHERE proyecto=?1", [&proyecto]);
+    }
+    Ok(Json(v))
+}
+
+/// Lo común de «Ver qué cambió» (aquí o en otro equipo): fija la versión nueva, la baja junto a la instalada, compara y
+/// analiza. `clave` es lo único que la revisión podrá actualizar (el proyecto, o «equipo/proyecto»).
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn revisar_comun(e: &Estado, yo: &crate::datos::Usuario, f: &Fuente, repo: &str, ref_actual: &str, commit_actual: &str, licencia_actual: Option<&str>, proyecto: &str, clave: String, pedida: &str) -> R<Value> {
+    let al_dia = || json!({ "al_dia": true, "referencia": ref_actual, "commit": commit_actual });
+    let (referencia, commit) = if pedida.trim().is_empty() {
+        match version_nueva(e, f, commit_actual).await.map_err(|m| error(StatusCode::BAD_GATEWAY, &m))? {
             Some(n) => n,
-            None => {
-                let _ = e.0.datos.c().execute("UPDATE apps_codigo SET nueva=NULL WHERE proyecto=?1", [&proyecto]);
-                return Ok(Json(json!({ "al_dia": true, "referencia": x.referencia, "commit": x.commit })));
-            }
+            None => return Ok(al_dia()),
         }
     } else {
-        let r = p.referencia.trim();
+        let r = pedida.trim();
         if !crate::codigo::referencia_valida(r) {
             return Err(error(StatusCode::BAD_REQUEST, "La versión no es válida"));
         }
@@ -238,27 +258,30 @@ pub async fn revisar(State(e): State<Estado>, h: HeaderMap, Path(proyecto): Path
         g.referencia = Some(r.to_string());
         crate::codigo::fijar_commit(&g, &e.0.config.datos).await.map_err(|m| error(StatusCode::BAD_GATEWAY, &m))?
     };
-    if commit == x.commit {
-        return Ok(Json(json!({ "al_dia": true, "referencia": x.referencia, "commit": x.commit })));
+    if commit == commit_actual {
+        return Ok(al_dia());
     }
-    crate::codigo::limpiar(&e);
+    if !(commit_actual.len() == 40 && commit_actual.bytes().all(|b| b.is_ascii_hexdigit())) {
+        return Err(error(StatusCode::CONFLICT, "No se sabe qué versión está instalada: vuelve a instalarla"));
+    }
+    crate::codigo::limpiar(e);
     if crate::codigo::con(|m| m.values().filter(|a| a.por == yo.id).count()) >= 3 {
         return Err(error(StatusCode::TOO_MANY_REQUESTS, "Ya tienes tres análisis sin instalar: espera a que caduquen (una hora) o instala alguno"));
     }
     let id = crate::codigo::id_nuevo();
-    let dir = crate::codigo::dir_codigo(&e).join(&id);
+    let dir = crate::codigo::dir_codigo(e).join(&id);
     std::fs::create_dir_all(&dir).map_err(|x| error(StatusCode::INTERNAL_SERVER_ERROR, &x.to_string()))?;
     crate::codigo::en_curso(|v| v.push(dir.clone()));
     let http = f.base.starts_with("http://");
     let r = async {
-        crate::codigo::bajar(&f, &commit, &dir).await?;
+        crate::codigo::bajar(f, &commit, &dir).await?;
         // La instalada, solo para comparar (sin sacar sus archivos).
         let url = f.git();
-        crate::codigo::git(&dir, http, &["fetch", "-q", "--depth", "1", "--no-tags", "--no-recurse-submodules", "--", &url, &x.commit], 600).await.map_err(|m| format!("No se pudo bajar la versión instalada para comparar: {m}"))?;
+        crate::codigo::git(&dir, http, &["fetch", "-q", "--depth", "1", "--no-tags", "--no-recurse-submodules", "--", &url, commit_actual], 600).await.map_err(|m| format!("No se pudo bajar la versión instalada para comparar: {m}"))?;
         if crate::codigo::tam(&dir) > 2 * crate::codigo::TOPE {
             return Err("Las dos versiones juntas ocupan demasiado: Crewdeck no las compara".to_string());
         }
-        cambios(&dir, http, &x.commit, &commit, &f.carpeta).await
+        cambios(&dir, http, commit_actual, &commit, &f.carpeta).await
     }
     .await;
     let mut que = match r {
@@ -269,10 +292,10 @@ pub async fn revisar(State(e): State<Estado>, h: HeaderMap, Path(proyecto): Path
             return Err(error(StatusCode::BAD_GATEWAY, &m));
         }
     };
-    let mut inf = crate::codigo::analizar(&dir, &f, &commit, &proyecto);
+    let mut inf = crate::codigo::analizar(&dir, f, &commit, proyecto);
     let licencia = inf["licencia"].as_str().map(String::from);
-    if licencia != x.licencia {
-        let texto = format!("La licencia cambió: antes {}, ahora {}", x.licencia.as_deref().unwrap_or("ninguna"), licencia.as_deref().unwrap_or("ninguna"));
+    if licencia.as_deref() != licencia_actual {
+        let texto = format!("La licencia cambió: antes {}, ahora {}", licencia_actual.unwrap_or("ninguna"), licencia.as_deref().unwrap_or("ninguna"));
         if let Some(a) = inf["avisos"].as_array_mut() {
             a.push(crate::codigo::aviso("alto", "licencia", texto, None, None));
         }
@@ -282,21 +305,21 @@ pub async fn revisar(State(e): State<Estado>, h: HeaderMap, Path(proyecto): Path
             a.push(crate::codigo::aviso("medio", "compose", "El compose del repositorio cambió: Crewdeck mantiene el tuyo (puertos y carpetas) y solo cambia la imagen. Si la versión nueva necesita otro servicio, variable o carpeta, cámbialo en Docker → Proyectos".into(), None, None));
         }
     }
-    que["commits"] = json!(commits_entre(&f, &x.commit, &commit).await);
+    que["commits"] = json!(commits_entre(f, commit_actual, &commit).await);
     let avisos = inf["avisos"].as_array().cloned().unwrap_or_default();
     crate::codigo::en_curso(|v| v.retain(|d| d != &dir));
     crate::codigo::con(|m| {
         m.insert(
             id.clone(),
-            Analisis { fuente: f.clone(), referencia: referencia.clone(), commit: commit.clone(), dir: dir.clone(), licencia: licencia.clone(), avisos: avisos.clone(), nombre: proyecto.clone(), hasta: Instant::now() + crate::codigo::CADUCA, por: yo.id, actualiza: Some(proyecto.clone()) },
+            Analisis { fuente: f.clone(), referencia: referencia.clone(), commit: commit.clone(), dir: dir.clone(), licencia: licencia.clone(), avisos: avisos.clone(), nombre: proyecto.to_string(), hasta: Instant::now() + crate::codigo::CADUCA, por: yo.id, actualiza: Some(clave) },
         )
     });
-    crate::bitacora::anotar(&e, "docker", &format!("{} revisó la versión {referencia} de {} ({proyecto})", yo.usuario, f.web()), json!({ "proyecto": proyecto, "commit": commit }));
-    Ok(Json(json!({
-        "analisis": id, "proyecto": proyecto, "repo": x.repo, "referencia": referencia, "commit": commit,
-        "instalada": { "referencia": x.referencia, "commit": x.commit, "licencia": x.licencia },
+    crate::bitacora::anotar(e, "docker", &format!("{} revisó la versión {referencia} de {} ({proyecto})", yo.usuario, f.web()), json!({ "proyecto": proyecto, "commit": commit }));
+    Ok(json!({
+        "analisis": id, "proyecto": proyecto, "repo": repo, "referencia": referencia, "commit": commit,
+        "instalada": { "referencia": ref_actual, "commit": commit_actual, "licencia": licencia_actual },
         "licencia": licencia, "estado": inf["estado"], "avisos": avisos, "cambios": que,
-    })))
+    }))
 }
 
 #[derive(Deserialize)]
@@ -391,7 +414,7 @@ pub async fn actualizar(State(e): State<Estado>, axum::extract::ConnectInfo(ip):
     Ok(Json(json!({ "ok": true, "proyecto": proyecto, "referencia": referencia, "commit": commit, "salida": v["salida"] })))
 }
 
-fn extra_codigo(dir: &Ruta, codigo: &Value) {
+pub(crate) fn extra_codigo(dir: &Ruta, codigo: &Value) {
     let ruta = dir.join(crate::tienda::ARCHIVO_EXTRA);
     if let Some(mut v) = std::fs::read_to_string(&ruta).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()) {
         v["codigo"] = codigo.clone();

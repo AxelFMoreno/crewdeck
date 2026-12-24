@@ -9987,6 +9987,7 @@
     const sub = tdSub();
     if (sub[0] === 'tiendas') { ponerTitulo('Tiendas', 'Tiendas de apps agregadas', 'Tiendas'); return tdPintarTiendas(foco); }
     if (sub[0] === 'codigo') { ponerTitulo('Desde su código', 'Instalar una app desde GitHub o Forgejo', 'Desde su código'); return tdCodigo(foco); }
+    if (sub[0] === 'equipos') { ponerTitulo(trK('Apps en otros equipos'), trK('Actualizar o volver atrás lo instalado en otros equipos'), trK('Apps en otros equipos')); return tdEquiposApps(foco); }
     if (!TD.tiendas.length) return tdVacia();
     if (sub[0] === 'app' && sub[1] && sub[2]) return tdFicha(sub[1], sub[2], foco);
     return tdCatalogo(foco);
@@ -10041,6 +10042,53 @@
     $(foco && $(foco, caja) ? foco : '[name=url]', caja).focus();
     tdCodApps();
   }
+  // ---- Apps en otros equipos (§5.35, fase 5): actualizar y volver atrás las de la tienda y las de su código ----
+  async function tdEquiposApps(foco, refrescar) {
+    const caja = TD.caja;
+    if (!refrescar) caja.innerHTML = `<a class="enlace td-volver" href="#/tienda">${ic('i-atras')}${tr('Tienda')}</a><div id="td-eqa"><p class="esqueleto">${tr('Cargando…')}</p></div>`;
+    let r;
+    try { r = await api('GET', '/api/tienda/equipos/apps'); } catch (e) { if (e.estado === 401) return sesionCaducada(); const x = $('#td-eqa'); if (x) x.innerHTML = `<p class="dc-nota aviso">${ic('i-aviso')}<span>${esc(e.message)}</span></p>`; return; }
+    const x = $('#td-eqa');
+    if (!x) return;
+    TD.eqApps = r.apps || [];
+    if (!TD.eqApps.length) { x.innerHTML = `<div class="tarjeta"><div class="vacia"><span class="ico-v">${ic('i-equipos')}</span><b>${tr('Aún no hay apps en otros equipos')}</b><p>${tr('Al instalar una app de la tienda o desde su código, elige otro equipo en «Dónde».')}</p></div></div>`; return; }
+    const ver = (a) => a.tipo === 'codigo' ? `<span class="mono">${esc(a.referencia || '')} · ${esc(String(a.commit || '').slice(0, 12))}</span>` : esc(a.app);
+    x.innerHTML = `<section class="tarjeta td-cod-apps" aria-labelledby="td-eqa-t"><h2 id="td-eqa-t">${ic('i-equipos')}${tr('Apps en otros equipos')}</h2>
+      <p class="nota">${tr('Lo que Crewdeck instaló en otros equipos. Actualizar pide tu contraseña (allí no hay portero que lo revise) y siempre puedes volver a la versión anterior.')}</p>
+      <ul class="td-ca-lista">${TD.eqApps.map((a, i) => `<li class="td-ca" data-td-eqa="${i}"><div class="td-ca-cab">
+        <div><b>${esc(a.titulo || a.proyecto)}</b><small>${esc(a.equipo_nombre)} · ${a.tipo === 'codigo' ? esc(String(a.repo || '').replace(/^https?:\/\//, '')) + ' · ' : ''}${ver(a)}</small></div>
+        ${a.tipo === 'codigo' ? (a.nueva ? `<span class="chip aviso">${tr('Versión nueva: {1}', { 1: esc(a.nueva.referencia || '') })}</span>` : '') : (a.nueva ? `<span class="chip aviso">${tr('Versión nueva en la tienda')}</span>` : '')}
+        <div class="td-ca-bot">
+          ${a.tipo === 'codigo' ? (a.sin_origen ? '' : `<button type="button" class="boton chico ${a.nueva ? 'primario' : ''}" data-td-eqb="revisar">${ic(a.nueva ? 'i-buscar' : 'i-reiniciar')}${a.nueva ? tr('Ver qué cambió') : tr('Buscar versión nueva')}</button>`)
+            : (a.nueva ? `<button type="button" class="boton chico primario" data-td-eqb="actualizar">${ic('i-descargar')}${tr('Actualizar')}</button>` : '')}
+          ${a.anterior ? `<button type="button" class="boton chico" data-td-eqb="volver">${ic('i-historial')}${tr('Volver a la anterior')}</button>` : ''}</div></div>
+        <div class="td-ca-res" aria-live="polite"></div></li>`).join('')}</ul></section>`;
+    if (foco) { const f = $(foco, caja); if (f) f.focus(); }
+  }
+  document.addEventListener('click', async (ev) => {
+    const b = ev.target.closest && ev.target.closest('[data-td-eqb]');
+    if (!b) return;
+    const li = b.closest('[data-td-eqa]'), a = (TD.eqApps || [])[Number(li.dataset.tdEqa)];
+    if (!a) return;
+    const base = `/api/tienda/equipos/${encodeURIComponent(a.equipo)}/apps/${encodeURIComponent(a.proyecto)}`;
+    const d = { titulo: `${a.titulo || a.proyecto} (${a.equipo_nombre})`, app: a.proyecto, proyecto: a.proyecto, url_actualizar: `${base}/actualizar`, url_volver: `${base}/volver` };
+    if (b.dataset.tdEqb === 'actualizar') return tdDlgActualizar(d, b);
+    if (b.dataset.tdEqb === 'volver') return tdDlgVolver(d, b);
+    const res = $('.td-ca-res', li), antes = b.innerHTML;
+    b.disabled = true; b.textContent = tr('Bajando y comparando…');
+    res.innerHTML = `<p class="esqueleto">${tr('Bajando la versión nueva y comparándola con la tuya. Puede tardar un minuto.')}</p>`;
+    try {
+      const r = await api('POST', `${base}/revisar`, {});
+      if (!res.isConnected) return;
+      if (r.al_dia) { res.innerHTML = `<p class="dc-nota">${ic('i-hecho')}<span>${tr('Está al día: no hay una versión publicada más nueva.')}</span></p>`; return; }
+      res.innerHTML = tdCodCambios(r, `${base}/actualizar`);
+      $('h3', res).focus();
+    } catch (e) {
+      if (e.estado === 401) return sesionCaducada();
+      if (res.isConnected) res.innerHTML = `<p class="dc-nota aviso">${ic('i-aviso')}<span>${esc(e.message)}</span></p>`;
+    } finally { if (b.isConnected) { b.disabled = false; b.innerHTML = antes; } }
+  });
+
   // ---- Versiones de las apps desde su código (§5.34, fase 2): aviso, qué cambió, actualizar y volver atrás ----
   async function tdCodApps() {
     const caja = $('#td-cod-apps');
@@ -10060,7 +10108,7 @@
         ${a.anterior ? `<button type="button" class="boton chico" data-td-ca="volver" data-ref="${esc(a.anterior.referencia || String(a.anterior.commit || '').slice(0, 12))}">${ic('i-historial')}${tr('Volver a {1}', { 1: esc(a.anterior.referencia || String(a.anterior.commit || '').slice(0, 12)) })}</button>` : ''}</div></div>
         <div class="td-ca-res" aria-live="polite"></div></li>`).join('')}</ul></section>`;
   }
-  function tdCodCambios(r) {
+  function tdCodCambios(r, url) {
     const c = r.cambios || {}, avisos = r.avisos || [];
     const altoLic = avisos.some((a) => a.tema === 'licencia' && a.nivel === 'alto');
     const alto = avisos.some((a) => a.nivel === 'alto' && a.tema !== 'licencia');
@@ -10072,7 +10120,7 @@
       ${avisos.length ? `<ul class="td-cod-av">${avisos.map((a) => { const n = TD_NIVEL[a.nivel] || [a.nivel, '']; return `<li><span class="chip ${n[1]}">${esc(n[0])}</span><span>${esc(a.texto)}${a.archivo ? ` <small class="mono">${esc(a.archivo)}${a.linea ? ':' + esc(String(a.linea)) : ''}</small>` : ''}</span></li>`; }).join('')}</ul>` : ''}
       ${(c.diffs || []).length ? `<p class="nota">${tr('Lo que más importa revisar (cómo se construye y arranca, y la licencia):')}</p>${c.diffs.map((d) => `<details class="td-ca-diff"><summary class="mono">${esc(d.archivo)}${d.de_la_app ? '' : ` <small>(${tr('fuera de la carpeta de la app')})</small>`}</summary><pre class="mono">${esc(d.diff || '')}${d.cortado ? '\n…' : ''}</pre></details>`).join('')}` : `<p class="dc-nota">${ic('i-hecho')}<span>${tr('No cambió el Dockerfile, el compose, los scripts de arranque ni la licencia.')}</span></p>`}
       ${(c.archivos || []).length ? `<details class="td-ca-diff"><summary>${tr('Todos los archivos cambiados')}</summary><ul class="td-lista mono">${c.archivos.map((a) => `<li>${esc(a.estado)} ${esc(a.archivo)}</li>`).join('')}${c.total_archivos > c.archivos.length ? `<li>…</li>` : ''}</ul></details>` : ''}
-      ${bloquea ? '' : `<form class="aj-form" data-td-ca-act novalidate data-analisis="${esc(r.analisis)}" data-proyecto="${esc(r.proyecto)}"><div class="error" role="alert" hidden></div>
+      ${bloquea ? '' : `<form class="aj-form" data-td-ca-act novalidate data-analisis="${esc(r.analisis)}" data-proyecto="${esc(r.proyecto)}" data-url="${esc(url || `/api/tienda/codigo/apps/${encodeURIComponent(r.proyecto)}/actualizar`)}"><div class="error" role="alert" hidden></div>
         <p class="dc-nota aviso">${ic('i-aviso')}<span>${tr('Actualizar construye y ejecuta el código de la versión nueva en tu servidor. La versión de ahora se guarda para volver atrás si la nueva falla. Se te pedirá tu contraseña.')}</span></p>
         ${altoLic ? `<label class="dc-fs-op"><input type="checkbox" name="acepto_licencia"><span><b>${tr('Entiendo lo que dice la licencia')}</b><small>${tr('Revisa si te permite seguir usándola así.')}</small></span></label>` : ''}
         ${alto ? `<label class="dc-fs-op"><input type="checkbox" name="acepto_alto"><span><b>${tr('Leí los avisos de riesgo alto')}</b><small>${tr('Y quiero actualizar de todos modos.')}</small></span></label>` : ''}
@@ -10122,9 +10170,9 @@
     if (E.acepto_alto && !cuerpo.acepto_alto) return errorEn(f, tr('Marca que leíste los avisos de riesgo alto para seguir'));
     ocupado(f, true, tr('Construyendo y actualizando… (unos minutos)'));
     try {
-      const r = await api('POST', `/api/tienda/codigo/apps/${encodeURIComponent(f.dataset.proyecto)}/actualizar`, cuerpo);
+      const r = await api('POST', f.dataset.url, cuerpo);
       aviso(tr('Listo: «{1}» quedó en {2}.', { 1: r.proyecto, 2: r.referencia }));
-      tdCodApps();
+      if (tdSub()[0] === 'equipos') tdEquiposApps(null, true); else tdCodApps();
     } catch (e) {
       if (e.estado === 401) return sesionCaducada();
       if (!f.isConnected) return;
@@ -10141,8 +10189,9 @@
     return `<section class="tarjeta td-cod-inf" aria-labelledby="td-cod-r">
       <div class="td-cod-cab"><h3 id="td-cod-r">${esc(String(r.repo || '').replace(/^https?:\/\//, ''))}</h3>
         <span class="chip ${est[1]}">${esc(est[0])}</span><span class="chip">${r.licencia ? `Licencia ${esc(r.licencia)}` : 'Sin licencia'}</span></div>
-      <p class="nota chica mono">${esc(r.referencia || '')} · ${esc(String(r.commit || '').slice(0, 12))} · ${r.forma === 'compose' ? 'compose del repositorio' : r.forma === 'dockerfile' ? 'Dockerfile' : 'sin forma de construirla'} · ${esc(String(r.archivos || 0))} archivos</p>
+      <p class="nota chica mono">${esc(r.referencia || '')} · ${esc(String(r.commit || '').slice(0, 12))} · ${r.forma === 'tienda' ? esc(tr('compose de la tienda')) : r.forma === 'compose' ? 'compose del repositorio' : r.forma === 'dockerfile' ? 'Dockerfile' : 'sin forma de construirla'} · ${esc(String(r.archivos || 0))} archivos</p>
       ${avisos.length ? `<ul class="td-cod-av">${avisos.map((a) => { const n = TD_NIVEL[a.nivel] || [a.nivel, '']; return `<li><span class="chip ${n[1]}">${esc(n[0])}</span><span>${esc(a.texto)}${a.archivo ? ` <small class="mono">${esc(a.archivo)}${a.linea ? ':' + esc(String(a.linea)) : ''}</small>` : ''}</span></li>`; }).join('')}</ul>` : `<p class="dc-nota">${ic('i-hecho')}<span>El análisis no encontró nada que revisar.</span></p>`}
+      <div class="td-cod-rev" data-analisis="${esc(r.analisis)}"><button type="button" class="boton chico" data-td-cod-rev>${ic('i-agentes')}${tr('Pedir revisión del código')}</button></div>
       ${bloquea ? '' : `<form class="aj-form" data-td-cod-i novalidate data-analisis="${esc(r.analisis)}"><div class="error" role="alert" hidden></div>
         <fieldset class="us-ops td-cod-donde"><legend>Dónde se construye</legend>
           <label class="dc-fs-op"><input type="radio" name="donde" value="0" checked><span><b>Este servidor</b><small>Construir e instalar van en el mismo equipo.</small></span></label>
@@ -10155,6 +10204,47 @@
         <div class="td-cod-riesgos"></div>
         <div class="acciones"><button type="submit" class="boton primario">${ic('i-descargar')}Construir e instalar</button></div></form>`}</section>`;
   }
+  // «Pedir revisión del código» (§5.34, fase 4): el análisis y los archivos que importan, a un agente de una sala.
+  document.addEventListener('click', async (ev) => {
+    const b = ev.target.closest && ev.target.closest('[data-td-cod-rev], [data-td-cod-rev-enviar], [data-td-cod-rev-cancelar]');
+    if (!b) return;
+    const caja = b.closest('.td-cod-rev');
+    if (b.matches('[data-td-cod-rev-cancelar]')) { caja.innerHTML = `<button type="button" class="boton chico" data-td-cod-rev>${ic('i-agentes')}${tr('Pedir revisión del código')}</button>`; $('[data-td-cod-rev]', caja).focus(); return; }
+    if (b.matches('[data-td-cod-rev]')) {
+      b.disabled = true;
+      let salas;
+      try { salas = (await api('GET', '/api/salas')).filter((x) => Array.isArray(x.agentes) && x.agentes.length); } catch (e) {
+        if (e.estado === 401) return sesionCaducada();
+        b.disabled = false; return aviso(e.message, true);
+      }
+      caja.revSalas = salas;
+      const cancelar = `<button type="button" class="boton chico fantasma" data-td-cod-rev-cancelar>${tr('Cancelar')}</button>`;
+      if (!salas.length) { caja.innerHTML = `<p class="nota">${tr('No hay salas con agentes: crea una en Salas y añádele un agente.')}</p><div class="acciones">${cancelar}</div>`; return; }
+      caja.innerHTML = `<div class="ag-confirmar" role="group" aria-label="${esc(tr('Pedir revisión del código'))}">
+        <p class="nota">${tr('El agente recibe el análisis y los archivos que importan (compose, Dockerfile, scripts de arranque y licencia), con lo que parece una clave tapado. Solo da su opinión: no puede aprobar ni instalar.')}</p>
+        <div class="dk-rev-campos"><label class="campo">${tr('Sala')}<select class="input" data-td-rev-sala>${salas.map((x) => `<option value="${esc(x.id)}">${esc(x.nombre)}</option>`).join('')}</select></label>
+          <label class="campo">${tr('Agente')}<select class="input" data-td-rev-agente>${dkRevOpcionesAgente(salas[0])}</select></label></div>
+        <label class="campo">${tr('Nota (opcional)')}<textarea class="input" data-td-rev-nota rows="2" maxlength="4000"></textarea></label>
+        <p class="error" role="alert" hidden></p>
+        <div class="acciones">${cancelar}<button type="button" class="boton chico primario" data-td-cod-rev-enviar>${ic('i-enviar')}${tr('Pedir revisión')}</button></div></div>`;
+      $('[data-td-rev-sala]', caja).addEventListener('change', (e2) => { const sx = salas.find((x) => String(x.id) === e2.target.value); $('[data-td-rev-agente]', caja).innerHTML = dkRevOpcionesAgente(sx); });
+      $('[data-td-rev-sala]', caja).focus();
+      return;
+    }
+    const sala = (caja.revSalas || []).find((x) => String(x.id) === $('[data-td-rev-sala]', caja).value);
+    if (!sala) return;
+    const ag = sala.agentes.find((a) => String(a.id) === $('[data-td-rev-agente]', caja).value);
+    const nota = $('[data-td-rev-nota]', caja).value.trim(), err = $('.error', caja);
+    b.disabled = true; err.hidden = true;
+    try {
+      const r = await api('POST', '/api/tienda/codigo/revision', { analisis: caja.dataset.analisis, sala: sala.id, ...(ag ? { agente: ag.id } : {}), ...(nota ? { nota } : {}) });
+      aviso(tr('Le pediste a {1} que revise el código.', { 1: ag ? ag.nombre : tr('un agente') }));
+      caja.innerHTML = `<p class="dc-nota">${ic('i-hecho')}<span>${tr('Pedido en la sala: la respuesta llega allí.')} <a class="enlace" href="#/chat/${encodeURIComponent(r.sala != null ? r.sala : sala.id)}" target="_blank" rel="noopener">${tr('Abrir la sala')}</a></span></p>`;
+    } catch (e) {
+      if (e.estado === 401) return sesionCaducada();
+      b.disabled = false; err.hidden = false; err.innerHTML = `${ic('i-aviso')}<span>${esc(e.message)}</span>`;
+    }
+  });
   // «Dónde se construye» (§5.35, fase 3): este servidor o un equipo vinculado por SSH con Docker (y rsync).
   function tdCodDonde(f, basesAqui) {
     if (!f) return;
@@ -10253,9 +10343,11 @@
       caja.innerHTML = `<div class="ag-barra td-barra">
           <label class="dk-buscar td-buscar">${ic('i-buscar')}<span class="oculto">Buscar apps</span><input class="input" type="search" id="td-q" placeholder="Buscar apps" autocomplete="off" value="${esc(TD.q)}"></label>
           <span class="td-barra-bot"><a class="boton chico" href="#/tienda/tiendas">${ic('i-capas')}Tiendas <span class="td-num">${TD.tiendas.length}</span></a>
-          ${esAdmin() ? `<a class="boton chico" href="#/tienda/codigo">${ic('i-rama')}Desde GitHub o Forgejo</a>` : ''}
+          ${esAdmin() ? `<a class="boton chico" href="#/tienda/codigo">${ic('i-rama')}Desde GitHub o Forgejo</a><a class="boton chico" href="#/tienda/equipos" data-td-eq-enlace hidden>${ic('i-equipos')}${tr('Apps en otros equipos')}</a>` : ''}
           <button type="button" class="boton chico primario" data-td="agregar">${ic('i-mas')}Agregar tienda</button></span></div>
         ${tdIaLocal()}<div id="td-cat-lista" aria-live="polite"><p class="esqueleto">Cargando apps…</p></div>${tdNotaPie()}`;
+      // «Apps en otros equipos» solo si las hay.
+      if (esAdmin()) api('GET', '/api/tienda/equipos/apps').then((r) => { const x = $('[data-td-eq-enlace]', caja); if (x && (r.apps || []).length) x.hidden = false; }).catch(() => { /* sin enlace */ });
     }
     const qs = new URLSearchParams();
     if (TD.cat) qs.set('categoria', TD.cat);
@@ -10361,6 +10453,8 @@
          ${esAdmin() ? `<button type="button" class="boton" data-td="fijar">${ic('i-fijar')}Fijar en el menú</button>` : ''}
          <a class="boton fantasma" href="${dkHash('proyectos', d.instalada)}">${ic('i-docker')}Ir al proyecto en Docker</a>`
       : d.compatible === false ? `<span class="chip mal">No compatible con este equipo${d.arquitecturas && d.arquitecturas.length ? ` (solo ${esc(d.arquitecturas.join(', '))})` : ''}</span>`
+        : d.fuente && d.fuente.repo ? `<button type="button" class="boton primario" data-td="codigo">${ic('i-rama')}${tr('Construir desde el código')}</button>`
+        : d.fuente && d.fuente.error ? `<span class="chip mal">${esc(d.fuente.error)}</span>`
         : `<button type="button" class="boton primario" data-td="instalar"${tdHayBloqueo(rs) ? ' disabled title="Pide algo que Crewdeck no permite"' : ''}>${ic('i-descargar')}Instalar</button>`;
     TD.caja.innerHTML = `<div class="td-ficha" data-td-app="${esc(d.app)}">
       <a class="enlace td-volver" href="#/tienda">${ic('i-atras')}Tienda</a>
@@ -10370,7 +10464,11 @@
           <div class="td-chips"><span class="chip">${esc(tdCat(d.categoria))}</span>${d.autor ? `<span class="chip">${esc(d.autor)}</span>` : ''}${tienda ? `<span class="chip">${ic('i-capas')}${esc(tienda.nombre)}</span>${tienda.oficial ? tdChipOficial() : ''}` : ''}${tdChips(d)}</div>
           <div class="td-cab-bot">${botones}</div></div>
       </section>
-      ${rs.length ? tdRiesgos(rs) : ''}
+      ${d.fuente && d.fuente.repo ? `<section class="tarjeta td-fuente" aria-labelledby="td-fu"><div class="tit">${ic('i-rama')}<h3 id="td-fu">${tr('Desde su código')}</h3></div>
+        <p class="nota">${tr('Esta app no trae imagen hecha: se construye en tu servidor (o en otro equipo) desde este código, con el commit que fija la tienda.')}${d.firma === 'firmada' ? ' ' + tr('La tienda está firmada: el commit va dentro de su firma.') : ''}</p>
+        <p class="mono chica"><a class="enlace" href="${esc(d.fuente.repo)}" target="_blank" rel="noopener">${esc(d.fuente.repo.replace(/^https?:\/\//, ''))}</a>${d.fuente.carpeta ? ` / ${esc(d.fuente.carpeta)}` : ''} @ ${esc(d.fuente.version ? d.fuente.version + ' · ' : '')}${esc(String(d.fuente.commit).slice(0, 12))}</p>
+        <div id="td-cod-res" aria-live="polite"></div></section>` : ''}
+      ${rs.length ? tdRiesgos(rs.filter((r) => !(d.fuente && d.fuente.repo && r.tipo === 'build'))) : ''}
       <div class="td-cols">
         <section class="tarjeta" aria-labelledby="td-desc"><div class="tit">${ic('i-tienda')}<h3 id="td-desc">Descripción</h3></div>
           <p class="td-texto">${tdTexto(d.descripcion || d.lema || 'Sin descripción.')}</p>
@@ -10410,6 +10508,7 @@
     if (q === 'oficial') return tdPonerOficial(b);
     if (q === 'limpiar') { TD.q = ''; TD.cat = ''; const i = $('#td-q', TD.caja); if (i) i.value = ''; return tdCatalogo('#td-q'); }
     if (q === 'instalar' && TD.ficha) return tdDlgInstalar(TD.ficha, b);
+    if (q === 'codigo' && TD.ficha) return tdFichaCodigo(TD.ficha, b);
     if (q === 'actualizar' && TD.ficha) return tdDlgActualizar(TD.ficha, b);
     if (q === 'fijar' && TD.ficha) return maFijarTienda(TD.ficha, b);
     if (q === 'volver' && TD.ficha) return tdDlgVolver(TD.ficha, b);
@@ -10418,7 +10517,27 @@
     if (q === 'quitar-tienda' && t) return tdDlgQuitar(t, b);
     if (q === 'clave-tienda' && t) return tdDlgClave(t, b);
   }
+  // App de la tienda que se construye desde su código (§5.34, fase 3): mismo análisis e instalación que «Desde su código».
+  async function tdFichaCodigo(d, b) {
+    const res = $('#td-cod-res');
+    if (!res) return;
+    const antes = b.innerHTML;
+    b.disabled = true; b.textContent = tr('Bajando y analizando…');
+    res.innerHTML = `<p class="esqueleto">${tr('Bajando el código que fija la tienda y analizándolo. Puede tardar un minuto.')}</p>`;
+    try {
+      const r = await api('POST', `${tdRutaApp(d)}/codigo`);
+      if (!res.isConnected) return;
+      res.innerHTML = tdCodInforme(r);
+      tdCodDonde($('[data-td-cod-i]', res), r.bases || []);
+      const t = $('h3', res); if (t) { t.tabIndex = -1; t.focus(); }
+      b.hidden = true;
+    } catch (e) {
+      if (e.estado === 401) return sesionCaducada();
+      if (res.isConnected) res.innerHTML = `<p class="dc-nota aviso">${ic('i-aviso')}<span>${esc(e.message)}</span></p>`;
+    } finally { if (b.isConnected) { b.disabled = false; b.innerHTML = antes; } }
+  }
   async function tdAbrirInstalar(a, boton) {
+    if (a.codigo) { location.hash = tdHash(a); return; }
     boton.disabled = true;
     try { const d = await api('GET', tdRutaApp(a)); tdDlgInstalar(d, boton); } catch (e) {
       if (e.estado === 401) return sesionCaducada();
@@ -10651,6 +10770,7 @@
   // Recarga la ficha o el catálogo sin quitar el diálogo abierto.
   async function tdRefrescarFondo() {
     const sub = tdSub();
+    if (sub[0] === 'equipos') return tdEquiposApps(null, true);
     if (sub[0] === 'app' && sub[1] && sub[2]) {
       try {
         const d = await api('GET', `/api/tienda/apps/${encodeURIComponent(sub[1])}/${encodeURIComponent(sub[2])}`);
@@ -10695,7 +10815,7 @@
       try {
         const cuerpo = { acepto_riesgos: acepto };
         if (imagenes) cuerpo.imagenes = imagenes;
-        const r = await api('POST', `${tdRutaApp(d)}/actualizar`, cuerpo);
+        const r = await api('POST', d.url_actualizar || `${tdRutaApp(d)}/actualizar`, cuerpo);
         tdOcupada(capa, false);
         tdResultado(capa, d, r, 'actualizada');
       } catch (er) {
@@ -10728,7 +10848,7 @@
       e.preventDefault();
       errorEn(f, ''); ocupado(f, true, 'Volviendo…'); tdOcupada(capa, true);
       try {
-        await api('POST', `/api/docker/proyectos/${encodeURIComponent(d.instalada)}/volver`);
+        await api('POST', d.url_volver || `/api/docker/proyectos/${encodeURIComponent(d.instalada)}/volver`);
         tdCerrar();
         aviso(`${d.titulo || d.app} volvió a la versión anterior.`);
         await tdRefrescarFondo();

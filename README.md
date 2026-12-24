@@ -151,6 +151,9 @@ Paste the link to a public repository (GitHub or your own Forgejo) and Crewdeck 
 - **A clear report**: compatible or not, the license (with a strong warning if it has none), risky build steps (`curl | sh`, unpinned base images), files that look like keys, and texts aimed at an AI (like "ignore your instructions"), each with its file and line.
 - **You decide**: an editable compose, where to build it (this server or another machine), and your password, because building runs the repository's code. The same rules as the store apply on top: blocks, sensitive permissions and the Docker gatekeeper.
 - **Updates you review first**: every 12 hours Crewdeck checks for a new release. "See what changed" shows the commits, the changed files and the diff of what matters (Dockerfile, compose, start scripts, license), with the analysis repeated. Updating keeps your ports and folders, and **"Go back"** restores the previous image, compose and code.
+- **On your other machines too**: Store → "Apps on other machines" lists what Crewdeck installed elsewhere, with the new versions of the store or of the repository. Updating there asks for your password (there is no gatekeeper on that machine), shows the images that change, and if the new version doesn't start it puts back the previous compose, images and code. "Go back" writes what Crewdeck saved, not what the machine says.
+- **Store apps built from source**: a store can publish an app without a prebuilt image by pinning its repository and full commit (`x-crewdeck.fuente`). In a signed store that commit is covered by the signature. The app page offers "Build from source" and goes through the same analysis.
+- **Agents, with your approval**: `crewdeck-docker crear --codigo "<link>"` lets an agent ask for it. Crewdeck downloads and analyzes it and, unless it finds texts aimed at an AI, sensitive permissions or busy ports, asks you in the room with your PIN. The agent only gets Crewdeck's summary, never the repository's code or texts. And "Ask for a code review" sends an agent the analysis and the files that matter (keys masked) for a second opinion: it can't approve or install.
 
 | Analysis before installing | What changed in a new version |
 |---|---|
@@ -532,6 +535,16 @@ Open `http://<your-server>:8080` and follow the wizard:
 
 In a few minutes you have your server and your AI team up and running.
 
+**Build it from source** (also if the release page has no version yet). You need stable Rust and a C compiler (`sudo apt install build-essential`; SQLite comes bundled):
+
+```sh
+git clone https://github.com/AxelFMoreno/crewdeck.git && cd crewdeck
+cargo build --release -p crewdeck
+sudo bash instalador/instalar.sh --binario target/release/crewdeck
+```
+
+For a binary that works on any Debian 12+ or Ubuntu 24.04+ (or to build for ARM64 from x86-64), use the image in `herramientas/rust-builder/`: `docker build -t crewdeck-builder herramientas/rust-builder`, then `mkdir -p .cache && docker run --rm --user "$(id -u):$(id -g)" -v "$PWD":/src -v "$PWD/.cache":/cache -w /src crewdeck-builder cargo build --release -p crewdeck` (the binary ends up in `.cache/target/release/crewdeck`; add `--target aarch64-unknown-linux-gnu` for ARM64).
+
 Only have a phone? Install the Android app (`crewdeck-android.apk` from the release page) and choose **"This phone will be my server"**. For old tablets used as a rack monitor, `crewdeck-monitor.apk` (Android 4.4 or later).
 
 ### Requirements
@@ -575,7 +588,7 @@ Cloud agents **don't run the AI on your machine**: the model runs elsewhere, and
 
 ## Development
 - `nucleo/`: the service in **Rust** (axum, SQLite). `web/`: the interface in HTML, CSS and JavaScript with no frameworks, embedded in the binary. `android/`: the app (Java, with no dependencies beyond wireguard-android). `android-monitor/`: Crewdeck Monitor for old tablets (Java, Android 4.4+). The icons are custom SVG, no emoji.
-- Build: `cargo build --release` (stable Rust). For a binary that works on Debian 12+ and Ubuntu 24.04+, and for ARM64, there's the image in `herramientas/rust-builder/`.
+- Build: `cargo build --release -p crewdeck` (stable Rust and a C compiler). For a binary that works on Debian 12+ and Ubuntu 24.04+, and for ARM64, there's the image in `herramientas/rust-builder/`.
 - Tests:
   - core: `cargo test`;
   - web: `node pruebas/prueba-web-dom.cjs` (with `jsdom` installed) against the fake API in `pruebas/api-falsa.js`.
@@ -744,6 +757,9 @@ Pega el enlace de un repositorio público (de GitHub o de tu propio Forgejo) y C
 - **Un informe claro**: si es compatible, la licencia (con un aviso fuerte si no tiene), pasos de construcción arriesgados (`curl | sh`, imágenes base sin versión), archivos que parecen claves y textos dirigidos a una IA (como «ignora tus instrucciones»), cada uno con su archivo y línea.
 - **Decides tú**: compose editable, dónde se construye (este servidor u otro equipo) y tu contraseña, porque construir ejecuta el código del repositorio. Encima se aplican las mismas reglas de la tienda: bloqueos, permisos delicados y el portero de Docker.
 - **Actualizaciones que revisas antes**: cada 12 horas Crewdeck mira si hay una versión nueva. «Ver qué cambió» enseña los commits, los archivos cambiados y el diff de lo que importa (Dockerfile, compose, scripts de arranque, licencia), con el análisis repetido. Actualizar conserva tus puertos y carpetas, y **«Volver»** restaura la imagen, el compose y el código anteriores.
+- **También en tus otros equipos**: Tienda → «Apps en otros equipos» enseña lo que Crewdeck instaló fuera, con las versiones nuevas de la tienda o del repositorio. Actualizar allí pide tu contraseña (en ese equipo no hay portero), enseña las imágenes que cambian y, si la versión nueva no arranca, deja otra vez el compose, las imágenes y el código de antes. «Volver» escribe lo que Crewdeck guardó, no lo que diga el equipo.
+- **Apps de la tienda construidas desde su código**: una tienda puede publicar una app sin imagen hecha, fijando su repositorio y su commit completo (`x-crewdeck.fuente`). En una tienda firmada ese commit va dentro de la firma. La ficha ofrece «Construir desde el código» y pasa por el mismo análisis.
+- **Agentes, con tu aprobación**: con `crewdeck-docker crear --codigo "<enlace>"` un agente puede pedirlo. Crewdeck lo baja y lo analiza y, salvo que encuentre textos dirigidos a una IA, permisos delicados o puertos ocupados, te lo pide en la sala con tu PIN. El agente solo recibe el resumen de Crewdeck, nunca el código ni los textos del repositorio. Y «Pedir revisión del código» manda a un agente el análisis y los archivos que importan (con las claves tapadas) para que opine: no puede aprobar ni instalar.
 
 | Análisis antes de instalar | Qué cambió en una versión nueva |
 |---|---|
@@ -1125,6 +1141,16 @@ Abre `http://<tu-servidor>:8080` y sigue el asistente:
 
 En unos minutos tienes tu servidor y tu equipo de IA funcionando.
 
+**Compilarlo desde el código** (también si la página de versiones aún no tiene ninguna). Hace falta Rust estable y un compilador de C (`sudo apt install build-essential`; SQLite va incluido):
+
+```sh
+git clone https://github.com/AxelFMoreno/crewdeck.git && cd crewdeck
+cargo build --release -p crewdeck
+sudo bash instalador/instalar.sh --binario target/release/crewdeck
+```
+
+Para un binario que funcione en cualquier Debian 12+ o Ubuntu 24.04+ (o para compilar para ARM64 desde x86-64), usa la imagen de `herramientas/rust-builder/`: `docker build -t crewdeck-builder herramientas/rust-builder` y después `mkdir -p .cache && docker run --rm --user "$(id -u):$(id -g)" -v "$PWD":/src -v "$PWD/.cache":/cache -w /src crewdeck-builder cargo build --release -p crewdeck` (el binario queda en `.cache/target/release/crewdeck`; añade `--target aarch64-unknown-linux-gnu` para ARM64).
+
 ¿Solo tienes un teléfono? Instala la app de Android (`crewdeck-android.apk`, en la página de la versión) y elige **«Este teléfono será mi servidor»**. Para tablets viejas como monitor del rack, `crewdeck-monitor.apk` (Android 4.4 o más).
 
 ### Requisitos
@@ -1168,7 +1194,7 @@ Los agentes en la nube **no ejecutan la IA en tu equipo**: el modelo corre fuera
 
 ## Desarrollo
 - `nucleo/`: el servicio en **Rust** (axum, SQLite). `web/`: la interfaz en HTML, CSS y JavaScript sin frameworks, embebida en el binario. `android/`: la app (Java, sin más dependencias que wireguard-android). `android-monitor/`: Crewdeck Monitor para tablets viejas (Java, Android 4.4+). Los iconos son SVG propios, sin emojis.
-- Compilar: `cargo build --release` (Rust estable). Para un binario que funcione en Debian 12+ y Ubuntu 24.04+, y para ARM64, está la imagen de `herramientas/rust-builder/`.
+- Compilar: `cargo build --release -p crewdeck` (Rust estable y un compilador de C). Para un binario que funcione en Debian 12+ y Ubuntu 24.04+, y para ARM64, está la imagen de `herramientas/rust-builder/`.
 - Pruebas:
   - del núcleo: `cargo test`;
   - de la web: `node pruebas/prueba-web-dom.cjs` (con `jsdom` instalado) contra la API falsa de `pruebas/api-falsa.js`.

@@ -121,31 +121,31 @@ async function ficha(w, app) {
     escribir(w, '.td-capa [name=url]', 'https://github.com/IceWhaleTech/CasaOS-AppStore');
     enviar(w);
     await hasta(() => !hay(w, '.td-capa') && tarjetas(w).length > 0, 'agregada: se cierra y aparece el catálogo', 8000);
-    await hasta(() => /Tienda agregada: 13 apps/.test(texto(w, '#aviso')), 'aviso «Tienda agregada: 13 apps»');
+    await hasta(() => /Tienda agregada: 14 apps/.test(texto(w, '#aviso')), 'aviso «Tienda agregada: 13 apps»');
 
     // ---- Catálogo ----
     console.log('Catálogo');
-    ok(tarjetas(w).length === 13, 'las 13 apps en la cuadrícula');
+    ok(tarjetas(w).length === 14, 'las 14 apps en la cuadrícula');
     ok(hay(w, '.td-hero') && hay(w, '.td-dest'), 'destacadas arriba (principal y otras)');
     const cats = [...w.document.querySelectorAll('.td-cat')];
-    ok(cats.length > 3 && /Todas\s*13/.test(cats[0].textContent), 'píldoras de categorías con su número («Todas 13»)');
+    ok(cats.length > 3 && /Todas\s*14/.test(cats[0].textContent), 'píldoras de categorías con su número («Todas 14»)');
     ok(cats[0].getAttribute('aria-selected') === 'true', '«Todas» seleccionada al empezar');
     ok(tarjeta(w, 'Dashy').querySelector('img') === null && tarjeta(w, 'Dashy').querySelector('svg'), 'sin icono: uno genérico SVG');
     ok(tarjeta(w, 'Jellyfin').querySelector('img'), 'con icono: la imagen de /icono');
     ok(/No compatible/.test(tarjeta(w, 'PiKVM').textContent), 'PiKVM: «No compatible»');
     const des = cats.find((c) => /Desarrollo/.test(c.textContent));
     des.click();
-    await hasta(() => tarjetas(w).length === 3 && tarjetas(w).every((a) => /Desarrollo/.test(a.closest('li').textContent) || ['Portainer', 'Code-Server', 'Rota'].includes(a.dataset.tdApp)), 'filtrar por «Desarrollo»: 3 apps');
+    await hasta(() => tarjetas(w).length === 4 && tarjetas(w).every((a) => /Desarrollo/.test(a.closest('li').textContent) || ['Portainer', 'Code-Server', 'Rota', 'Whoami'].includes(a.dataset.tdApp)), 'filtrar por «Desarrollo»: 4 apps');
     ok(texto(w, '.td-cat[aria-selected="true"]').includes('Desarrollo'), 'la píldora queda marcada');
-    ok(/Todas\s*13/.test(texto(w, '.td-cat')), 'los números no cambian al filtrar');
+    ok(/Todas\s*14/.test(texto(w, '.td-cat')), 'los números no cambian al filtrar');
     clic(w, '.td-cat');
-    await hasta(() => tarjetas(w).length === 13, 'volver a «Todas»');
+    await hasta(() => tarjetas(w).length === 14, 'volver a «Todas»');
     escribir(w, '#td-q', 'pizarra');
     await hasta(() => tarjetas(w).length === 1 && tarjeta(w, 'Excalidraw'), 'buscar «pizarra»: solo Excalidraw');
     escribir(w, '#td-q', 'nadaqueexista');
     await hasta(() => tarjetas(w).length === 0 && hay(w, '[data-td=limpiar]'), 'sin resultados: botón para limpiar');
     clic(w, '[data-td=limpiar]');
-    await hasta(() => tarjetas(w).length === 13 && w.document.querySelector('#td-q').value === '', 'limpiar: todas otra vez');
+    await hasta(() => tarjetas(w).length === 14 && w.document.querySelector('#td-q').value === '', 'limpiar: todas otra vez');
 
     escribir(w, '#td-q', 'pizarra');
     w.location.hash = '#/tienda/app/1/Excalidraw';
@@ -154,7 +154,7 @@ async function ficha(w, app) {
     await ir(w, 'tienda');
     await hasta(() => tarjetas(w).length > 0, 'de vuelta al catálogo');
     escribir(w, '#td-q', '');
-    await hasta(() => tarjetas(w).length === 13, 'búsqueda vacía: todas otra vez');
+    await hasta(() => tarjetas(w).length === 14, 'búsqueda vacía: todas otra vez');
 
     // ---- Fichas ----
     console.log('Fichas');
@@ -229,7 +229,7 @@ async function ficha(w, app) {
     console.log('Tiendas');
     await ir(w, 'tienda/tiendas');
     await hasta(() => hay(w, '.td-tiendas [data-td=act-tienda]'), 'lista de tiendas');
-    ok(/13 apps/.test(texto(w, '.td-tiendas')) && /CasaOS-AppStore/.test(texto(w, '.td-tiendas')), 'con su dirección y número de apps');
+    ok(/14 apps/.test(texto(w, '.td-tiendas')) && /CasaOS-AppStore/.test(texto(w, '.td-tiendas')), 'con su dirección y número de apps');
     clic(w, '[data-td=act-tienda]');
     await hasta(() => /actualizada/i.test(texto(w, '#aviso')), 'actualizar la tienda: aviso', 6000);
     ok(/Sin firma/.test(texto(w, '.td-tiendas')), 'una tienda sin firma lo dice');
@@ -427,6 +427,57 @@ async function ficha(w, app) {
     await hasta(() => /v1\.10\.3/.test(texto(w, '[data-td-ca-p="whoami"] .td-ca-cab small')) && !hay(w, '[data-td-ca-p="whoami"] [data-td-ca=volver]'), 'volvió a v1.10.3 y ya no se puede volver otra vez', 6000);
     clic(w, '[data-td-ca-p="whoami"] [data-td-ca=revisar]');
     await hasta(() => /Está al día/.test(texto(w, '[data-td-ca-p="whoami"] .td-ca-res')), 'buscar versión nueva: «Está al día»', 6000);
+
+    console.log('Apps en otros equipos (§5.35, fase 5)');
+    await ir(w, 'tienda');
+    await hasta(() => hay(w, '[data-td-eq-enlace]') && !w.document.querySelector('[data-td-eq-enlace]').hidden, 'el catálogo enlaza «Apps en otros equipos» (hay apps)', 6000);
+    await ir(w, 'tienda/equipos');
+    await hasta(() => w.document.querySelectorAll('[data-td-eqa]').length === 2, 'las dos apps de nas-casa', 6000);
+    const eqLi = (i) => w.document.querySelector(`[data-td-eqa="${i}"]`);
+    ok(/nas-casa/.test(eqLi(0).textContent) && /Versión nueva en la tienda/.test(eqLi(0).textContent) && eqLi(0).querySelector('[data-td-eqb=actualizar]'), 'la de la tienda: equipo, aviso y «Actualizar»');
+    ok(/v1\.10\.3/.test(eqLi(1).textContent) && /Versión nueva: v1\.11\.0/.test(eqLi(1).textContent) && eqLi(1).querySelector('[data-td-eqb=revisar]'), 'la de código: versión, aviso y «Ver qué cambió»');
+    ok(!hay(w, '[data-td-eqb=volver]'), 'sin actualizaciones previas: no hay «Volver»');
+    eqLi(0).querySelector('[data-td-eqb=actualizar]').click();
+    await hasta(() => hay(w, '.td-capa [type=submit]'), 'diálogo de actualizar');
+    enviar(w);
+    await hasta(() => /Imágenes que cambian/.test(texto(w, '.td-capa .td-imagenes')), 'enseña las imágenes que cambian antes', 6000);
+    enviar(w);
+    await hasta(() => hay(w, '.id-capa form input[type=password]') && /nas-casa/.test(texto(w, '.id-capa')), 'pide la contraseña y dice en qué equipo', 6000);
+    ok(!hay(w, '.id-capa [name=codigo_portero]') || w.document.querySelector('.id-capa [data-id=portero]').hidden, 'sin código del portero (allí no hay)');
+    escribir(w, '.id-capa form input[type=password]', 'prueba1234'); clic(w, '.id-capa form [type=submit]');
+    await hasta(() => hay(w, '.td-capa .td-hecho'), 'actualizada', 6000);
+    clic(w, '.td-capa [data-td-dlg=cerrar]');
+    await hasta(() => !hay(w, '.td-capa') && hay(w, '[data-td-eqa="0"] [data-td-eqb=volver]') && !/Versión nueva en la tienda/.test(texto(w, '[data-td-eqa="0"]')), 'ya sin aviso y con «Volver a la anterior»', 6000);
+    clic(w, '[data-td-eqa="0"] [data-td-eqb=volver]');
+    await hasta(() => hay(w, '.td-capa [type=submit]') && /Web en equipo \(nas-casa\)/.test(texto(w, '.td-capa')), 'diálogo de volver con el equipo');
+    enviar(w);
+    await hasta(() => !hay(w, '.td-capa') && !hay(w, '[data-td-eqa="0"] [data-td-eqb=volver]') && /Versión nueva en la tienda/.test(texto(w, '[data-td-eqa="0"]')), 'volvió: otra vez con la versión nueva disponible', 6000);
+    clic(w, '[data-td-eqa="1"] [data-td-eqb=revisar]');
+    await hasta(() => hay(w, '[data-td-eqa="1"] [data-td-ca-act]'), 'qué cambió en la de código', 6000);
+    ok(/De v1\.10\.3 a v1\.11\.0/.test(texto(w, '[data-td-eqa="1"] .td-ca-cambios h3')) && /6 commits/.test(texto(w, '[data-td-eqa="1"]')), 'de qué versión a cuál y cuántos commits');
+    ok(/\/api\/tienda\/equipos\/1\/apps\/whoami\/actualizar/.test(w.document.querySelector('[data-td-eqa="1"] [data-td-ca-act]').dataset.url), 'el formulario actualiza en el equipo (no aquí)');
+    w.document.querySelector('[data-td-eqa="1"] [data-td-ca-act] [type=submit]').click();
+    await hasta(() => hay(w, '.id-capa form input[type=password]') && /nas-casa/.test(texto(w, '.id-capa')), 'pide la contraseña: se construye en nas-casa', 6000);
+    escribir(w, '.id-capa form input[type=password]', 'prueba1234'); clic(w, '.id-capa form [type=submit]');
+    await hasta(() => /v1\.11\.0/.test(texto(w, '[data-td-eqa="1"] .td-ca-cab small')) && hay(w, '[data-td-eqa="1"] [data-td-eqb=volver]'), 'actualizada en el equipo: v1.11.0 y «Volver»', 6000);
+
+    console.log('Apps de la tienda desde su código y revisión por un agente (§5.34, fases 3 y 4)');
+    await ir(w, 'tienda');
+    await hasta(() => tarjeta(w, 'Whoami'), 'Whoami en el catálogo');
+    await ficha(w, 'Whoami');
+    ok(hay(w, '.td-ficha [data-td=codigo]') && !hay(w, '.td-ficha [data-td=instalar]'), 'ficha: «Construir desde el código» en vez de «Instalar»');
+    ok(/github\.com\/traefik\/whoami/.test(texto(w, '.td-fuente')) && /v1\.11\.0 · 7e1f0b4ad9c2/.test(texto(w, '.td-fuente')), 'de dónde sale el código: repo, versión y commit');
+    ok(!/Construye su imagen desde código/.test(texto(w, '.td-riesgos')), 'el «construye desde código» no sale como permiso delicado (ya lo explica)');
+    clic(w, '.td-ficha [data-td=codigo]');
+    await hasta(() => hay(w, '.td-fuente .td-cod-inf [data-td-cod-i]'), 'análisis con el formulario de construir', 6000);
+    ok(/compose de la tienda/.test(texto(w, '.td-cod-inf')) && /no está firmada/.test(texto(w, '.td-cod-inf')), 'dice que el compose es de la tienda y que esta no está firmada');
+    clic(w, '.td-cod-inf [data-td-cod-rev]');
+    await hasta(() => hay(w, '[data-td-cod-rev-enviar]') || /No hay salas con agentes/.test(texto(w, '.td-cod-rev')), 'pedir revisión: elegir sala y agente', 6000);
+    if (hay(w, '[data-td-cod-rev-enviar]')) {
+      ok(/no puede aprobar ni instalar/.test(texto(w, '.td-cod-rev')), 'avisa de que el agente solo opina');
+      clic(w, '[data-td-cod-rev-enviar]');
+      await hasta(() => /Pedido en la sala/.test(texto(w, '.td-cod-rev')), 'pedido en la sala, con enlace', 6000);
+    }
     w.close();
   } catch (e) {
     fallos++; console.error(e);
@@ -474,7 +525,7 @@ async function ficha(w, app) {
     await ir(w, 'tienda');
     await hasta(() => hay(w, '.td .vacia [data-td=oficial].primario') && hay(w, '.td .vacia [data-td=agregar]'), 'estado vacío: «Volver a poner la tienda oficial» y «Agregar tienda»');
     clic(w, '.td .vacia [data-td=oficial]');
-    await hasta(() => tarjetas(w).length === 13, 'con la oficial puesta otra vez se ve su catálogo', 6000);
+    await hasta(() => tarjetas(w).length === 14, 'con la oficial puesta otra vez se ve su catálogo', 6000);
     w.close();
 
     const wm = await abrir('http://localhost:8792');
