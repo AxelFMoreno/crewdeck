@@ -25,7 +25,7 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 /// Sesión del puerto compartido (dominio de «Mis apps»).
@@ -341,7 +341,7 @@ async fn escuchar(e: Estado, l: TcpListener, app: Option<i64>) {
         }
         let e = e.clone();
         tokio::spawn(async move {
-            let _ = tokio::time::timeout(Duration::from_secs(4 * 3600), atender(e, s, desde, app)).await;
+            let _ = tokio::time::timeout(Duration::from_secs(4 * 3600), atender_conexion(e, s, desde, app)).await;
             let mut m = POR_IP.lock().unwrap_or_else(|x| x.into_inner());
             if let Some(n) = m.get_mut(&ip) {
                 *n -= 1;
@@ -394,7 +394,7 @@ const MAX_CONEXIONES_IP: usize = 128;
 /// Tiempo total para recibir la cabecera (no por lectura: un byte cada 29 s no la mantiene abierta).
 const PLAZO_CABECERA: Duration = Duration::from_secs(20);
 
-async fn leer_cabecera(s: &mut TcpStream, plazo: Duration) -> Option<(Vec<u8>, Vec<u8>)> {
+async fn leer_cabecera<S: AsyncRead + Unpin>(s: &mut S, plazo: Duration) -> Option<(Vec<u8>, Vec<u8>)> {
     let fin = tokio::time::Instant::now() + plazo;
     let mut b = Vec::with_capacity(4096);
     let mut tmp = [0u8; 8192];
@@ -426,7 +426,7 @@ fn analizar(cab: &[u8], resto: Vec<u8>) -> Option<Peticion> {
     Some(Peticion { metodo, ruta, version, cabeceras, resto })
 }
 
-async fn responder(s: &mut TcpStream, codigo: &str, extra: &[(&str, String)], cuerpo: &str) {
+async fn responder<S: AsyncWrite + Unpin>(s: &mut S, codigo: &str, extra: &[(&str, String)], cuerpo: &str) {
     let mut r = format!("HTTP/1.1 {codigo}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\n", cuerpo.len());
     for (k, v) in extra {
         r.push_str(&format!("{k}: {v}\r\n"));
@@ -670,13 +670,33 @@ fn de_su_origen(p: &Peticion) -> bool {
     sitio_ok && origen_ok
 }
 
-async fn atender(e: Estado, mut s: TcpStream, _desde: SocketAddr, app: Option<i64>) {
+/// La conexión del puerto: si empieza con un saludo TLS, cifrada con el certificado del panel (el panel va por https
+/// y el navegador no deja meter una ventana http dentro de una página https); si no, HTTP normal (túnel de Cloudflare,
+/// panel sin HTTPS).
+async fn atender_conexion(e: Estado, s: TcpStream, desde: SocketAddr, app: Option<i64>) {
+    let mi_puerto = s.local_addr().map(|a| a.port()).unwrap_or(0);
+    let mut b = [0u8; 1];
+    let tls = match tokio::time::timeout(PLAZO_CABECERA, s.peek(&mut b)).await {
+        Ok(Ok(1)) => b[0] == 0x16,
+        _ => return,
+    };
+    match crate::tls::aceptador().filter(|_| tls) {
+        Some(a) => {
+            if let Ok(Ok(t)) = tokio::time::timeout(PLAZO_CABECERA, a.accept(s)).await {
+                atender(e, t, desde, app, true, mi_puerto).await;
+            }
+        }
+        None => atender(e, s, desde, app, false, mi_puerto).await,
+    }
+}
+
+async fn atender<S: AsyncRead + AsyncWrite + Unpin>(e: Estado, mut s: S, _desde: SocketAddr, app: Option<i64>, cifrado: bool, mi_puerto: u16) {
     let Some((cab, resto)) = leer_cabecera(&mut s, PLAZO_CABECERA).await else { return };
     let Some(p) = analizar(&cab, resto) else {
         responder(&mut s, "400 Bad Request", &[], "").await;
         return;
     };
-    let https = p.cab("x-forwarded-proto") == Some("https");
+    let https = cifrado || p.cab("x-forwarded-proto") == Some("https");
     let nombre_cookie = match app {
         Some(id) => format!("{COOKIE_UNA}{id}"),
         None => COOKIE.to_string(),
@@ -792,7 +812,6 @@ async fn atender(e: Estado, mut s: TcpStream, _desde: SocketAddr, app: Option<i6
     let mut sal = format!("{} {} {}\r\n", p.metodo, resto, p.version);
     let galletas: Vec<&str> = p.cabeceras.iter().filter(|(k, _)| k.eq_ignore_ascii_case("cookie")).map(|(_, v)| v.as_str()).collect();
     let clave = clave_cookies(&e);
-    let mi_puerto = s.local_addr().map(|a| a.port()).unwrap_or(0);
     let prot = app.map(|id| protegidas(&e, id)).unwrap_or_default();
     let firma = app.map(|id| Firma { clave: &clave, app: id, puerto: mi_puerto, usuario, protegidas: &prot });
     if let Some(c) = cookies_hacia_app(&galletas, firma.as_ref()) {

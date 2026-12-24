@@ -62,6 +62,7 @@ public class Principal extends Activity {
         pintar();
         desdeIntent(getIntent());
         pasarAHttps();
+        Actualizacion.alAbrir(this);
     }
 
     /**

@@ -10,8 +10,8 @@ android {
         applicationId = "app.crewdeck"
         minSdk = 28
         targetSdk = 36
-        versionCode = 12
-        versionName = "0.5.7"
+        versionCode = 14
+        versionName = "1.0.0"
         // El motor de apps (PRoot): teléfonos de 64 bits y emulador.
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
         externalNativeBuild { cmake { targets += listOf("proot", "proot-loader") } }

@@ -116,10 +116,48 @@ public class Agente extends Service {
 
     // ---------- Medidas ----------
 
-    /** Las mismas líneas que el script del monitoreo (`monitoreo.rs`), más `bateria`. Android no deja leer la CPU. */
+    // CPU: Android no deja leer /proc/stat. Se mide lo que gastan Crewdeck y sus apps (todos sus procesos son de esta
+    // app y sí se pueden leer) entre una medida y la siguiente, sobre todos los núcleos.
+    private long cpuAntesT = -1, cpuAntesO;
+
+    /** Tics de CPU de los procesos de esta app (incluidos los hijos que ya terminaron), o -1 si no se pudo leer. */
+    static long cpuPropia() {
+        String[] l = new java.io.File("/proc").list();
+        if (l == null) return -1;
+        long t = 0;
+        for (String p : l) {
+            if (p.isEmpty() || !Character.isDigit(p.charAt(0))) continue;
+            try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader("/proc/" + p + "/stat"))) {
+                String s = r.readLine();
+                int i = s == null ? -1 : s.lastIndexOf(')');
+                if (i < 0 || i + 2 >= s.length()) continue;
+                String[] f = s.substring(i + 2).split(" ");
+                // Tras el nombre: estado(0) … utime(11) stime(12) cutime(13) cstime(14).
+                if (f.length > 14) t += Long.parseLong(f[11]) + Long.parseLong(f[12]) + Long.parseLong(f[13]) + Long.parseLong(f[14]);
+            } catch (Exception ignorar) { /* el proceso terminó o no es nuestro */ }
+        }
+        return t;
+    }
+
+    /** Línea «cpu» del script del monitoreo (total y libre, en tics, antes y ahora), con lo que gastó esta app. */
+    private synchronized void lineaCpu(StringBuilder s, int nucleos) {
+        long hz = android.system.Os.sysconf(android.system.OsConstants._SC_CLK_TCK);
+        long oc = cpuPropia();
+        if (hz <= 0 || oc < 0) return;
+        long ahora = SystemClock.elapsedRealtime() * hz / 1000 * nucleos;
+        if (cpuAntesT >= 0 && ahora > cpuAntesT && oc >= cpuAntesO) {
+            s.append("cpu ").append(cpuAntesT).append(' ').append(cpuAntesT - cpuAntesO).append(' ').append(ahora).append(' ').append(ahora - oc).append('\n');
+        }
+        cpuAntesT = ahora;
+        cpuAntesO = oc;
+    }
+
+    /** Las mismas líneas que el script del monitoreo (`monitoreo.rs`), más `bateria`. La CPU es la de Crewdeck y sus apps. */
     String medidas() {
         StringBuilder s = new StringBuilder();
-        s.append("nucleos ").append(Runtime.getRuntime().availableProcessors()).append('\n');
+        int nucleos = Runtime.getRuntime().availableProcessors();
+        s.append("nucleos ").append(nucleos).append('\n');
+        lineaCpu(s, nucleos);
         android.app.ActivityManager.MemoryInfo m = new android.app.ActivityManager.MemoryInfo();
         getSystemService(android.app.ActivityManager.class).getMemoryInfo(m);
         s.append("mem MemTotal: ").append(m.totalMem / 1024).append('\n');

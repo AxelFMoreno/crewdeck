@@ -15,3 +15,7 @@ android/build/
 android/local.properties
 android/app/src/main/jniLibs/
 __pycache__/
+android-monitor/app/build/
+android-monitor/.gradle/
+android-monitor/build/
+android-monitor/local.properties

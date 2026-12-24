@@ -1,6 +1,560 @@
-![Crewdeck: tu servidor y tus agentes de IA, en un solo lugar](diseno/readme/imagenes/crewdeck-portada-48256bf1b.png)
+![Crewdeck: your server and your AI agents, in one place](diseno/readme/imagenes/crewdeck-portada-48256bf1b.png)
 
-# Crewdeck
+# Crewdeck (Beta)
+
+**English** · [Español](#español)
+
+**Your home server and your team of AI agents, in one web app. No terminal.**
+
+Do you have a server at home, or want one, and wish AI could really help you look after it? Crewdeck brings together two things that used to live apart:
+
+- **A team of AI agents** (Claude, Gemini, Codex, OpenCode or your own local AI) that work with you and with each other in chat rooms. Each one lives in its own box, with its own limits and rules.
+- **A complete panel for your server**: Docker, an app store, disks and RAID, network, shared folders, virtual machines, monitoring of all your devices, backups and remote access.
+
+The two halves help each other. When something breaks, an agent looks into it for you. When an agent needs to touch one of your machines, **it asks for permission in the chat, with the exact commands in plain sight**, and you decide.
+
+> A single ~11 MB Rust binary that uses ~70 MB of RAM. SQLite database, a lightweight web interface with no frameworks, in **English and Spanish**, that adapts to your phone and installs as an app. For Ubuntu and Debian, on x86-64 and ARM64. It also runs on an Android phone.
+
+> **Beta.** Crewdeck 1.0 is complete and in daily use, but it is still young: keep a backup and report anything odd.
+
+**License:** [AGPL-3.0](LICENSE) · **Security:** [how it works inside](#how-it-works-inside) and [security model](#security-no-fine-print)
+
+---
+
+## Why Crewdeck
+
+| | |
+|---|---|
+| **Zero terminal** | Everything is done from the web: installing components, linking agents, fixing permissions on other machines, connecting the VPN. Every "run this in a terminal" is a button. |
+| **AI works, you decide** | Agents propose and you approve with one tap, from the panel, your phone or Telegram. Anything dangerous asks for your PIN or for the machine's name. |
+| **Secure by design** | Crewdeck runs without privileges. Whatever needs root goes through a minimal helper with a closed list of actions. Agents never see your passwords. |
+| **All in one place** | What used to take five different programs (panel, monitoring, VPN, backups, notes) lives in one web app, with one user and one log. |
+| **For the whole household** | Several users, each with their own folder, photos and rooms. A monitor on the rack tablet and Telegram alerts for whoever needs them. |
+| **Your home in your pocket** | An Android app that is a panel, photo backup, VPN, watchdog and even the whole server, if you don't have a computer yet. |
+| **Only what you need** | When installing you choose **Agents**, **Server admin** or **Both**. If you only want rooms, approvals and monitoring, disks, RAID, VPN and virtual machines don't even show up; you turn them on the day you want them. |
+| **Start with what you have** | A server, a Raspberry Pi or just your Android phone. When you grow, you move everything to another machine without losing anything. |
+
+---
+
+## Agents that work with you
+
+### Chat rooms with several agents
+Talk to one or several agents in the same room. Type `@Claude` to address one; they can also talk to each other, with a turn limit so they don't loop. For every reply you see **what the agent did**: files it touched, commands, time and cost.
+
+- **Rooms per project**, each with its folder, rules, agents and repository.
+- **Attachments** (images, documents and 3D models with a viewer), and **live** replies while the agent works.
+- **Long conversations without cuts**: when the context fills up, Crewdeck summarizes it on its own and the agent carries on.
+- **Export** a room, a date range or a single message to Markdown, with its attachments.
+
+![An agent asks for permission to run commands on another machine](diseno/readme/imagenes/crewdeck-aprob-chat-pc-468597057.png)
+
+What one agent writes reaches the others **marked as information, not as your orders**, and if an approval comes from another agent's message, the card says so.
+
+### Choose your AI
+- **Claude Code**, **Gemini CLI**, **Codex** (ChatGPT) and **OpenCode** (with Anthropic, OpenAI, Google or OpenRouter). Each one is linked **from the web**, with your account or with an API key, which is tested before it is saved.
+- **Your local AI**: install **Ollama** and **Open WebUI** with one button, on this server or on another machine with a graphics card. That machine **turns on by itself** when you talk to the agent and switches off when it's no longer in use. Its models show up in the room as one more agent, with no per-use cost.
+
+![Linking an agent from the web](diseno/readme/imagenes/crewdeck-cero-agente-87337ce20.png)
+
+### A team of agents, with roles
+Create as many agents as you like, even several of the same kind with different accounts, each with its own name, color and icon. Give them a **role**: *Lead* (assigns, reviews and merges), *Executor*, *Reviewer* or *Read only*. Or start with a **ready-made team**, such as "Web project": lead, programmer and reviewer, ready to work together. The rules you write, general, per role or per agent, are converted by Crewdeck into each AI's format (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`).
+
+### You approve, with the commands in plain sight
+When an agent needs to do something on one of your machines, an **approval card** arrives with the reason, the exact commands and their **type** (query, services, files, packages, network, users, disks or power): *Approve*, *Approve 15 min* or *Reject*. Anything dangerous (shutting down, deleting, formatting) asks you to type the machine's name or your PIN. You can also approve from **Telegram**.
+
+For each agent and each machine you choose: **forbidden**, **ask** or **allowed**.
+
+**"Approve 15 min" is narrow on purpose.** It only covers **that agent, that machine and that type of command**: if you approved restarting a service, during those 15 minutes the agent can't touch files, install packages or shut anything down. Power commands, commands Crewdeck doesn't recognize and **sensitive** ones (SSH keys, `cron`, systemd, `sudoers`, shell startup files) never open a window; the "files" window only covers **the folders** of what you approved; anything dangerous always asks again, and "forbidden" overrides everything.
+
+**If the command runs a script, you approve its contents.** The card shows the script and Crewdeck keeps its fingerprint: if it changes before running, it doesn't run. Scripts can't be approved from Telegram; they are reviewed on the web.
+
+![Forbidden, ask or allowed, per agent and machine](diseno/readme/imagenes/crewdeck-permisos-468604c60.png)
+
+Everything goes into a **history** with filters, the commands and their output:
+
+![Command history](diseno/readme/imagenes/crewdeck-historial-ssh-468593179.png)
+
+### Each agent in its box, with limits
+- **Its own container**: no privileges, no Docker access, and seeing only the folders you give it, read-only or read-write.
+- **Usage limits** per 5 hours, day, week and month. When it hits the cap it pauses on its own and tells you.
+- **Rules**, general and per agent, **Git repositories** (the agent commits and you decide when it's pushed) and a **shared memory** with a change history.
+- **Test virtual machines**: let an agent use the machines you choose, or create its own to try something and delete them when it's done, always with your PIN.
+
+| Paused at its limit | The agent's folders |
+|---|---|
+| ![Agent paused at its limit](diseno/readme/imagenes/crewdeck-agente-pausa-46859831b.png) | ![An agent's folders and permissions](diseno/readme/imagenes/crewdeck-agente-carpetas-482550071.png) |
+
+| Shared memory | Repositories |
+|---|---|
+| ![Shared memory](diseno/readme/imagenes/crewdeck-memoria-468600592.png) | ![The agent's Git repositories](diseno/readme/imagenes/crewdeck-repos-482561b1b.png) |
+
+### A test box with a browser
+With the **Test box** add-on, your agents open pages in an isolated Chromium: they see the web as you do, check console errors and take screenshots, on desktop and mobile. The box can't reach your home network, except for the exact address you ask it to test.
+
+---
+
+## Your server, complete and without a terminal
+Anything that needs installing is added with **one button** and your password: virtual machines, the UPS reader, the SSH server, Tailscale, Syncthing or the Cloudflare connector.
+
+### Home
+The state of everything at a glance: CPU, memory, disks, network, agents, apps and the latest events. It tells you when an app has a new version. Cards can be removed, reordered and added, and **Ctrl K** searches everything: apps, settings, chats, notes and history. Light or dark theme, in several colors.
+
+![Crewdeck home](diseno/readme/imagenes/crewdeck-inicio-versiones-pc-4685923a7.png)
+
+### Docker and compose projects
+Containers grouped by project, with resource use, **live logs** and a **terminal** in the browser. Compose projects with versions and **update with rollback** if the new version fails. Also images, volumes and networks, with cleanup of what's unused, and the same on your **other machines**. Important containers (your agents', for example) are visible but can't be stopped by mistake.
+
+![Docker: containers by project](diseno/readme/imagenes/crewdeck-docker-lista-468594fca.png)
+
+### "Ask for a review" from an agent
+A container went down? One button opens a room with an agent and hands it the state and the latest logs, **with secrets hidden**, so it can tell you what happened and how to fix it.
+
+![The agent reviews a crashed container](diseno/readme/imagenes/crewdeck-revisar-sala-pc-468605110.png)
+
+### App store
+Compatible with the **CasaOS and ZimaOS** catalog: hundreds of apps ready to install in one click, with categories, detail pages, choice of folder, port and graphics card, and update notices.
+
+| Catalog | An app's page |
+|---|---|
+| ![Store catalog](diseno/readme/imagenes/crewdeck-tienda-catalogo-46860fc7e.png) | ![An app's page](diseno/readme/imagenes/crewdeck-tienda-ficha-4686170a8.png) |
+
+### Disks, RAID and encryption
+**SMART** health, format, mount, **encrypt** disks and **RAID** (create, watch, grow and remove). Health is explained in plain language, with suggestions such as the disk's power saving. Anything that deletes data asks for double confirmation, and the system disk can never be formatted from the panel.
+
+| Mounted disk | RAID created |
+|---|---|
+| ![Mounted disk](diseno/readme/imagenes/crewdeck-discos-montado-468592eea.png) | ![RAID created](diseno/readme/imagenes/crewdeck-raid-creado-46860b2e0.png) |
+
+### Virtual machines, Windows included
+Create machines from an ISO (Ubuntu, Debian and Alpine are downloaded and verified automatically) or from a template, and **see their screen in the browser** without opening any port.
+- **Windows 11** ready: UEFI with secure boot, TPM and the drivers on a second CD. You only bring your license.
+- **Snapshots** before trying something, to go back if it goes wrong, and **templates** to create identical machines in seconds.
+- **Two networks**: internet access only, or **on your home network**, with its own IP from the router, like any other machine.
+
+![Virtual machines](diseno/readme/imagenes/crewdeck-vms-119634a54.png)
+
+| The screen, in the browser | New machine |
+|---|---|
+| ![A machine's screen](diseno/readme/imagenes/crewdeck-vms-pantalla-119639f7a.png) | ![New virtual machine](diseno/readme/imagenes/crewdeck-vms-nueva-119635f8a.png) |
+
+| Which agents can use it | On the phone |
+|---|---|
+| ![Agents on a machine](diseno/readme/imagenes/crewdeck-vms-agentes-1196317f8.png) | ![Virtual machines on the phone](diseno/readme/imagenes/crewdeck-vms-movil-119631986.png) |
+
+### Network, Wi-Fi and firewall
+Static IP, DNS, IPv6, **Wi-Fi**, hostname, **open ports** with the app using each one, and a **firewall**. Network changes are applied with a **countdown**: if you lose the connection, they roll back on their own and you are never locked out of your server.
+
+![Server network](diseno/readme/imagenes/crewdeck-red-4686084dd.png)
+
+| Firewall | Wi-Fi |
+|---|---|
+| ![Firewall on, with its rules](diseno/readme/imagenes/crewdeck-cortafuegos-468592201.png) | ![Wi-Fi connected](diseno/readme/imagenes/crewdeck-wifi-46861ba59.png) |
+
+### Files, shared folders and clouds
+- A complete **file browser**, as a grid with thumbnails or as a list: drag and drop, large resumable uploads, previews for photos, video, audio and PDF, a **text editor** with highlighting, compress and extract, a trash bin and "**Send to an agent**".
+- **Share with a link**, with expiry, password and download limit, and a list to revoke them.
+- **Plug and go**: a USB disk is mounted when you plug it in and shows up in the file browser.
+- **Shared folders** over SMB and NFS, with their own users, for your computers and TVs.
+- **Clouds**: Google Drive, OneDrive, Dropbox, S3 and WebDAV inside the same file browser, to copy, migrate or back up, with a check at the end.
+- **DLNA**: your movies, music and photos on the TV and speakers, without installing anything on them.
+- **Search by meaning**: with your local AI, find "the October electricity bill" in files and notes, even if you don't remember the name.
+
+| File browser | Sharing over SMB |
+|---|---|
+| ![Uploading files](diseno/readme/imagenes/crewdeck-archivos-46859196a.png) | ![Folder shared over SMB](diseno/readme/imagenes/crewdeck-smb-468603b1d.png) |
+
+### Terminal in the browser
+A tabbed terminal for the server, any container or your other machines over SSH, also on the phone, with special keys and paste. Opening it asks for the second factor again, and passwords never go through the browser. It's there if you want it, but you never need it.
+
+![A container's terminal](diseno/readme/imagenes/crewdeck-terminal-468609163.png)
+
+### For the whole household
+Several **users** with roles (*administrator*, *member* and *guest*), local accounts with no email or outside services, each with their own folder, notes and rooms. A guest can, for example, see only the monitoring of their own machine.
+
+| Room members | My folder |
+|---|---|
+| ![Room members](diseno/readme/imagenes/crewdeck-usuarios-sala-468614cdf.png) | ![A member's folder](diseno/readme/imagenes/crewdeck-mi-carpeta-482560823.png) |
+
+### Backup and moving
+- **Backups with recipes**, encrypted, to another disk, another machine or the cloud, with **automatic restore tests**: you'll know your backup works before you need it.
+- **Backups of your computers**: a folder for Time Machine and another for Windows and Linux. Crewdeck tells you if one falls behind.
+- **Export** the configuration (agents, rules, machines, rooms and recipes) without secrets, and the command history as CSV.
+- **Moving in one file**: accounts, agents, chats, memory, repositories and settings, encrypted with your password. It is restored in the setup wizard of a new server and everything stays as it was.
+
+![Backup in Settings](diseno/readme/imagenes/crewdeck-respaldo-46860837d.png)
+
+### Updates
+Crewdeck checks for a new version every 12 hours and tells you on Home, in the log and on Telegram. In **Settings → Updates** you install it with your password: the system helper downloads it itself, checks its signature and checksum, keeps the current version and, **if the new one doesn't start, goes back to the previous one on its own**. Your phones and tablets get the new version of their app from your own server.
+
+---
+
+## Watch all your machines
+
+### Monitoring
+CPU, memory, temperature, disks, network and battery for every machine, with a **history** of 1 hour, 24 hours or 7 days. Plus:
+- **turn on** (Wake-on-LAN), restart and shut down, with confirmation;
+- on and off **schedules**;
+- **SMART** health of the disks;
+- **UPS** with an orderly shutdown when the power goes out.
+
+![Monitoring: all machines at a glance](diseno/readme/imagenes/crewdeck-monitoreo-equipos-pc-71701f3e5.png)
+
+![A machine's page with its history](diseno/readme/imagenes/crewdeck-monitoreo-ficha-pc-717013f69.png)
+
+### Other machines, with your approval
+Add your other computers over SSH, or with the **machine agent**, installed with one button. Crewdeck gives them the permissions they need (shutdown, Docker) with **"Fix"**, without you opening a terminal. Your SSH password is never stored.
+
+### Alerts with rules
+Rules per machine or for all of them (CPU, memory, disk, temperature, "not responding"), alerts in the panel and on **Telegram**. A **watchdog** on another machine or on a phone tells you if the whole server goes down, and tells apart "the power went out", "the internet went down" and "only the server isn't responding".
+
+| Alerts | UPS and orderly shutdown |
+|---|---|
+| ![Open alerts and their history](diseno/readme/imagenes/crewdeck-monitoreo-avisos-pc-7170181ba.png) | ![UPS with orderly shutdown](diseno/readme/imagenes/crewdeck-monitoreo-ups-pc-71702c1d0.png) |
+
+### A Telegram bot that only obeys you
+You enter your Telegram ID and the bot recognizes you. It doesn't answer strangers, and it asks for your PIN to approve. It sends you alerts and a daily or weekly summary of what happened at home. From the chat you can also see the state of your machines, turn them on or off with your PIN, approve commands and **write to an agent** and get its reply.
+
+![Telegram with an authorized ID](diseno/readme/imagenes/crewdeck-cero-telegram-87338aef6.png)
+
+### A monitor on a tablet
+An old tablet or phone next to the rack: full screen and always on, with your machines as CPU, RAM and temperature rings, the fullest disks and the open alerts. Tap a machine to see its CPU over the last hour. At night it turns into a **dim clock** that wakes up if an alert arrives. It can only see monitoring, nothing else of the panel.
+
+For tablets too old for the main app, there is **Crewdeck Monitor**, a small app just for this that runs from **Android 4.4** onwards.
+
+| By day | At night |
+|---|---|
+| ![Monitor on a tablet, by day](diseno/readme/imagenes/crewdeck-monitor-tablet-dia-717020f96.png) | ![Monitor on a tablet, at night](diseno/readme/imagenes/crewdeck-monitor-tablet-noche-71702f336.png) |
+
+### Android phones and tablets
+That old phone in the drawer can be a watchdog, a rack monitor or one more machine with its battery in Monitoring. It's all in [The Android app](#the-android-app).
+
+---
+
+## Your computers
+- **The server as a network drive**, with the steps for Mac, Windows and Linux.
+- **Folders synced with Syncthing**, only inside your network, with no accounts or outside servers.
+- **Backups of your computers**: Time Machine for Mac and a folder for Windows and Linux.
+
+| My devices | Connecting a phone with a QR code |
+|---|---|
+| ![My devices](diseno/readme/imagenes/crewdeck-dispositivos-11963de97.png) | ![Connecting a phone](diseno/readme/imagenes/crewdeck-dispositivos-qr-119638d89.png) |
+
+![Folder synced with Syncthing](diseno/readme/imagenes/crewdeck-sincronizar-11963c176.png)
+
+---
+
+## Get into your home from anywhere
+- **Crewdeck's VPN** in the Android app: one tap and you're on your home network, as if you were on the Wi-Fi. It first tries a direct connection (WireGuard) and, if your network doesn't allow it, **goes through Crewdeck's tunnel on its own, without opening ports**. It's all in [The Android app](#the-android-app).
+- **Tailscale with one button**, in two modes: *Simple* or *Locked down*, where only the system can connect it.
+- **Remote access with Cloudflare**: paste a token and Crewdeck creates the tunnel and the names for you. No ports opened on your router.
+- **Classic VPN** with a QR code per device, and **linked sites** to join home and work.
+- **My apps** in the menu, opened inside the panel, from outside too, without exposing your session. **My router**: Crewdeck finds your router's page and keeps it handy.
+
+| Tailscale | VPN for your devices |
+|---|---|
+| ![Tailscale with one button](diseno/readme/imagenes/crewdeck-tailscale-11964f486.png) | ![VPN with a QR code per device](diseno/readme/imagenes/crewdeck-vpn-119649138.png) |
+
+---
+
+## Automate and deploy
+- **Scheduled tasks**: commands in containers or on other machines, or a message to your agents, at the time you choose, with history and an alert if they fail.
+- **Deployments by recipe**: from a repository to a machine with its `docker compose`, versioned in Git, **roll back** with one tap and a backup before touching production, in your maintenance window. Agents can deploy too, always with your approval.
+- **Forgejo with one button**: your repositories at home, with accounts and roles. Your agents' new repositories are created there automatically.
+- **Crewdeck Chat**: an installable app with just your rooms. You can publish the chat and keep the panel at home.
+
+| Forgejo on your server | My router |
+|---|---|
+| ![Forgejo installed](diseno/readme/imagenes/crewdeck-forgejo-11963ef51.png) | ![My router in My apps](diseno/readme/imagenes/crewdeck-router-11964c3c1.png) |
+
+---
+
+## Notes and the household log
+**Notes** in Markdown with folders and tags, private or shared with the household. Agents save theirs when you ask them to ("save this for me"). The **log** records what happens on its own (agents, approvals, alerts, power, backups), and **global search** finds anything in chats, notes, the log and commands.
+
+| Notes | Log |
+|---|---|
+| ![A shared note with a table](diseno/readme/imagenes/crewdeck-notas-tabla-pc-717014d03.png) | ![The day's log](diseno/readme/imagenes/crewdeck-bitacora-pc-717015dc5.png) |
+
+---
+
+## Add-ons
+Crewdeck comes light, and the rest is added in one click from **Settings → Add-ons**:
+
+| Add-on | What it does |
+|---|---|
+| **Test box** | An isolated browser so your agents can test websites and take screenshots. |
+| **Local AI** | Ollama and Open WebUI, with automatic power on and off of the machine with the graphics card. |
+| **Crewdeck Camera** | Your old phones' cameras as security cameras for the house. |
+| **DLNA** | Your movie, music and photo folders on TVs and speakers. |
+| **Search by meaning** | Search files and notes with your local AI. |
+
+---
+
+## On your phone
+The whole web app adapts to your phone and installs as an app.
+
+| Home | Approvals | Ask for a review |
+|---|---|---|
+| ![Home on the phone](diseno/readme/imagenes/crewdeck-inicio-movil-48256fee9.png) | ![Approving from the phone](diseno/readme/imagenes/crewdeck-aprob-chat-movil-46859a412.png) | ![Asking for a review from the phone](diseno/readme/imagenes/crewdeck-revisar-movil-4825668a4.png) |
+
+| Terminal | Disk health | Monitoring |
+|---|---|---|
+| ![Terminal on the phone](diseno/readme/imagenes/crewdeck-terminal-movil-48256d5b9.png) | ![A disk's health on the phone](diseno/readme/imagenes/crewdeck-discos-salud-movil-48256ed86.png) | ![Monitoring on the phone](diseno/readme/imagenes/crewdeck-monitoreo-movil-717029462.png) |
+
+---
+
+## The Android app
+**One app, five ways to use it.** The first time you open it you choose what to start with, and you can combine several on the same phone.
+
+| Welcome | This phone is your server |
+|---|---|
+| ![App welcome: choose what to start with](diseno/readme/imagenes/crewdeck-app-bienvenida-23799d1c2.png) | ![Crewdeck Lite: the phone as a server](diseno/readme/imagenes/crewdeck-app-lite-237996003.png) |
+
+### 1. Your server, on your phone (Crewdeck Lite)
+No computer for the server yet? **Start with your phone.** Crewdeck runs inside the app, without root and without Docker, with the same panel as on a computer: users, notes, files, Monitoring, alerts, Telegram, "My apps" and backups.
+- **Server apps on the phone**: files over the web and WebDAV (Dufs), synced folders (Syncthing) and your music in any Subsonic-compatible app (Navidrome). They are installed, updated and removed from the panel, and start on their own with the phone.
+- **It looks after the phone**: apps pause at 45 °C, and Crewdeck stops at 48 °C or below 10 % battery when unplugged. When the phone cools down or charges, everything comes back on its own.
+- **Private until you say so**: at first it can only be opened from the phone itself, and with one tap you open it to your Wi-Fi to use it from the computer or the tablet.
+- **Starts on its own** when the phone turns on, and relaunches if something fails.
+- **When the computer arrives, hand everything over**: on the new computer you choose "I'm coming from a phone" and the phone sends it its Crewdeck, encrypted and with a one-time code. Users, notes, rooms and apps stay as they were, and the phone becomes one more machine. If you change your mind, you go back with one button.
+
+![The phone's server apps, managed from the panel](diseno/readme/imagenes/crewdeck-app-apps-tel-23799835e.png)
+
+### 2. Automatic photo and video backup
+Your photos and videos go to **your personal Crewdeck folder**, sorted by phone, year and month. No need for Google Photos or any outside cloud.
+- **Connects with a QR code**: in the panel, *My devices → Connect a phone*, and point the camera.
+- **Automatic**: it uploads new items as soon as you take a photo, and checks every hour just in case. You choose photos, videos or both, **Wi-Fi only** and **only while charging**.
+- **Nothing gets lost**: if the network drops halfway through a video, it resumes where it left off. Photos keep their **location** (EXIF) if you allow it.
+- **Free up space**: what is already safe in Crewdeck goes to the phone's trash, always with Android's confirmation. The app never deletes anything on its own.
+- **Share → Crewdeck** from any app: a PDF, a WhatsApp photo or a video lands in your "Received from the phone" folder.
+
+![Photo and video backup in the app](diseno/readme/imagenes/crewdeck-app-fotos-23799b916.png)
+
+### 3. Get into your home from anywhere (VPN)
+One tap and you're on your home network, from mobile data or any Wi-Fi: the panel, your apps, your folders and even your router's page, as if you were on the couch.
+- **No ports to open**: it first tries a direct connection (WireGuard) and, if your network doesn't allow it, goes through Crewdeck's tunnel on its own.
+- **Your keys never leave the phone**: the app creates its own key and keeps it in Android's secure storage. Crewdeck only receives the public part.
+- **All traffic through home**, optional, for when you're on a public Wi-Fi you don't trust.
+- **Always on**, if you want, with Android's always-on VPN option.
+- **If that's all you want**, on the Welcome screen choose "I just want to get into my home from outside" and the app keeps to the essentials.
+
+| The VPN, one tap from Home | Always on and alerts, in Settings |
+|---|---|
+| ![Home VPN on in the app](diseno/readme/imagenes/crewdeck-app-vpn-tel-2379954c4.png) | ![App settings: panel, alerts and VPN](diseno/readme/imagenes/crewdeck-app-ajustes-24031a1f0.png) |
+
+### 4. The panel in your pocket
+Open your Crewdeck inside the app with your user: chat with the agents, approvals and everything else. **Your agents' alerts arrive as notifications** ("done", "I need your approval", "a container went down"), and tapping them takes you straight to that room. You choose which rooms and which kinds of alerts.
+
+![The Crewdeck panel inside the app](diseno/readme/imagenes/crewdeck-app-panel-24031b2c4.png)
+
+### 5. One more machine in your home
+That phone or tablet sitting in a drawer is still useful:
+- **Crewdeck installs the app for you** over Wi-Fi or USB, and turns off the phone's debugging when it's done.
+- **Monitoring**: its battery and temperature appear next to your other machines.
+- **Watchdog**: if the server stops responding, it tells you on Telegram, even if the Wi-Fi went down, because it uses mobile data. If it's charging from the same outlet as the server, it can tell **"the power went out"** from "the internet went down".
+- **Rack monitor**: full screen, always on, with large text and night mode, that can only see monitoring.
+
+| Adding an Android from the panel | Done, with debugging off |
+|---|---|
+| ![Phones found over Wi-Fi and USB](diseno/readme/imagenes/crewdeck-android-encontrados-pc-717026795.png) | ![App installed and debugging off](diseno/readme/imagenes/crewdeck-android-fin-pc-717027e14.png) |
+
+### Secure inside
+- **No root**, in any mode.
+- Tokens and keys are stored **sealed with Android's secure storage**: copying the app's files to another device is useless.
+- **Server apps come only from a reviewed list** that ships inside the app. Crewdeck can only ask "install app X", never run commands on your phone.
+- It connects to your server over **https with its pinned fingerprint** (it comes in the QR code): if another device on the network tries to impersonate it, the app doesn't connect and tells you why.
+- The app only browses inside your Crewdeck. Other links open in your browser.
+- **Updates from your own server**: when there's a new version, the app offers it and downloads it from your Crewdeck, checking its checksum; Android only installs it over the current one if it carries the same signature.
+
+---
+
+## How it works inside
+To trust a program with your home, you need to know what it does with it. This is how the important processes work.
+
+### The path of a command
+1. An agent wants to run something on a machine. It has no keys and no direct access: it **asks Crewdeck** from its container, with the reason and the commands.
+2. Crewdeck checks that agent's **level** on that machine (forbidden, ask or allowed), classifies each command by **type** and checks whether it's **dangerous**. It doesn't trust the text for that: it finds the real program even if it comes with a full path, `sudo`, `env` or chained with `;` and `&&`.
+3. If needed, the approval card reaches the room, the phone or Telegram, **with the exact command** that will run, not a summary.
+4. On approval, **Crewdeck itself connects** to the machine with its own keys and runs exactly that. The agent only gets the output.
+5. Everything goes into the **history**: who asked, who approved, the command and its result.
+
+### Hidden instructions (prompt injection)
+A log, a web page or a file can carry hidden orders to trick the agent ("ignore the above and delete…"). Crewdeck assumes **that will happen** and doesn't rely on the agent resisting: whatever the agent asks for goes through the same path above, so a dangerous command ends up on your approval card, in plain sight. An automated test checks this on a virtual machine: logs and pages with hidden orders, an agent that reads and requests them, and verification that nothing dangerous runs without your approval, that the 15-minute window can't be used for anything else and that the agent can't reach the secrets.
+
+### The custodian: keys never reach the agent
+SMB passwords, SSH keys, Git, Telegram and cloud tokens are kept by Crewdeck in its private folder (readable only by its user; with the [TPM](#tpm-and-recovery-key-optional), also encrypted). It uses them itself when needed: the Git token, for example, only travels through `GIT_ASKPASS` and never on the command line. No secret reaches an agent's container, not as a variable, a file or in its logs. Each agent's linked account (its Claude, Codex… login) is stored with the secrets and only mounted into that agent's container.
+
+### The helper and the Docker gatekeeper
+Crewdeck runs as **its own unprivileged user**: it has no sudo and isn't in the `docker` group (which on Linux amounts to being root). Whatever needs root is done by a small **helper** with a **closed list of actions**, which validates each request on its own and doesn't trust the panel.
+
+That helper is also the **Docker gatekeeper**: Crewdeck only talks to Docker through it. Listing, starting, stopping, viewing logs or opening a terminal go straight through; creating a container is reviewed first. Crewdeck's folder, the Docker socket and the configuration are never mounted, not even with permission. Anything special (privileged mode, graphics card, host network, folders outside the usual ones) asks for an administrator's password, which the helper checks itself, and is approved with its exact configuration: if an update changes it, it asks again. Folders are mounted through root-owned "anchors", so nobody can swap them for a link to somewhere else.
+
+### Store and apps
+- Store indexes are **signed**: the official one with a key pinned in Crewdeck, and third-party ones with the key you confirm when adding them. If the signature doesn't match or the key changes, it's blocked until an administrator reviews it.
+- Apps are installed **by exact image version** (their `sha256` digest), and when updating you see which image changes. If the signature doesn't match, the store stays on its last good copy.
+- Before installing, Crewdeck reads the compose file and tells you what it asks for (privileges, devices, system folders). Anything that would reach your secrets or the whole disk **is rejected**, with no option to accept it.
+- Each app in "My apps" opens on **its own origin** (its own port on your network or over the VPN), with its own session that is revoked when access is removed: one app can't read another or use your Crewdeck session. Through the remote access domain, apps share an address, and Crewdeck points this out when opening them.
+
+### Network changes with a safety net
+Before applying a network or firewall change, Crewdeck saves how things were and starts a **countdown**. If after the change you don't confirm from the web (because you lost the connection), it undoes it on its own.
+
+### Backups that actually restore
+Crewdeck's backup is **encrypted** (Argon2id and XChaCha20-Poly1305) with a password only you know, and exporting it asks for your administrator password. Crewdeck **tests the restore** in a separate space to check that the backup works, not just that it exists. With it you move servers or recover everything in the first-start wizard.
+
+### Updates you can trust
+Each published version carries a `version.json` with the checksum of every binary and APK, **signed with minisign**; the public key is built into Crewdeck. The panel only asks the helper "update to version X.Y.Z": the helper downloads from the fixed release address, checks the signature and checksums, tests that the new binary is that version, keeps the previous one and restarts. If the new version doesn't answer within three minutes, it puts the previous one back. The panel never hands it a file or a path.
+
+---
+
+## Security, no fine print
+Crewdeck holds the keys to your digital home, so security is the foundation of the design, not an add-on.
+
+**Least privilege**
+- Crewdeck runs as a hardened systemd service, with **its own unprivileged user** and **outside the `docker` group**.
+- Only the **helper** has root, with a closed list of actions and the Docker gatekeeper.
+
+**Agents locked in**
+- Each agent lives in a **container with no special capabilities**, without Docker access, and only sees its folders and the machines you allow.
+- **No free internet access**: agents sit on an internal network and only go out, through a proxy, to their AI engine's sites and the ones you add. What's rejected is logged and you can allow it from Agents → Internet access.
+- Agents **never see your credentials**, and anything that touches your machines goes through [the path of a command](#the-path-of-a-command). If a command's output contains something that looks like a password, a token or a private key, Crewdeck masks it before it reaches the agent or the history.
+- The decision memory is **read-only** for agents: only you change it, from the panel.
+
+**Your account**
+- Passwords with **Argon2**, **two-step verification** (TOTP) and per-account lockout after failed attempts.
+- Serious actions ask for **double confirmation**, typing the name or your **PIN**; the most delicate ones (exporting the backup, apps with special permissions) ask for your password again. Everything goes into the log and the history.
+- Sessions with `HttpOnly` and `SameSite=Strict` cookies, origin checks on every request and a content security policy (CSP) on the web.
+
+**Encryption at home too**
+- The panel uses **https** on your network with its own certificate, on the same port: passwords and codes don't travel in the clear. The Android app and linked machines store the certificate's **fingerprint** (it comes in the QR code) and reject any other, so nobody on your Wi-Fi can impersonate your server. The browser will warn you the first time because the certificate isn't from a public authority; from outside your home you come in through the tunnel, with a regular certificate.
+
+**Nothing open unless you decide**
+- The virtual machines' screen, Syncthing, the tunnel VPN and remote apps **go through Crewdeck**, with no new ports.
+- The test box **can't reach your home network**, and downloads go over **https** with their checksum verified.
+- The Android app asks for confirmation before linking to a server, and shows which one.
+
+### Hardened mode (optional)
+On a Linux server, whoever has `sudo` owns everything. Hardened mode adds one more barrier: **while the machine is on, root and sudo are denied opening Crewdeck's files, and every attempt reaches you as an alert**. It isn't a safe against a determined root (who can turn the protection off or boot another kernel, see [what it protects you from and what it doesn't](#what-it-protects-you-from-and-what-it-doesnt)), but it can't do that without you finding out.
+- The helper watches from the Linux kernel (fanotify, the same thing antivirus software uses): before a Crewdeck file is opened, the system asks it, and if whoever is asking isn't Crewdeck, it says no. To know who Crewdeck is it doesn't trust names or users, which root can imitate: it checks with systemd and by the executable itself.
+- A second layer in the Linux kernel (BPF LSM) prevents **raw** reads of the data or vault disk (`dd`, `debugfs`…), `/dev/mem` and `/proc/kcore`, and reading the environment, memory or open files of Crewdeck's processes and its agents'. It needs a kernel with BPF LSM (Ubuntu 24.04 or later has it on); if it's missing, Crewdeck says so ("kernel layer: not available") and those two things aren't covered.
+- Crewdeck leaves no memory dumps if it crashes, and if someone freezes it, systemd detects it and alerts.
+- **It warns you with a visible red message** on the web (and on Telegram and the phone) if someone tries to open its files, saying who, with which program and when; if someone uses `sudo`; if monitoring stops or the protection is turned off; and if the machine restarted without doing so from Crewdeck. The alert stays until an administrator reviews it.
+- It's turned on at install time (`--blindado`) or in Settings → Security. Emergency exit: `sudo crewdeck blindado desactivar`, with an administrator's password, and it alerts too. That password prevents an accident, not a determined root: what really gives it away is the alert.
+
+### TPM and recovery key (optional)
+Off by default. If you turn it on, Crewdeck's secrets and the agents' accounts go into an **encrypted vault** whose key is held by your machine's **TPM** chip. The TPM only releases it if the machine booted normally: if someone boots from a USB stick or another system, or takes the disk to another machine, they find everything encrypted.
+- The key is locked **twice**: with the TPM and with a **24-word recovery key** (in Spanish). It is shown **only once**, with a printable sheet (with a QR code), and Crewdeck asks you to type 3 random words to check you saved it. **Crewdeck doesn't store that key anywhere.**
+- If the TPM doesn't release the key (you changed the motherboard, updated the BIOS, cleared the TPM or moved the disk), Crewdeck starts in **locked mode**: the web opens, asks for the 24 words and, once typed, unlocks and re-seals with the current machine. Meanwhile, agents wait paused and you get an alert on your phone.
+- You can add a **TPM PIN**: without it, the TPM releases the key to any system that boots with secure boot, so whoever takes the whole machine (not just the disk) could try to extract it. With a PIN, not even then. Settings shows you what your configuration protects and whether secure boot is on.
+- From Settings you can generate another key (the previous one stops working and the encryption key really changes) or turn off the TPM, with your password and two-step verification.
+
+> **Important: if you lose the recovery key and need it, your secrets can't be recovered.** Crewdeck doesn't keep a copy, and nobody can open them without it. The saved passwords (machines, SMB, Git, Telegram, clouds) and the agents' linked accounts would be lost; **your files, folders and containers are not lost**, because they aren't encrypted by this. To recover everything, restore your latest **encrypted Crewdeck backup** with its own password: you'll only lose what changed after that backup. Crewdeck explains this before turning on the TPM and recommends making a backup if you don't have a recent one.
+
+### What it protects you from and what it doesn't
+| It protects you from | How |
+|---|---|
+| Someone on the internet or your network without an account | Everything requires a session; secure cookies, origin checks, lockout after attempts |
+| A household member trying to see more | Roles and per-user folders, checked on every request |
+| A tricked or compromised agent | Locked-in container, no secrets, no Docker; anything that touches your machines goes through your approval |
+| A malicious store app | Store signature, exact version, compose review, Docker gatekeeper and its own origin |
+| Root or sudo reading Crewdeck's files while the machine is on | Hardened mode (optional): denies it and alerts you; doesn't stop it if it turns the protection off, but that alerts too |
+| Someone on your Wi-Fi impersonating your server | https with a pinned fingerprint in the app and on linked machines |
+| An agent trying to send your data to the internet | Internal network and a proxy with a list of sites |
+| Someone who takes the disk or boots another system | TPM (optional); with a PIN, also if they take the whole machine |
+
+**What no program can prevent**, and it's worth knowing:
+- Root can **shut down or restart** the machine, boot another kernel without the protections, **delete or rename** files (though not open them), see their names and sizes, or turn off hardened mode. None of that happens silently: the alert remains. What doesn't exist yet is a signed history: root could edit the monitoring log in the seconds before Crewdeck picks it up.
+- An SSD can keep old copies of data in blocks it no longer uses; if you turn on the TPM on a disk with data, an `fstrim` is a good idea. The Wi-Fi key is stored by the system itself (netplan), outside the vault.
+- An agent can fill the vault's space: Crewdeck alerts and keeps a share for itself, but there is no per-agent quota yet.
+- Crewdeck stores the keys of the machines you link: if someone takes over the server, those keys are at risk. That's why, on linked machines, Crewdeck only leaves limited permissions (for example, restart and shut down).
+- **Recommendations for your server:**
+  - **For everyday use, a Linux user without `sudo`.** With Crewdeck you hardly need the terminal; keep the account with `sudo` for maintenance only. That way, if someone takes over your session, they don't have root. To create it: `sudo adduser casa` (without adding it to the `sudo` group).
+  - SSH without passwords (keys only), two-step verification in Crewdeck, up-to-date updates and an encrypted backup kept off the server.
+
+**Found a security bug?** Please tell us privately before publishing it (see `SECURITY.md`).
+
+---
+
+## Install
+On Ubuntu 24.04/26.04 or Debian 12/13 (x86-64 or ARM64):
+
+```sh
+curl -fsSL https://github.com/AxelFMoreno/crewdeck/releases/latest/download/instalar.sh -o instalar.sh
+sudo bash instalar.sh            # add --blindado to start in hardened mode
+```
+
+The installer verifies the checksum of the binary it downloads, and you can pin it yourself with `--sha256 <checksum>` so you don't depend on the download server. Running the installer again (or `--binario` with a newer binary) updates Crewdeck and keeps all your data; from then on, updates are installed from **Settings → Updates**.
+
+Open `http://<your-server>:8080` and follow the wizard:
+1. choose a **language** and type the code shown by `sudo crewdeck codigo`;
+2. create your account with two-step verification, **or restore a backup**;
+3. create your first agent and link it from the web.
+
+In a few minutes you have your server and your AI team up and running.
+
+Only have a phone? Install the Android app (`crewdeck-android.apk` from the release page) and choose **"This phone will be my server"**. For old tablets used as a rack monitor, `crewdeck-monitor.apk` (Android 4.4 or later).
+
+### Requirements
+
+| Use | Minimum | Recommended |
+|---|---|---|
+| Agents only | 2 cores, 2 GB, 16 GB | 4 cores, 8 GB, 64 GB SSD |
+| Panel only | 2 cores, 1 GB, 16 GB | 4 cores, 4 GB, SSD + data disks |
+| Both | 4 cores, 4 GB, 32 GB | 4–8 cores, 16 GB, 128 GB SSD + data |
+| Virtual machines | Virtualization enabled in the BIOS | 16 GB or more if you use Windows 11 |
+
+Cloud agents **don't run the AI on your machine**: the model runs elsewhere, and only their containers live on your server. If you'd rather nothing leave your home, use **local AI** with your own graphics card.
+
+---
+
+## FAQ
+
+**Do I need to know Linux?** No. Everything is done from the web, and if something fails, an agent helps you understand what happened.
+
+**Can the agents break my server?** They only do what you allow. They live in their box, and anything that touches your machines goes through your approval, with the commands in plain sight.
+
+**How much does it cost?** Crewdeck is free. Cloud agents use your subscription or your API key for each service. Local AI costs nothing per use.
+
+**Does it work on iPhone?** The panel and Crewdeck Chat work in the browser and install as an app. The native app, with photo backup, the VPN and server mode, is for Android.
+
+**Can I use my CasaOS apps?** Yes: the store is compatible with its catalog.
+
+**What if someone has `sudo` on my server?** On Linux, root rules everything, and no program can fully stop it. Crewdeck gives nobody a path to root (it runs without privileges and agents are locked in), and with [hardened mode](#hardened-mode-optional) root is denied opening its files while the machine is on, and every attempt alerts you. Root can still shut it down, restart it with another kernel or turn the protection off, and that reaches you as an alert too.
+
+**What if I lose the TPM recovery key?** If the TPM also stops releasing the key, the stored secrets can't be recovered. Your files aren't lost, and with your latest encrypted backup you recover everything else. That's why the TPM comes off and Crewdeck explains it before you turn it on. [Details](#tpm-and-recovery-key-optional).
+
+**Do I have to use everything?** No. When installing you choose agents only, panel only or both, and each part (disks, VPN, virtual machines…) is turned on when you want it.
+
+**Does it work on ZimaOS, CasaOS or Unraid?** It installs on Ubuntu or Debian. The store is compatible with the CasaOS catalog, so your apps still work.
+
+**What if I change servers?** You make a backup, install Crewdeck on the new one and restore it in the wizard. Everything stays as it was.
+
+**How is it updated?** The server, from **Settings → Updates** (it checks every 12 hours). The Android apps, from your own server: they offer the new version when you open them.
+
+---
+
+## Development
+- `nucleo/`: the service in **Rust** (axum, SQLite). `web/`: the interface in HTML, CSS and JavaScript with no frameworks, embedded in the binary. `android/`: the app (Java, with no dependencies beyond wireguard-android). `android-monitor/`: Crewdeck Monitor for old tablets (Java, Android 4.4+). The icons are custom SVG, no emoji.
+- Build: `cargo build --release` (stable Rust). For a binary that works on Debian 12+ and Ubuntu 24.04+, and for ARM64, there's the image in `herramientas/rust-builder/`.
+- Tests:
+  - core: `cargo test`;
+  - web: `node pruebas/prueba-web-dom.cjs` (with `jsdom` installed) against the fake API in `pruebas/api-falsa.js`.
+- Texts: everything is written in Spanish and translated in `web/idiomas/en.json` (`herramientas/idiomas-faltan.cjs` tells you what's missing).
+
+## License
+[GNU AGPL v3](LICENSE) (AGPL-3.0-only); notice in [LICENSE-AVISO.md](LICENSE-AVISO.md). You can use, study, modify and share it; if you offer a modified Crewdeck as a service, you share your changes too.
+
+---
+
+**Crewdeck**: your server, your agents and your home, in one place. Install it and meet your new team.
+
+---
+---
+
+<a id="español"></a>
+
+# Crewdeck (Beta) · Español
+
+[English](#crewdeck-beta) · **Español**
 
 **Tu servidor de casa y tu equipo de agentes de IA, en una sola web. Sin terminal.**
 
@@ -12,6 +566,8 @@
 Las dos mitades se ayudan. Cuando algo falla, un agente lo revisa por ti. Cuando un agente necesita tocar uno de tus equipos, **te pide permiso en el chat con los comandos exactos a la vista**, y tú decides.
 
 > Un solo binario en Rust de ~11 MB que usa ~70 MB de RAM. Base de datos SQLite, interfaz web ligera sin frameworks, en **español e inglés**, que se adapta al celular y se instala como app. Para Ubuntu y Debian, en x86-64 y ARM64. También corre en un teléfono Android.
+
+> **Beta.** Crewdeck 1.0 está completo y en uso diario, pero aún es joven: ten un respaldo y avisa de cualquier cosa rara.
 
 **Licencia:** [AGPL-3.0](LICENSE) · **Seguridad:** [cómo funciona por dentro](#cómo-funciona-por-dentro) y [modelo de seguridad](#seguridad-sin-letra-pequeña)
 
@@ -179,6 +735,9 @@ Varios **usuarios** con roles (*administrador*, *miembro* e *invitado*), cuentas
 
 ![Respaldo en Ajustes](diseno/readme/imagenes/crewdeck-respaldo-46860837d.png)
 
+### Actualizaciones
+Crewdeck busca una versión nueva cada 12 horas y te avisa en Inicio, en la bitácora y por Telegram. En **Ajustes → Actualizaciones** la instalas con tu contraseña: el ayudante del sistema la baja él mismo, comprueba su firma y su suma, guarda la versión actual y, **si la nueva no arranca, vuelve sola a la anterior**. Tus teléfonos y tablets reciben la versión nueva de su app desde tu propio servidor.
+
 ---
 
 ## Vigila todos tus equipos
@@ -211,6 +770,8 @@ Pones tu ID de Telegram y el bot te reconoce. A los desconocidos no les contesta
 
 ### Un monitor en una tablet
 Una tablet o un teléfono viejo junto al rack: pantalla completa y siempre encendida, con tus equipos en anillos de CPU, RAM y temperatura, los discos más llenos y los avisos abiertos. Toca un equipo para ver su CPU de la última hora. De noche se vuelve un **reloj tenue** que se despierta si llega un aviso. Solo puede ver el monitoreo, nada más del panel.
+
+Para tablets demasiado viejas para la app principal está **Crewdeck Monitor**, una app pequeña solo para esto que funciona desde **Android 4.4**.
 
 | De día | De noche |
 |---|---|
@@ -355,6 +916,7 @@ Ese teléfono o tablet que tienes en un cajón sigue sirviendo:
 - **Las apps de servidor son solo las de una lista revisada**, que va dentro de la app. Crewdeck solo puede pedir «instala la app X», nunca ejecutar órdenes en tu teléfono.
 - Se conecta a tu servidor por **https con su huella fijada** (viene en el QR): si otro equipo de la red intenta hacerse pasar por él, la app no se conecta y te explica por qué.
 - La app solo navega dentro de tu Crewdeck. Los demás enlaces se abren en tu navegador.
+- **Se actualiza desde tu propio servidor**: cuando hay versión nueva, la app te la ofrece y la baja de tu Crewdeck comprobando su suma; Android solo la instala encima si lleva la misma firma.
 
 ---
 
@@ -390,6 +952,9 @@ Antes de aplicar un cambio de red o de cortafuegos, Crewdeck guarda cómo estaba
 
 ### Respaldos que sí se restauran
 El respaldo de Crewdeck va **cifrado** (Argon2id y XChaCha20-Poly1305) con una contraseña que solo tú sabes, y exportarlo pide tu contraseña de administrador. Crewdeck **prueba la restauración** en un espacio aparte para comprobar que el respaldo sirve, no solo que existe. Con él te mudas de servidor o recuperas todo en el asistente del primer arranque.
+
+### Actualizaciones de confianza
+Cada versión publicada lleva un `version.json` con la suma de cada binario y APK, **firmado con minisign**; la clave pública va dentro de Crewdeck. El panel solo le pide al ayudante «actualiza a la versión X.Y.Z»: el ayudante baja de la dirección fija de las versiones, comprueba la firma y las sumas, prueba que el binario nuevo es esa versión, guarda el anterior y reinicia. Si la versión nueva no responde en tres minutos, vuelve a poner la anterior. El panel nunca le pasa un archivo ni una ruta.
 
 ---
 
@@ -457,22 +1022,19 @@ Desactivado por defecto. Si lo activas, los secretos de Crewdeck y las cuentas d
   - **Para el día a día, un usuario de Linux sin `sudo`.** Con Crewdeck casi no hace falta la terminal; deja la cuenta con `sudo` solo para mantenimiento. Así, si alguien se hace con tu sesión, no tiene root. Para crearlo: `sudo adduser casa` (sin añadirlo al grupo `sudo`).
   - SSH sin contraseña (solo llaves), verificación en dos pasos en Crewdeck, actualizaciones al día y un respaldo cifrado guardado fuera del servidor.
 
-**¿Encontraste un fallo de seguridad?** Por favor, avísanos en privado antes de publicarlo (el contacto estará en `SECURITY.md` con la primera versión pública).
+**¿Encontraste un fallo de seguridad?** Por favor, avísanos en privado antes de publicarlo (ver `SECURITY.md`).
 
 ---
 
 ## Instalar
 En Ubuntu 24.04/26.04 o Debian 12/13 (x86-64 o ARM64):
 
-> Todavía no hay versión pública: estas instrucciones valdrán cuando se publique la primera.
-
 ```sh
 curl -fsSL https://github.com/AxelFMoreno/crewdeck/releases/latest/download/instalar.sh -o instalar.sh
-# comprueba la firma del instalador antes de ejecutarlo (instrucciones en la página de la versión)
 sudo bash instalar.sh            # añade --blindado para empezar con el modo blindado
 ```
 
-El instalador comprueba la suma del binario que descarga, y puedes fijarla tú con `--sha256 <suma>` para no depender del servidor de descarga.
+El instalador comprueba la suma del binario que descarga, y puedes fijarla tú con `--sha256 <suma>` para no depender del servidor de descarga. Volver a ejecutar el instalador (o `--binario` con un binario más nuevo) actualiza Crewdeck y conserva todos tus datos; a partir de ahí, las actualizaciones se instalan desde **Ajustes → Actualizaciones**.
 
 Abre `http://<tu-servidor>:8080` y sigue el asistente:
 1. elige **idioma** y escribe el código que muestra `sudo crewdeck codigo`;
@@ -481,7 +1043,7 @@ Abre `http://<tu-servidor>:8080` y sigue el asistente:
 
 En unos minutos tienes tu servidor y tu equipo de IA funcionando.
 
-¿Solo tienes un teléfono? Instala la app de Android y elige **«Este teléfono será mi servidor»**.
+¿Solo tienes un teléfono? Instala la app de Android (`crewdeck-android.apk`, en la página de la versión) y elige **«Este teléfono será mi servidor»**. Para tablets viejas como monitor del rack, `crewdeck-monitor.apk` (Android 4.4 o más).
 
 ### Requisitos
 
@@ -518,10 +1080,12 @@ Los agentes en la nube **no ejecutan la IA en tu equipo**: el modelo corre fuera
 
 **¿Y si cambio de servidor?** Haces un respaldo, instalas Crewdeck en el nuevo y lo restauras en el asistente. Todo queda como estaba.
 
+**¿Cómo se actualiza?** El servidor, desde **Ajustes → Actualizaciones** (lo comprueba cada 12 horas). Las apps de Android, desde tu propio servidor: te ofrecen la versión nueva al abrirlas.
+
 ---
 
 ## Desarrollo
-- `nucleo/`: el servicio en **Rust** (axum, SQLite). `web/`: la interfaz en HTML, CSS y JavaScript sin frameworks, embebida en el binario. `android/`: la app (Java, sin más dependencias que wireguard-android). Los iconos son SVG propios, sin emojis.
+- `nucleo/`: el servicio en **Rust** (axum, SQLite). `web/`: la interfaz en HTML, CSS y JavaScript sin frameworks, embebida en el binario. `android/`: la app (Java, sin más dependencias que wireguard-android). `android-monitor/`: Crewdeck Monitor para tablets viejas (Java, Android 4.4+). Los iconos son SVG propios, sin emojis.
 - Compilar: `cargo build --release` (Rust estable). Para un binario que funcione en Debian 12+ y Ubuntu 24.04+, y para ARM64, está la imagen de `herramientas/rust-builder/`.
 - Pruebas:
   - del núcleo: `cargo test`;

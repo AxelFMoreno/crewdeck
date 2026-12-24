@@ -308,6 +308,11 @@ pub fn rutas(e: Estado) -> Router {
         .route("/api/despliegues/horario", get(crate::despliegues::ver_horario).put(crate::despliegues::poner_horario))
         .route("/api/despliegues/{id}", get(crate::despliegues::ver))
         .route("/api/instalar/{que}", get(crate::instalar::estado).post(crate::instalar::lanzar))
+        .route("/api/actualizacion", get(crate::actualizar::estado))
+        .route("/api/actualizacion/comprobar", post(crate::actualizar::comprobar))
+        .route("/api/actualizacion/aplicar", post(crate::actualizar::aplicar))
+        .route("/api/apps-android/version", get(crate::actualizar::apps_version))
+        .route("/api/apps-android/{app}/apk", get(crate::actualizar::apk))
         .route("/api/tunel", get(crate::tunel::estado).put(crate::tunel::activar).delete(crate::tunel::desactivar))
         .route("/api/tunel/comprobar", post(crate::tunel::comprobar))
         .route("/api/tunel/automatico", post(crate::cloudflare::automatico))
@@ -726,7 +731,20 @@ async fn cambiar_yo(State(e): State<Estado>, h: HeaderMap, Json(p): Json<Prefere
 
 async fn sistema_info(State(e): State<Estado>, h: HeaderMap) -> R<Json<sistema::Resumen>> {
     usuario_actual(&e, &h)?;
-    tokio::task::spawn_blocking(sistema::resumen).await.map(Json).map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "No se pudo leer el sistema"))
+    let mut r = tokio::task::spawn_blocking(sistema::resumen).await.map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "No se pudo leer el sistema"))?;
+    // Crewdeck Lite: Android esconde /proc/stat; la CPU (la de Crewdeck y sus apps) y los núcleos los mide la app.
+    if crate::plataforma::es_android() && (r.cpu.uso.is_none() || r.cpu.nucleos == 0) {
+        let propio = crate::equipo_agente::este_telefono(&e.0.datos.c());
+        if let Some(m) = propio.and_then(|id| crate::equipo_agente::ultimo(id).ok()).map(|x| crate::monitoreo::analizar(&x.salida)) {
+            if r.cpu.uso.is_none() {
+                r.cpu.uso = m.cpu.map(|x| x as f32);
+            }
+            if r.cpu.nucleos == 0 {
+                r.cpu.nucleos = m.nucleos.unwrap_or(0) as usize;
+            }
+        }
+    }
+    Ok(Json(r))
 }
 
 // ---------- cuenta ----------
@@ -1315,6 +1333,7 @@ pub fn al_arrancar(e: Estado) {
     crate::telegram::al_arrancar(e.clone());
     crate::seguridad::al_arrancar(e.clone());
     crate::monitoreo::al_arrancar(e.clone());
+    crate::actualizar::al_arrancar(e.clone());
     crate::bitacora::al_arrancar(e.clone());
     crate::respaldos::al_arrancar(e.clone());
     crate::tareas::al_arrancar(e.clone());

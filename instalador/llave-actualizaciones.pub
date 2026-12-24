@@ -1,0 +1,5 @@
+# Clave pública (minisign, Ed25519) con la que se firman las versiones de Crewdeck (version.json.minisig).
+# Va dentro del binario: el ayudante solo instala una versión nueva si su version.json lleva una firma válida de
+# esta clave. Sin clave (solo comentarios), se fía de la descarga por https de la dirección fija, como el instalador;
+# en los dos casos, cada binario y APK se comprueba con la suma sha256 que trae version.json.
+# Para crearla: crewdeck tienda clave <carpeta fuera del repositorio>, y pegar aquí el contenido del .pub.

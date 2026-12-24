@@ -2607,6 +2607,7 @@
         <div id="aj-comp" aria-live="polite"><p class="esqueleto">Cargando…</p></div></section>` : ''}
       ${esAdmin() && puede('docker') ? seccionIaLocal() : ''}
       ${esAdmin() && puede('docker') ? seccionDlna() : ''}
+      ${esAdmin() ? seccionActualizar() : ''}
       ${esAdmin() ? seccionUsuarios() : ''}
       ${esAdmin() ? `<section class="tarjeta" aria-labelledby="aj-equipos"><div class="tit">${ic('i-equipos')}<h3 id="aj-equipos">Equipos y terminal</h3></div>
         <p class="nota" style="margin:0 0 12px">Vincula este servidor y tus otros equipos por SSH para abrir su terminal desde el panel. Crewdeck usa su propia llave y no guarda contraseñas.</p>
@@ -2622,7 +2623,7 @@
     $('#lista-sesiones').addEventListener('click', (ev) => { const b = ev.target.closest('[data-cerrar-sesion]'); if (b) cerrarUnaSesion(b); });
     $('#cerrar-otras').addEventListener('click', cerrarOtrasSesiones);
     pintarTotp(false);
-    const ancla = { apps: '#aj-apps', avisos: '#aj-avisos', telegram: '#aj-telegram', fuera: '#aj-fuera', pasar: '#aj-pasar', complementos: '#aj-complementos', dispositivos: '#aj-dispositivos', 'ia-local': '#aj-ia', dlna: '#aj-dlna', seguridad: '#aj-seg' }[location.hash.split('/')[2]], sesiones = cargarSesiones();
+    const ancla = { apps: '#aj-apps', avisos: '#aj-avisos', telegram: '#aj-telegram', fuera: '#aj-fuera', actualizaciones: '#aj-act', pasar: '#aj-pasar', complementos: '#aj-complementos', dispositivos: '#aj-dispositivos', 'ia-local': '#aj-ia', dlna: '#aj-dlna', seguridad: '#aj-seg' }[location.hash.split('/')[2]], sesiones = cargarSesiones();
     const irAncla = () => { const h = ancla && c.contains($(ancla)) && $(ancla); if (h) h.closest('section').scrollIntoView({ block: 'start' }); };
     Promise.allSettled([sesiones, montarApps(), montarAvisos(), esAdmin() && montarTelegram(), esAdmin() && puede('tunel') && montarFuera(), $('#aj-comp') && montarComplementos(), $('#aj-disp') && montarDispositivos(), $('#aj-pc') && montarComputadoras(), $('#aj-ia-c') && montarIaLocal(), $('#aj-dlna-c') && montarDlna(), $('#aj-seg-c') && montarSeguridad()]).then(irAncla);
     if ($('#aj-pc')) { $('#aj-pc').addEventListener('click', pcClic); $('#aj-pc').addEventListener('submit', pcEnviar); $('#aj-pc').addEventListener('change', pcCambio); }
@@ -2630,10 +2631,79 @@
     if ($('#aj-comp')) { $('#aj-comp').addEventListener('click', compClic); $('#aj-comp').addEventListener('submit', compEnviar); $('#aj-comp').addEventListener('change', compCambio); }
     if ($('#aj-dlna-c')) { $('#aj-dlna-c').addEventListener('click', dlnaClic); $('#aj-dlna-c').addEventListener('submit', dlnaEnviar); }
     if ($('#aj-ia-c')) { $('#aj-ia-c').addEventListener('click', iaClic); $('#aj-ia-c').addEventListener('submit', iaEnviar); $('#aj-ia-c').addEventListener('change', iaCambio); }
-    if (esAdmin()) montarPin();
+    if (esAdmin()) { montarPin(); montarActualizar(); }
     if ($('#aj-sshd-c')) montarSshd();
     if (esAdmin()) { montarUsuarios(); montarRespaldo(); if (esTelefono()) montarTraspaso(); if (!esTelefono()) $('[data-aj-des=copiar]').addEventListener('click', (ev) => eqCopiarOrden(ev.currentTarget)); }
   }
+  // ---- Ajustes > Actualizaciones (administradores, versión 1.0) ----
+  // El núcleo comprueba la última versión publicada cada 12 h; «Actualizar» lo hace el ayudante (baja, comprueba la
+  // firma y la suma, guarda la anterior, reinicia y, si la nueva no arranca, vuelve atrás).
+  const seccionActualizar = () => `<section class="tarjeta" aria-labelledby="aj-act"><div class="tit">${ic('i-descargar')}<h3 id="aj-act">Actualizaciones</h3><span class="der" id="act-chip"></span></div>
+    <div id="aj-act-c" aria-live="polite"><p class="esqueleto">Cargando…</p></div></section>`;
+  const ACT_FASE = { bajando: 'Bajando la versión nueva…', comprobando: 'Comprobando la firma y la suma…', instalando: 'Instalando…', reiniciando: 'Reiniciando Crewdeck (el panel se corta unos segundos)…' };
+  async function montarActualizar(d) {
+    const z = $('#aj-act-c');
+    if (!z) return;
+    if (!d) {
+      try { d = await api('GET', '/api/actualizacion'); } catch (e) {
+        if (e.estado === 401) return sesionCaducada();
+        z.innerHTML = `<p class="dc-nota aviso">${ic('i-aviso')}<span>${esc(e.message)}</span></p>`;
+        return;
+      }
+    }
+    if (!z.isConnected) return;
+    const t = d.trabajo || {}, chip = $('#act-chip');
+    const enCurso = ACT_FASE[t.fase];
+    if (chip) chip.innerHTML = d.hay ? `<span class="chip aviso">${ic('i-descargar')}Hay versión nueva</span>` : d.ultima ? `<span class="chip bien">${ic('i-hecho')}Al día</span>` : '';
+    const notas = d.notas ? `<p class="desc act-notas">${esc(d.notas)}</p>` : '';
+    let cuerpo = `<dl class="eq-datos"><dt>Versión instalada</dt><dd class="mono">${esc(d.actual)}</dd><dt>Última publicada</dt><dd class="mono">${d.ultima ? esc(d.ultima) : '—'}</dd>
+      <dt>Comprobado</dt><dd>${d.comprobado ? esc(hace(d.comprobado)) : 'Todavía no'}</dd></dl>`;
+    if (d.error) cuerpo += `<p class="dc-nota aviso">${ic('i-aviso')}<span>No se pudo comprobar: ${esc(d.error)}</span></p>`;
+    if (t.fase === 'hecho' && t.version === d.actual) cuerpo += `<p class="dc-nota bien">${ic('i-hecho')}<span>Actualizado a la ${esc(t.version)}.</span></p>`;
+    if ((t.fase === 'error' || t.fase === 'vuelta') && t.error) cuerpo += `<div class="error" role="alert">${esc(t.error)}</div>`;
+    if (d.con_la_app) cuerpo += `<p class="nota">En Crewdeck Lite el servidor va dentro de la app: se actualiza al instalar la versión nueva de la app.</p>`;
+    else if (enCurso) cuerpo += `<p class="inst-va" role="status"><i class="tg-punto" aria-hidden="true"></i>${enCurso}</p>`;
+    else if (d.hay) cuerpo += `${notas}<form class="aj-form" id="f-act" novalidate><div class="error" role="alert" hidden></div><input type="text" autocomplete="username" value="${esc((S.yo && S.yo.usuario) || '')}" hidden>
+      <label class="campo">Tu contraseña de Crewdeck<input class="input" name="mi_contrasena" type="password" autocomplete="current-password" required><small>Se guarda la versión actual: si la nueva no arranca, Crewdeck vuelve a ella solo.${d.firmada ? ' Solo se instala si lleva la firma de Crewdeck.' : ''}</small></label>
+      <div class="acciones"><button type="button" class="boton fantasma" data-act="comprobar">Comprobar</button><button type="submit" class="boton primario">${ic('i-descargar')}Actualizar a la ${esc(d.ultima)}</button></div></form>`;
+    else cuerpo += `<div class="acciones"><button type="button" class="boton" data-act="comprobar">${ic('i-reiniciar')}Comprobar ahora</button></div>`;
+    z.innerHTML = cuerpo;
+    if (enCurso && !d.con_la_app) actEsperar(t.version);
+  }
+  async function actEsperar(version) {
+    clearTimeout(actEsperar.t);
+    actEsperar.t = setTimeout(async () => {
+      if (!$('#aj-act-c')) return;
+      // Mientras se reinicia el panel no responde: se reintenta sin enseñar el error.
+      try { montarActualizar(await api('GET', '/api/actualizacion')); } catch (e) {
+        if (e.estado === 401) return sesionCaducada();
+        actEsperar(version);
+      }
+    }, 3000);
+  }
+  document.addEventListener('click', async (ev) => {
+    const b = ev.target.closest && ev.target.closest('[data-act=comprobar]');
+    if (!b) return;
+    b.disabled = true; b.textContent = 'Comprobando…';
+    try { montarActualizar(await api('POST', '/api/actualizacion/comprobar')); } catch (e) {
+      if (e.estado === 401) return sesionCaducada();
+      b.disabled = false; b.textContent = 'Comprobar ahora'; aviso(e.message);
+    }
+  });
+  document.addEventListener('submit', async (ev) => {
+    const f = ev.target;
+    if (!f.matches || !f.matches('#f-act')) return;
+    ev.preventDefault();
+    const c = f.elements.mi_contrasena;
+    if (!c.value) { errorEn(f, 'Escribe tu contraseña para confirmar.'); return c.focus(); }
+    errorEn(f, ''); ocupado(f, true, 'Empezando…');
+    try { await api('POST', '/api/actualizacion/aplicar', { mi_contrasena: c.value }); } catch (e) {
+      if (e.estado === 401) return sesionCaducada();
+      if (!f.isConnected) return;
+      ocupado(f, false); errorEn(f, e.message); c.value = ''; return c.focus();
+    }
+    montarActualizar();
+  });
   // ---- Apariencia: fondo, idioma e imagen del equipo (encargo 55a) ----
   const FONDOS = [['ninguno', trK('Ninguno')], ['aurora', trK('Aurora')], ['dunas', trK('Dunas')], ['malla', trK('Malla')]];
   const IDIOMAS = [['es', 'Español'], ['en', 'English']];

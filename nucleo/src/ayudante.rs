@@ -530,6 +530,7 @@ fn atender(accion: &str, a: &Value, uid: u32, gid: u32) -> Result<Value, String>
         x if x.starts_with("sede_") => crate::sedes::atender_root(x, a),
         "tunel_instalar" => Err("cloudflared se instala con «sudo crewdeck instalar-cloudflared»".into()),
         x if x.starts_with("instalar_") => crate::instalar::atender_root(x, a),
+        x if x.starts_with("actualizar_") => crate::actualizar::atender_root(x, a),
         x if x.starts_with("tunel_") => crate::tunel::atender_root(x, a),
         x if x.starts_with("tailscale_") => crate::tailscale::atender_root(x, a),
         "vm_instalar" => Err("El motor de máquinas virtuales se instala con «sudo crewdeck instalar-vms»".into()),

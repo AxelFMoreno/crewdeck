@@ -10,6 +10,7 @@ mod accesos;
 mod motores;
 mod idiomas;
 mod instalar;
+mod actualizar;
 mod agentes;
 mod intermediario;
 mod tunel;
@@ -123,6 +124,7 @@ fn uso() -> ! {
          secretos abrir  Abre la bóveda bloqueada (PIN del TPM o clave de recuperación), desde el servidor (con sudo)\n  \
          tienda clave <carpeta>             Crea la clave para firmar una tienda de apps (fuera del repositorio)\n  \
          tienda firmar <repo> <clave>       Firma el índice de una tienda (crewdeck-indice.json y su .minisig)\n  \
+         firmar-version <json> <clave>      Firma el version.json de una versión (version.json.minisig)\n  \
          equipo        Agente de equipo (otro equipo administrado desde Crewdeck):\n  \
            equipo codigo        Código de 6 números para vincularlo desde «Encontrados en tu red»\n  \
            equipo desconectar   Lo desvincula de su Crewdeck (vuelve a anunciarse)\n  \
@@ -169,6 +171,13 @@ fn main() {
         "respaldo-trabajo" => respaldos::trabajo_main(resto),
         // También lo lanza el ayudante: un botón «Instalar» del panel.
         "instalar-componente" => instalar::trabajo_main(resto),
+        // También lo lanza el ayudante: «Actualizar» en Ajustes → Actualizaciones.
+        "actualizar-trabajo" => actualizar::trabajo_main(resto),
+        // Al preparar una versión: firma su version.json con la clave de las actualizaciones.
+        "firmar-version" => match actualizar::firmar_cli(resto) {
+            Ok(m) => println!("{m}"),
+            Err(m) => { eprintln!("{m}"); std::process::exit(1) }
+        },
         // Lo llama Samba antes de abrir una carpeta compartida: falla si su disco no está montado.
         // Con el nombre del recurso, también que su ruta siga siendo la carpeta real que se compartió.
         "smb-comprobar" => std::process::exit(if smb::comprobar_al_conectar(resto) { 0 } else { 1 }),

@@ -22,6 +22,12 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 
 static HUELLA: OnceLock<String> = OnceLock::new();
+/// El mismo TLS del panel, para los puertos de «Mis apps» (intermediario.rs).
+static ACEPTADOR: OnceLock<tokio_rustls::TlsAcceptor> = OnceLock::new();
+
+pub fn aceptador() -> Option<tokio_rustls::TlsAcceptor> {
+    ACEPTADOR.get().cloned()
+}
 static CIFRADAS: Mutex<Option<HashSet<SocketAddr>>> = Mutex::new(None);
 
 /// `sha256//<base64>` de la llave pública del panel (None si HTTPS no está listo).
@@ -141,7 +147,9 @@ pub fn preparar(datos: &Path) -> Result<tokio_rustls::TlsAcceptor, String> {
             }
         }
     });
-    Ok(tokio_rustls::TlsAcceptor::from(Arc::new(conf)))
+    let t = tokio_rustls::TlsAcceptor::from(Arc::new(conf));
+    let _ = ACEPTADOR.set(t.clone());
+    Ok(t)
 }
 
 // ---------- Escucha doble (TLS o HTTP en el mismo puerto) ----------

@@ -405,6 +405,16 @@ fn vista(id: i64, u: &Ultimo) -> Value {
     })
 }
 
+/// Si quien lee es una sesión de monitor (y no un administrador): los equipos que son monitores, para no mostrarlos.
+fn solo_monitor(e: &Estado, h: &HeaderMap) -> Vec<i64> {
+    if crate::monitor::monitor_actual(e, h).is_none() || crate::api::admin(e, h).is_ok() {
+        return Vec::new();
+    }
+    let c = e.0.datos.c();
+    let Ok(mut s) = c.prepare("SELECT id FROM equipos WHERE monitor=1") else { return Vec::new() };
+    s.query_map([], |r| r.get(0)).map(|f| f.filter_map(Result::ok).collect()).unwrap_or_default()
+}
+
 pub async fn estado(State(e): State<Estado>, h: HeaderMap) -> R<Json<Value>> {
     // También un monitor (tablet o teléfono, solo lectura).
     crate::monitor::admin_o_monitor(&e, &h)?;
@@ -416,7 +426,15 @@ pub async fn estado(State(e): State<Estado>, h: HeaderMap) -> R<Json<Value>> {
         }
     }
     v.sort_by_key(|x| (x.0 != 0, x.1["nombre"].as_str().unwrap_or("").to_lowercase()));
-    let abiertos: i64 = e.0.datos.c().query_row("SELECT COUNT(*) FROM avisos WHERE termino IS NULL", [], |r| r.get(0)).unwrap_or(0);
+    // En una tablet o teléfono que hace de monitor solo salen los equipos vigilados, no los propios monitores.
+    let quitar = solo_monitor(&e, &h);
+    v.retain(|x| !quitar.contains(&x.0));
+    let abiertos: i64 = e
+        .0
+        .datos
+        .c()
+        .query_row("SELECT COUNT(*) FROM avisos WHERE termino IS NULL AND (?1=0 OR equipo NOT IN (SELECT id FROM equipos WHERE monitor=1))", [!quitar.is_empty() as i64], |r| r.get(0))
+        .unwrap_or(0);
     Ok(Json(json!({ "cada": CADA.as_secs(), "avisos_abiertos": abiertos, "equipos": v.into_iter().map(|x| x.1).collect::<Vec<_>>() })))
 }
 
@@ -482,6 +500,10 @@ pub async fn avisos(State(e): State<Estado>, h: HeaderMap, Query(q): Query<Filtr
         })
         .map(|f| f.filter_map(Result::ok).collect())
         .unwrap_or_default();
+    drop(s);
+    drop(c);
+    let quitar = solo_monitor(&e, &h);
+    let v: Vec<Value> = v.into_iter().filter(|a| !a["equipo"]["id"].as_i64().is_some_and(|id| quitar.contains(&id))).collect();
     Ok(Json(json!({ "avisos": v })))
 }
 
