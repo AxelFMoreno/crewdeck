@@ -18086,18 +18086,17 @@
     clearTimeout(EQ.tAg);
     EQ.tAg = setTimeout(esperar, 3000);
   }
-  // ---------- Vista de monitor para tablet o teléfono (/?v=monitor, fase 5, A3) ----------
-  // Pantalla completa sin menú, solo lectura (cookie de monitor), refresco cada 10 s, modo noche y
-  // un leve desplazamiento cada minuto para no marcar la pantalla.
-  const VM = { t: 0, reloj: 0, mover: 0, yo: null, datos: null, avisos: [], fallo: '', ultimo: 0 };
-  const VM_CADA = 10000;
-  const vmHora = (d = new Date()) => d.toLocaleTimeString(LOC, { hour: '2-digit', minute: '2-digit' });
+  // ---------- Vista de monitor para tablet o teléfono (/?v=monitor, fase 5, A3; diseño de la app Rack) ----------
+  // Pantalla completa sin sesión normal (cookie de monitor) y de solo lectura: barra lateral (Inicio, Equipos, Avisos,
+  // Noche), tarjetas con anillos, ficha de cada equipo con su CPU de la última hora y, de noche (21–7 o con el botón),
+  // un reloj tenue que se despierta al tocarlo o al llegar un aviso nuevo. Refresco cada 10 s.
+  const VM = { t: 0, reloj: 0, mover: 0, yo: null, datos: null, avisos: [], fallo: '', ultimo: 0, vista: 'inicio', equipo: null, hist: null, histDe: null, histAl: 0, despierto: 0, forzar: false, vistos: null };
+  const VM_CADA = 10000, VM_DESPIERTO = 3 * 60000;
+  const vmHora = (d = new Date()) => d.toLocaleTimeString(LOC, { hour: '2-digit', minute: '2-digit', hourCycle: LOC.startsWith('en') ? 'h12' : 'h23' });
   function vmNocheAuto() { const h = new Date().getHours(); return h >= 21 || h < 7; }
-  function vmNoche() {
-    const g = leerLocal('crewdeck-monitor-noche');
-    return g === 'si' ? true : g === 'no' ? false : vmNocheAuto();
-  }
+  function vmNoche() { return Date.now() >= VM.despierto && (VM.forzar || vmNocheAuto()); }
   function vmParar() { clearTimeout(VM.t); clearInterval(VM.reloj); clearInterval(VM.mover); VM.t = VM.reloj = VM.mover = 0; }
+  const VM_VISTAS = [['inicio', 'Inicio', 'i-inicio'], ['equipos', 'Equipos', 'i-equipos'], ['avisos', 'Avisos', 'i-campana']];
   async function vistaMonitor() {
     vmParar();
     document.documentElement.classList.add('con-monitor');
@@ -18108,26 +18107,40 @@
       return vmPantallaFallo(e);
     }
     const v = $('#vm');
-    v.classList.toggle('noche', vmNoche());
     v.innerHTML = `<h1 class="oculto">Monitor de Crewdeck</h1>
-      <header class="vm-cab"><div class="marca">${marcaSvg()}Crewdeck</div>
-        <span class="vm-yo">${ic('i-monitor')}${esc(VM.yo.nombre || 'Monitor')}</span>
-        <span class="vm-hora" id="vm-hora">${esc(vmHora())}</span>
-        <button type="button" class="vm-boton" id="vm-noche" aria-pressed="${vmNoche()}">${ic('i-luna')}Noche</button></header>
-      <p class="vm-resumen" id="vm-resumen" role="status">Midiendo tus equipos…</p>
-      <main class="vm-rejilla" id="vm-rejilla"></main>
-      <section class="vm-avisos" id="vm-avisos" aria-labelledby="vm-av-t" hidden></section>`;
-    $('#vm-noche').addEventListener('click', () => {
-      const si = !v.classList.contains('noche');
-      v.classList.toggle('noche', si);
-      $('#vm-noche').setAttribute('aria-pressed', String(si));
-      guardarLocal('crewdeck-monitor-noche', si === vmNocheAuto() ? '' : si ? 'si' : 'no');
+      <nav class="vm-lado" aria-label="Monitor">
+        <span class="vm-logo">${marcaSvg()}</span>
+        ${VM_VISTAS.map(([k, n, i]) => `<button type="button" class="vm-ir" data-vm-ir="${k}">${ic(i)}<span>${n}</span>${k === 'avisos' ? '<b class="vm-insignia" id="vm-insignia" hidden></b>' : ''}</button>`).join('')}
+        <button type="button" class="vm-ir vm-ir-noche" id="vm-noche" aria-pressed="false">${ic('i-luna')}<span>Noche</span></button>
+      </nav>
+      <div class="vm-cuerpo">
+        <header class="vm-cab">
+          <button type="button" class="vm-atras" id="vm-atras" aria-label="Volver a Equipos" hidden>${ic('i-atras')}</button>
+          <h2 id="vm-titulo">Inicio</h2>
+          <p class="vm-resumen" id="vm-resumen" role="status">Midiendo tus equipos…</p>
+          <span class="vm-yo">${ic('i-monitor')}${esc(VM.yo.nombre || 'Monitor')}</span>
+          <span class="vm-hora" id="vm-hora">${esc(vmHora())}</span>
+        </header>
+        <main class="vm-main" id="vm-rejilla"></main>
+      </div>
+      <div class="vm-dormido" id="vm-dormido" role="button" tabindex="0" aria-label="Toca para despertar" hidden></div>`;
+    v.addEventListener('click', (ev) => {
+      const ir = ev.target.closest('[data-vm-ir]'), eq = ev.target.closest('[data-vm-eq]');
+      if (ir) { VM.vista = ir.dataset.vmIr; VM.equipo = null; return vmPintar(); }
+      if (eq) return vmAbrirEquipo(Number(eq.dataset.vmEq));
+      if (ev.target.closest('#vm-atras')) { VM.vista = 'equipos'; VM.equipo = null; return vmPintar(); }
+      if (ev.target.closest('#vm-noche')) { VM.forzar = true; VM.despierto = 0; return vmPintar(); }
+      if (ev.target.closest('#vm-dormido')) { VM.forzar = false; VM.despierto = Date.now() + VM_DESPIERTO; return vmPintar(); }
     });
+    v.addEventListener('keydown', (ev) => {
+      if ((ev.key === 'Enter' || ev.key === ' ') && ev.target.matches('[data-vm-eq],#vm-dormido')) { ev.preventDefault(); ev.target.click(); }
+    });
+    // Mientras se usa de noche, sigue despierto.
+    v.addEventListener('pointerdown', (ev) => { if (Date.now() < VM.despierto && !ev.target.closest('#vm-noche')) VM.despierto = Date.now() + VM_DESPIERTO; });
     VM.reloj = setInterval(() => {
-      const h = $('#vm-hora');
-      if (!h) return vmParar();
-      h.textContent = vmHora();
-      if (!leerLocal('crewdeck-monitor-noche')) { const n = vmNocheAuto(); v.classList.toggle('noche', n); $('#vm-noche').setAttribute('aria-pressed', String(n)); }
+      if (!$('#vm-hora')) return vmParar();
+      $('#vm-hora').textContent = vmHora();
+      vmPintarNoche();
     }, 20000);
     let paso = 0;
     VM.mover = setInterval(() => {
@@ -18158,6 +18171,11 @@
         api('GET', '/api/monitoreo/avisos?abiertos=true&limite=50').catch((e) => { if (e.estado === 401) throw e; return null; }),
       ]);
       VM.datos = r; VM.avisos = (av && av.avisos) || []; VM.fallo = ''; VM.ultimo = Date.now();
+      // Un aviso nuevo despierta la pantalla de noche.
+      const ids = new Set(VM.avisos.map((a) => a.id));
+      if (VM.vistos && [...ids].some((i) => !VM.vistos.has(i))) { VM.forzar = false; VM.despierto = Date.now() + VM_DESPIERTO; }
+      VM.vistos = ids;
+      if (VM.vista === 'equipo' && Date.now() - VM.histAl > 60000) await vmHistorial();
     } catch (e) {
       if (e.estado === 401) return vmSinSesion();
       VM.fallo = e.message;
@@ -18166,44 +18184,188 @@
     vmPintar();
     VM.t = setTimeout(vmCargar, VM_CADA);
   }
-  function vmPintar() {
-    const eqs = (VM.datos && VM.datos.equipos) || [], av = VM.avisos;
-    const caidos = eqs.filter((e) => e.responde === false).length;
-    const res = $('#vm-resumen');
-    const estado = VM.fallo ? ['mal', `Sin conexión con Crewdeck: ${VM.fallo}. Reintentando…`]
-      : caidos ? ['mal', `${caidos === 1 ? '1 equipo no responde' : `${caidos} equipos no responden`}${av.length ? ` · ${av.length === 1 ? '1 aviso' : `${av.length} avisos`}` : ''}`]
-        : av.length ? ['aviso', av.length === 1 ? '1 aviso abierto' : `${av.length} avisos abiertos`] : ['bien', 'Todo bien'];
-    res.className = `vm-resumen ${estado[0]}`;
-    res.innerHTML = `${ic(estado[0] === 'bien' ? 'i-hecho' : 'i-aviso')}<b>${esc(estado[1])}</b>${VM.datos ? `<span>${eqs.length === 1 ? '1 equipo' : `${eqs.length} equipos`} · ${VM.ultimo ? `actualizado a las ${esc(new Date(VM.ultimo).toLocaleTimeString(LOC))}` : ''}</span>` : ''}`;
-    $('#vm-rejilla').innerHTML = eqs.map((e) => vmTarjeta(e, av.filter((a) => a.equipo && a.equipo.id === e.id))).join('')
-      || (VM.datos ? '<p class="vm-gris">Aún no hay equipos que medir.</p>' : '');
-    const s = $('#vm-avisos');
-    s.hidden = !av.length;
-    s.innerHTML = av.length ? `<h2 id="vm-av-t">${ic('i-campana')}Avisos abiertos</h2><ul>${av.slice(0, 8).map((a) => `<li><b>${esc(a.equipo ? a.equipo.nombre : '')}</b><span>${esc(a.texto)}</span><small>${esc(hace(a.empezo))}</small></li>`).join('')}</ul>${av.length > 8 ? `<p class="vm-gris">y ${av.length - 8} más</p>` : ''}` : '';
+  async function vmHistorial() {
+    const id = VM.equipo;
+    try {
+      const h = await api('GET', `/api/monitoreo/${encodeURIComponent(id)}/historial?horas=1`);
+      if (VM.equipo === id) { VM.hist = h; VM.histDe = id; VM.histAl = Date.now(); }
+    } catch (e) {
+      if (e.estado === 401) throw e;
+      VM.hist = null; VM.histDe = id; VM.histAl = Date.now();
+    }
   }
-  function vmDato(n, v, u, p, extra) {
-    const cl = typeof p === 'number' ? (p >= 90 ? 'ma' : p >= 75 ? 'av' : '') : '';
-    return `<div class="vm-dato${cl ? ` ${cl}` : ''}"><small>${n}</small><b>${v == null ? '—' : `${esc(String(v))}<span>${u}</span>`}</b>${typeof p === 'number' ? `<span class="vm-barra" aria-hidden="true"><i style="width:${p}%"></i></span>` : ''}${extra || ''}</div>`;
+  async function vmAbrirEquipo(id) {
+    VM.vista = 'equipo'; VM.equipo = id;
+    if (VM.histDe !== id) VM.hist = null;
+    vmPintar();
+    try { await vmHistorial(); } catch (e) { return vmSinSesion(); }
+    if (VM.vista === 'equipo' && VM.equipo === id && $('#vm-rejilla')) vmPintar();
   }
-  function vmTarjeta(e, avisos) {
+  // Estado de un equipo: [clase, texto corto].
+  function vmEstado(e, avisos) {
+    if (e.responde == null) return ['', 'Sin medir'];
+    if (e.responde === false) return ['mal', 'Sin respuesta'];
+    if (avisos.length) return ['aviso', avisos.length === 1 ? '1 aviso' : `${avisos.length} avisos`];
+    return ['bien', 'OK'];
+  }
+  const vmAvisosDe = (e) => VM.avisos.filter((a) => a.equipo && a.equipo.id === e.id);
+  const vmTono = (p, base) => (typeof p === 'number' ? (p >= 90 ? 't-ma' : p >= 75 ? 't-av' : base) : base);
+  const vmTempTono = (t) => (t == null ? 't-te' : t >= 85 ? 't-ma' : t >= 75 ? 't-av' : 't-te');
+  const vmIcono = (e) => (e.bateria ? 'i-telefono' : e.este_servidor ? 'i-disco' : 'i-equipos');
+  function vmAnillo(n, v, u, p, tono) {
+    const L = 2 * Math.PI * 26, q = typeof p === 'number' ? Math.max(0, Math.min(100, p)) : 0;
+    return `<div class="vm-anillo ${tono}"><span class="vm-anillo-c"><svg viewBox="0 0 64 64" aria-hidden="true" focusable="false"><circle cx="32" cy="32" r="26" class="f"/><circle cx="32" cy="32" r="26" class="v" stroke-dasharray="${(q / 100 * L).toFixed(1)} ${L.toFixed(1)}"/></svg><b>${v == null ? '—' : `${esc(String(v))}${u}`}</b></span><small>${n}</small></div>`;
+  }
+  function vmMedidas(e) {
     const ram = e.ram || {}, pRam = pct(ram.usada, ram.total), cpu = typeof e.cpu === 'number' ? Math.round(e.cpu) : null;
     const temp = typeof e.temp === 'number' ? Math.round(e.temp) : null, b = e.bateria;
-    const caido = e.responde === false, yo = VM.yo && VM.yo.equipo === e.id;
-    const chip = e.responde == null ? '<span class="chip">Sin medir</span>' : caido ? `<span class="chip mal">${ic('i-aviso')}Sin respuesta</span>`
-      : avisos.length ? `<span class="chip aviso">${ic('i-campana')}${avisos.length === 1 ? '1 aviso' : `${avisos.length} avisos`}</span>` : `<span class="chip bien">${ic('i-hecho')}Bien</span>`;
-    const discos = [...(e.discos || [])].map((d) => ({ d, p: pct(d.usado, d.tamano) })).filter((x) => x.p != null).sort((a, z) => z.p - a.p).slice(0, 3);
-    return `<article class="vm-eq${caido ? ' caido' : avisos.length ? ' con-aviso' : ''}" aria-labelledby="vm-n-${esc(e.id)}">
-      <header><h2 id="vm-n-${esc(e.id)}">${esc(e.nombre)}</h2>${e.este_servidor ? '<small>Servidor</small>' : yo ? '<small>Este dispositivo</small>' : ''}${chip}</header>
-      ${caido ? `<p class="vm-caido">${ic('i-aviso')}<span>${e.ultimo_ok ? `Sin respuesta desde ${esc(hace(e.ultimo_ok))}` : 'Aún no ha respondido nunca'}</span></p>` : e.responde == null ? '<p class="vm-gris">La primera medida llega en un minuto.</p>' : `
-      <div class="vm-grandes">
-        ${vmDato('CPU', cpu, '%', cpu)}
-        ${vmDato('Memoria', pRam, '%', pRam)}
-        ${vmDato('Temperatura', temp, '°C', null, temp != null && temp >= 75 ? `<em class="${temp >= 85 ? 'ma' : 'av'}">${temp >= 85 ? 'Muy caliente' : 'Caliente'}</em>` : '')}
-        ${b ? vmDato('Batería', Math.round(b.porcentaje), '%', null, `<em class="vm-enchufe">${ic(b.enchufado ? 'i-enchufe' : 'i-bateria')}${b.enchufado ? 'Enchufada' : 'Sin enchufar'}</em>`) : ''}
-      </div>
-      ${discos.length ? `<ul class="vm-discos">${discos.map(({ d, p }) => `<li><span class="mono">${esc(d.montaje)}</span><span class="vm-barra"><i class="${p >= 90 ? 'ma' : p >= 75 ? 'av' : ''}" style="width:${p}%"></i></span><b>${p} %</b></li>`).join('')}</ul>` : ''}`}
-      ${avisos.length ? `<p class="vm-aviso">${ic('i-campana')}<span>${esc(avisos[0].texto)}${avisos.length > 1 ? ` <small>(+${avisos.length - 1})</small>` : ''}</span></p>` : ''}
+    const discos = [...(e.discos || [])].map((d) => ({ d, p: pct(d.usado, d.tamano) })).filter((x) => x.p != null).sort((a, z) => z.p - a.p);
+    return { ram, pRam, cpu, temp, b, discos, disco: discos.length ? discos[0].p : null };
+  }
+  function vmSub(e, corto) {
+    const yo = VM.yo && VM.yo.equipo === e.id;
+    // Por partes, para que cada una se traduzca sola.
+    return [e.este_servidor ? tr('Servidor') : yo ? tr('Este dispositivo') : '', e.nucleos ? tr('{1} núcleos', { 1: e.nucleos }) : '',
+      !corto && e.responde && typeof e.encendido === 'number' ? tr('encendido {1}', { 1: duracion(e.encendido) }) : ''].filter(Boolean).join(' · ');
+  }
+  const vmChip = (cl, txt) => `<span class="vm-chip ${cl}"><i aria-hidden="true"></i>${esc(txt)}</span>`;
+  function vmTarjeta(e, avisos) {
+    const m = vmMedidas(e), [cl, txt] = vmEstado(e, avisos), caido = e.responde === false;
+    const mini = (n, v) => `<div><small>${n}</small><b>${v}</b></div>`;
+    let cuerpo;
+    if (caido) cuerpo = `<p class="vm-caido">${ic('i-aviso')}<span>${e.ultimo_ok ? `Sin respuesta desde ${esc(hace(e.ultimo_ok))}` : 'Aún no ha respondido nunca'}</span></p>`;
+    else if (e.responde == null) cuerpo = '<p class="vm-gris">La primera medida llega en un minuto.</p>';
+    else {
+      const tercero = m.b ? vmAnillo(m.b.enchufado ? `${ic('i-enchufe')}${tr('Enchufada')}` : tr('Sin enchufar'), Math.round(m.b.porcentaje), '%', m.b.porcentaje, m.b.porcentaje <= 15 ? 't-ma' : 't-te')
+        : m.temp != null ? vmAnillo('Temp.', m.temp, '°', m.temp, vmTempTono(m.temp)) : vmAnillo('Disco', m.disco, '%', m.disco, vmTono(m.disco, 't-di'));
+      const minis = m.b
+        ? [mini('Temp.', m.temp == null ? '—' : `${m.temp}°`), mini('Disco', m.disco == null ? '—' : `${m.disco} %`)]
+        : [m.temp != null ? mini('Disco', m.disco == null ? '—' : `${m.disco} %`) : mini('Encendido', esc(duracion(e.encendido) || '—')), mini('Red', `↓ ${esc(moRed(e.red && e.red.rx_bps))}`)];
+      cuerpo = `<div class="vm-anillos">${vmAnillo('CPU', m.cpu, '%', m.cpu, vmTono(m.cpu, 't-cp'))}${vmAnillo('RAM', m.pRam, '%', m.pRam, vmTono(m.pRam, 't-ra'))}${tercero}</div>
+        <div class="vm-mini">${minis.join('')}</div>`;
+    }
+    return `<article class="vm-eq${caido ? ' caido' : avisos.length ? ' con-aviso' : ''}" data-vm-eq="${esc(e.id)}" role="button" tabindex="0" aria-labelledby="vm-n-${esc(e.id)}">
+      <header><span class="vm-eq-ic">${ic(vmIcono(e))}</span><span class="vm-eq-n"><h3 id="vm-n-${esc(e.id)}">${esc(e.nombre)}</h3><small>${esc(vmSub(e, true))}</small></span></header>
+      ${vmChip(cl, txt)}
+      ${cuerpo}
     </article>`;
+  }
+  function vmIconoAviso(a) {
+    return ({ sin_respuesta: ['i-aviso', 't-ma'], disco: ['i-disco', 't-av'], cpu: ['i-pulso', 't-cp'], ram: ['i-capas', 't-ra'], temp: ['i-rayo', 't-ma'], bateria: ['i-bateria', 't-av'] })[a.tipo] || ['i-campana', 't-av'];
+  }
+  function vmListaAvisos(av, max) {
+    if (!av.length) return `<p class="vm-vacio">${ic('i-hecho')}Sin avisos abiertos</p>`;
+    return `<ul class="vm-lista-av">${av.slice(0, max).map((a) => {
+      const [i, t] = vmIconoAviso(a);
+      return `<li><span class="vm-av-ic ${t}">${ic(i)}</span><span class="vm-av-t"><b>${esc(a.texto)}</b><small>${esc(a.equipo ? a.equipo.nombre : '')}</small></span><time>${esc(hace(a.empezo))}</time></li>`;
+    }).join('')}</ul>${av.length > max ? `<p class="vm-gris">y ${av.length - max} más</p>` : ''}`;
+  }
+  function vmDiscos(lista, conEquipo) {
+    return `<ul class="vm-discos">${lista.map(({ e, d, p }) => `<li><span>${conEquipo ? `<b>${esc(e.nombre)}</b> ` : ''}<span class="mono">${esc(d.montaje)}</span></span><span class="vm-pct">${p} %</span><span class="vm-barra"><i class="${vmTono(p, '')}" style="width:${p}%"></i></span><small>${esc(bytes(d.usado))} de ${esc(bytes(d.tamano))}</small></li>`).join('')}</ul>`;
+  }
+  function vmPintar() {
+    const v = $('#vm');
+    if (!v || !$('#vm-rejilla')) return;
+    const eqs = (VM.datos && VM.datos.equipos) || [], av = VM.avisos;
+    const caidos = eqs.filter((e) => e.responde === false).length, encendidos = eqs.filter((e) => e.responde).length;
+    const est = VM.fallo ? ['mal', `Sin conexión con Crewdeck: ${VM.fallo}. Reintentando…`]
+      : caidos ? ['mal', `${caidos === 1 ? '1 equipo no responde' : `${caidos} equipos no responden`}${av.length ? ` · ${av.length === 1 ? '1 aviso' : `${av.length} avisos`}` : ''}`]
+        : av.length ? ['aviso', av.length === 1 ? '1 aviso abierto' : `${av.length} avisos abiertos`]
+          : ['bien', VM.datos ? `Todo en orden · ${encendidos} de ${eqs.length} encendidos` : 'Midiendo tus equipos…'];
+    const res = $('#vm-resumen');
+    res.className = `vm-resumen ${est[0]}`;
+    res.innerHTML = `${ic(est[0] === 'bien' ? 'i-hecho' : 'i-aviso')}<b>${esc(est[1])}</b>`;
+    const ins = $('#vm-insignia');
+    ins.hidden = !av.length; ins.textContent = av.length > 99 ? '99+' : String(av.length);
+    const eq = VM.vista === 'equipo' ? eqs.find((e) => e.id === VM.equipo) : null;
+    if (VM.vista === 'equipo' && !eq && VM.datos) { VM.vista = 'equipos'; VM.equipo = null; }
+    v.querySelectorAll('[data-vm-ir]').forEach((b) => {
+      if (b.dataset.vmIr === (VM.vista === 'equipo' ? 'equipos' : VM.vista)) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+    });
+    $('#vm-atras').hidden = VM.vista !== 'equipo';
+    $('#vm-titulo').textContent = eq ? eq.nombre : tr(VM.vista === 'equipos' ? 'Equipos' : VM.vista === 'avisos' ? 'Avisos' : 'Inicio');
+    const main = $('#vm-rejilla');
+    main.dataset.vista = VM.vista;
+    if (!VM.datos) main.innerHTML = VM.fallo ? '' : '<p class="vm-gris">Midiendo tus equipos…</p>';
+    else if (eq) main.innerHTML = vmFicha(eq);
+    else if (VM.vista === 'equipos') main.innerHTML = vmEquipos(eqs);
+    else if (VM.vista === 'avisos') main.innerHTML = `<section class="vm-panel vm-avisos" id="vm-avisos" aria-labelledby="vm-av-t"><h3 id="vm-av-t">Avisos abiertos${av.length ? ` <span class="vm-chip aviso">${av.length}</span>` : ''}</h3>${vmListaAvisos(av, 50)}</section>`;
+    else main.innerHTML = vmInicio(eqs, av);
+    vmPintarNoche();
+  }
+  function vmInicio(eqs, av) {
+    const discos = eqs.filter((e) => e.responde).flatMap((e) => (e.discos || []).map((d) => ({ e, d, p: pct(d.usado, d.tamano) })))
+      .filter((x) => x.p != null).sort((a, z) => z.p - a.p).slice(0, 6);
+    return `<div class="vm-tarjetas">${eqs.map((e) => vmTarjeta(e, vmAvisosDe(e))).join('') || '<p class="vm-gris">Aún no hay equipos que medir.</p>'}</div>
+      <div class="vm-abajo">
+        <section class="vm-panel" aria-labelledby="vm-alm-t"><h3 id="vm-alm-t"><span class="vm-panel-ic">${ic('i-disco')}</span>Almacenamiento<small>Los discos más llenos</small></h3>
+          ${discos.length ? vmDiscos(discos, true) : '<p class="vm-gris">Sin discos medidos.</p>'}
+        </section>
+        <section class="vm-panel vm-avisos" id="vm-avisos" aria-labelledby="vm-av-t"><h3 id="vm-av-t"><span class="vm-panel-ic t-av">${ic('i-campana')}</span>Avisos${av.length ? ` <span class="vm-chip mal">${av.length === 1 ? '1 abierto' : `${av.length} abiertos`}</span>` : ''}</h3>${vmListaAvisos(av, 5)}</section>
+      </div>`;
+  }
+  function vmEquipos(eqs) {
+    const cel = (ok, v, u, t) => `<span role="cell" class="vm-num ${ok ? t : ''}">${ok && v != null ? `${v}${u}` : '—'}</span>`;
+    return `<div class="vm-panel vm-tabla" role="table" aria-label="Equipos">
+      <div class="vm-fila vm-fila-cab" role="row"><span role="columnheader">Equipo</span><span role="columnheader">Estado</span><span role="columnheader">CPU</span><span role="columnheader">RAM</span><span role="columnheader">Temp.</span><span role="columnheader">Disco</span><span role="columnheader">Red</span></div>
+      ${eqs.map((e) => {
+        const m = vmMedidas(e), [cl, txt] = vmEstado(e, vmAvisosDe(e)), ok = !!e.responde, tt = vmTempTono(m.temp);
+        return `<div class="vm-fila" role="row" data-vm-eq="${esc(e.id)}" tabindex="0">
+        <span role="cell" class="vm-fila-n"><span class="vm-eq-ic">${ic(vmIcono(e))}</span><span><b>${esc(e.nombre)}</b><small>${esc(vmSub(e))}</small></span></span>
+        <span role="cell">${vmChip(cl, txt)}</span>
+        ${cel(ok, m.cpu, ' %', vmTono(m.cpu, ''))}${cel(ok, m.pRam, ' %', vmTono(m.pRam, ''))}${cel(ok, m.temp, ' °C', tt === 't-te' ? '' : tt)}${cel(ok, m.disco, ' %', vmTono(m.disco, ''))}
+        <span role="cell" class="vm-num">${ok ? esc(moRed(e.red && e.red.rx_bps)) : '—'}</span></div>`;
+      }).join('')}
+    </div>`;
+  }
+  function vmFicha(e) {
+    const m = vmMedidas(e), av = vmAvisosDe(e), [cl, txt] = vmEstado(e, av);
+    const h = VM.histDe === e.id && VM.hist ? VM.hist : null;
+    const col = h ? (h.columnas || []).indexOf('cpu') : -1;
+    const serie = col >= 0 ? (h.puntos || []).map((p) => p[col]).filter((x) => typeof x === 'number').slice(-30) : [];
+    const tile = (n, v) => `<div class="vm-tile"><small>${n}</small><b>${v}</b></div>`;
+    const gb = (x) => (typeof x === 'number' ? num.format(x / 1024 ** 3) : '—');
+    const estado = e.responde === false ? (e.ultimo_ok ? `Sin respuesta desde ${hace(e.ultimo_ok)}` : 'Aún no ha respondido nunca')
+      : [tr(txt), e.responde && typeof e.encendido === 'number' ? tr('encendido {1}', { 1: duracion(e.encendido) }) : ''].filter(Boolean).join(' · ');
+    const datos = [['Estado', estado], ['Núcleos', e.nucleos || '—'], ['Carga', typeof e.carga === 'number' ? num.format(e.carga) : '—'],
+      ['Última medida', e.medido ? hace(e.medido) : '—'], ...(m.b ? [['Batería', `${Math.round(m.b.porcentaje)} % · ${m.b.enchufado ? 'Enchufada' : 'Sin enchufar'}`]] : [])];
+    const sub = [e.nucleos ? tr('{1} núcleos', { 1: e.nucleos }) : '', m.cpu != null ? `${m.cpu} %` : '', m.temp != null ? `${m.temp} °C` : ''].filter(Boolean).join(' · ');
+    return `<div class="vm-ficha">
+      <section class="vm-panel vm-cpu" aria-labelledby="vm-cpu-t">
+        <h3 id="vm-cpu-t">CPU · última hora<small>${esc(sub)}</small></h3>
+        ${serie.length ? `<div class="vm-barras" role="img" aria-label="${esc(tr('Uso de CPU de la última hora'))}">${serie.map((x) => `<i class="${vmTono(x, '')}" style="height:${Math.max(3, Math.min(100, x))}%"></i>`).join('')}</div>`
+          : `<p class="vm-gris vm-barras-vacio">${h ? 'Aún no hay historial de la última hora.' : 'Cargando la última hora…'}</p>`}
+        <div class="vm-tiles">
+          ${tile('Memoria', `${gb(m.ram.usada)} / ${gb(m.ram.total)} GB`)}
+          ${tile('Temperatura', m.temp == null ? '—' : `${m.temp} °C`)}
+          ${tile('Bajada', `↓ ${esc(moRed(e.red && e.red.rx_bps))}`)}
+          ${tile('Subida', `↑ ${esc(moRed(e.red && e.red.tx_bps))}`)}
+        </div>
+      </section>
+      <section class="vm-panel vm-datos" aria-labelledby="vm-dat-t"><h3 id="vm-dat-t">Datos ${vmChip(cl, txt)}</h3>
+        <dl>${datos.map(([k, x]) => `<div><dt>${k}</dt><dd>${esc(String(x))}</dd></div>`).join('')}</dl>
+        <p class="vm-nota">Solo lectura: encender, apagar o reiniciar se hace desde el panel de Crewdeck.</p>
+      </section>
+      <section class="vm-panel" aria-labelledby="vm-dis-t"><h3 id="vm-dis-t">Discos</h3>
+        ${m.discos.length ? vmDiscos(m.discos.map((x) => ({ e, ...x })), false) : '<p class="vm-gris">Sin discos medidos.</p>'}
+      </section>
+      <section class="vm-panel vm-avisos" aria-labelledby="vm-fav-t"><h3 id="vm-fav-t">Avisos de este equipo</h3>${vmListaAvisos(av, 6)}</section>
+    </div>`;
+  }
+  function vmPintarNoche() {
+    const v = $('#vm'), d = $('#vm-dormido');
+    if (!v || !d) return;
+    const n = vmNoche();
+    v.classList.toggle('noche', n);
+    $('#vm-noche').setAttribute('aria-pressed', String(n));
+    d.hidden = !n;
+    if (!n) return;
+    const eqs = (VM.datos && VM.datos.equipos) || [];
+    const hoy = new Date().toLocaleDateString(LOC, { weekday: 'long', day: 'numeric', month: 'long' });
+    d.innerHTML = `<div class="vm-dormido-c"><p class="vm-gran-hora">${esc(vmHora())}</p><p class="vm-fecha">${esc(hoy)}</p>
+      ${eqs.length ? `<ul class="vm-puntos">${eqs.map((e) => `<li class="${vmEstado(e, vmAvisosDe(e))[0]}"><i aria-hidden="true"></i>${esc(e.nombre)}</li>`).join('')}</ul>` : ''}
+      ${VM.avisos.length ? `<p class="vm-dormido-av">${ic('i-campana')}${VM.avisos.length === 1 ? '1 aviso abierto' : `${VM.avisos.length} avisos abiertos`}</p>` : ''}</div>
+      <p class="vm-toca">Toca para despertar</p>`;
   }
   // ---------- Equipos: teléfono o tablet Android por ADB (fase 5, A2) ----------
   const AN = { r: null, err: '', firma: '', abierto: '', ocupado: false, fin: null, foco: '' };

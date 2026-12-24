@@ -13,7 +13,7 @@ Las dos mitades se ayudan. Cuando algo falla, un agente lo revisa por ti. Cuando
 
 > Un solo binario en Rust de ~11 MB que usa ~70 MB de RAM. Base de datos SQLite, interfaz web ligera sin frameworks, en **español e inglés**, que se adapta al celular y se instala como app. Para Ubuntu y Debian, en x86-64 y ARM64. También corre en un teléfono Android.
 
-**Licencia:** [AGPL-3.0](LICENSE) · **Estado:** beta, aún sin versión pública ([qué está listo](#estado-del-proyecto)) · **Seguridad:** [cómo funciona por dentro](#cómo-funciona-por-dentro) y [modelo de seguridad](#seguridad-sin-letra-pequeña)
+**Licencia:** [AGPL-3.0](LICENSE) · **Seguridad:** [cómo funciona por dentro](#cómo-funciona-por-dentro) y [modelo de seguridad](#seguridad-sin-letra-pequeña)
 
 ---
 
@@ -457,31 +457,7 @@ Desactivado por defecto. Si lo activas, los secretos de Crewdeck y las cuentas d
   - **Para el día a día, un usuario de Linux sin `sudo`.** Con Crewdeck casi no hace falta la terminal; deja la cuenta con `sudo` solo para mantenimiento. Así, si alguien se hace con tu sesión, no tiene root. Para crearlo: `sudo adduser casa` (sin añadirlo al grupo `sudo`).
   - SSH sin contraseña (solo llaves), verificación en dos pasos en Crewdeck, actualizaciones al día y un respaldo cifrado guardado fuera del servidor.
 
-### Auditoría
-En diciembre de 2026 se hizo una auditoría de seguridad completa (núcleo, web, app de Android, instalador y herramientas), con una segunda revisión de todo lo corregido. **La hicieron agentes de IA**, guiados y revisados por el autor, no una empresa de seguridad: es un buen punto de partida, no un sello. **Falta una auditoría externa e independiente**, y es lo primero que se hará cuando el proyecto pueda pagarla o alguien se ofrezca.
-
-Después llegó una revisión externa del diseño (11 puntos). Ya están hechos: salida a internet de los agentes con lista de sitios, scripts aprobados por su contenido, órdenes sensibles fuera de la ventana de 15 minutos, mensajes entre agentes marcados como información, secretos tapados en la salida y https con huella fijada. No hubo hallazgos críticos; los altos están corregidos y cada arreglo tiene su prueba, muchas en una máquina virtual real. De los medios, dos quedan mitigados solo en parte y están explicados arriba: el historial de la vigilancia no va firmado y la bóveda no tiene cuota por agente. Lo que depende de la publicación (instalador firmado y descargas desde el sitio oficial) se cierra con la primera versión pública.
-
 **¿Encontraste un fallo de seguridad?** Por favor, avísanos en privado antes de publicarlo (el contacto estará en `SECURITY.md` con la primera versión pública).
-
----
-
-## Estado del proyecto
-Crewdeck está en **beta** y aún no tiene versión pública. Todo lo descrito aquí está programado; esto es lo que ya está probado y lo que falta:
-
-| Parte | Estado |
-|---|---|
-| Agentes, salas, aprobaciones, permisos, memoria y repositorios | **Listo**, probado en máquina virtual |
-| Panel: Docker, tienda, discos y RAID, red, carpetas, SMB/NFS, máquinas virtuales | **Listo**, probado en máquina virtual |
-| Monitoreo, avisos, tareas, despliegues, notas y bitácora | **Listo**, probado en máquina virtual |
-| Respaldo cifrado, restauración y mudanza | **Listo**, probado de punta a punta |
-| Seguridad: portero de Docker, modo blindado, TPM y recuperación | **Listo**, probado en máquina virtual |
-| Inglés completo | **Listo** |
-| App de Android (panel, respaldo de fotos, VPN, vigilante, Crewdeck Lite) | **Beta**: probada en emulador; falta la prueba final en teléfono real |
-| Nubes (Google Drive, OneDrive), bot de Telegram, acceso desde fuera con Cloudflare | **Beta**: programado y probado con servicios de prueba; falta probar con cuentas reales |
-| IA local en un segundo equipo (encender y apagar solo) | **Beta**: probada en un equipo; falta con dos equipos reales |
-| Complemento de cámaras | **Pendiente** |
-| Publicación: instalador firmado, descargas oficiales por https, tienda oficial | **Pendiente**, con la primera versión pública |
 
 ---
 
