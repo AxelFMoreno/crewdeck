@@ -1,0 +1,75 @@
+// Capturas del encargo 41 (fase 5, A2 y A3): panel Android en Equipos → Agregar, interruptor Monitor, batería y vista /?v=monitor.
+// En la caja: NODE_PATH=$(npm root -g) SALIDA=/salida/crewdeck-web node pruebas/web-android.cjs
+const { chromium, devices } = require('playwright');
+const { spawn } = require('child_process');
+const path = require('path');
+const SAL = process.env.SALIDA || '/salida/crewdeck-web';
+const falsa = (puerto, extra) => new Promise((ok) => {
+  const p = spawn('node', [path.join(__dirname, 'api-falsa.js'), '--puerto', String(puerto), ...extra], { stdio: ['ignore', 'pipe', 'inherit'] });
+  p.stdout.on('data', () => ok(p)); setTimeout(() => ok(p), 1500);
+});
+(async () => {
+  const s = await falsa(8837, ['--listo', '--usuarios', '--monitoreo', '--android', '--lento']);
+  const b = await chromium.launch(), errores = [];
+  const nueva = async (U, opc, usuario = 'admin') => { const c = await b.newContext(opc), p = await c.newPage(); p.on('pageerror', (e) => errores.push(e.message)); p.on('dialog', (d) => d.accept()); if (usuario) await p.request.post(U + '/api/sesion', { data: { usuario, contrasena: 'prueba1234' } }); return [c, p]; };
+  const U = 'http://localhost:8837';
+  const sec = (p) => p.locator('#eq-nuevo');
+  let [c, p] = await nueva(U, { viewport: { width: 1280, height: 1400 } });
+  await p.goto(U + '/#/equipos'); await p.waitForSelector('[data-eq="nuevo"]'); await p.waitForTimeout(400);
+  await p.click('[data-eq="nuevo"]'); await p.click('text=Teléfono o tablet Android');
+  await p.waitForSelector('.eq-an-fila[data-an-serial="RZ8T60QWERT"] [data-an="instalar"]', { timeout: 15000 }); await p.waitForTimeout(300);
+  await sec(p).screenshot({ path: `${SAL}/140-android-encontrados-pc.png` });
+  await p.click('.eq-an-fila[data-an-host="192.168.0.35"] [data-an="emparejar"]');
+  await p.fill('[name=codigo]', '000000'); await p.click('[data-an-form="emparejar"] [type=submit]');
+  await p.waitForSelector('[data-an-form="emparejar"] .error:not([hidden])', { timeout: 5000 }); await p.waitForTimeout(200);
+  await sec(p).screenshot({ path: `${SAL}/141-android-codigo-pc.png` });
+  await p.fill('[name=codigo]', '123456'); await p.click('[data-an-form="emparejar"] [type=submit]');
+  await p.waitForSelector('.eq-an-fila[data-an-serial="192.168.0.35:40123"] [data-an="instalar"]', { timeout: 8000 });
+  await p.click('.eq-an-fila[data-an-serial="192.168.0.35:40123"] [data-an="instalar"]');
+  await p.click('.eq-an-modo:has([value="vigilante"])'); await p.click('.eq-an-modo:has([value="monitor"])');
+  await p.fill('[data-an-form="instalar"] [name=nombre]', 'tablet-cocina');
+  await p.click('[data-an-form="instalar"] [type=submit]'); await p.waitForTimeout(2500);
+  await sec(p).screenshot({ path: `${SAL}/142-android-instalando-pc.png` });
+  await p.waitForSelector('.eq-an-fin', { timeout: 10000 }); await p.waitForTimeout(300);
+  await sec(p).screenshot({ path: `${SAL}/143-android-fin-pc.png` });
+  await p.click('[data-an="terminar"]'); await p.waitForSelector('[data-an="listo"]:has-text("Ver el equipo")'); await p.waitForTimeout(200);
+  await sec(p).screenshot({ path: `${SAL}/144-android-depuracion-apagada-pc.png` });
+  await p.click('[data-an="listo"]'); await p.waitForSelector('.eq-monitor'); await p.waitForTimeout(500);
+  const tc = p.locator('[data-eq-id]', { hasText: 'tablet-cocina' }).first();
+  await tc.scrollIntoViewIfNeeded(); await tc.screenshot({ path: `${SAL}/145-equipo-android-monitor-pc.png` });
+  // USB: instalar y ver la batería enchufada en Monitoreo
+  await p.click('[data-eq="nuevo"]'); await p.click('text=Teléfono o tablet Android');
+  await p.waitForSelector('.eq-an-fila[data-an-serial="RZ8T60QWERT"] [data-an="instalar"]');
+  await p.click('.eq-an-fila[data-an-serial="RZ8T60QWERT"] [data-an="instalar"]'); await p.click('[data-an-form="instalar"] [type=submit]');
+  await p.waitForSelector('.eq-an-fin', { timeout: 10000 }); await p.click('[data-an="terminar"]');
+  await p.waitForSelector('[data-an="listo"]:has-text("Ver el equipo")'); await p.waitForTimeout(200);
+  await sec(p).locator('.eq-an-seguro').screenshot({ path: `${SAL}/146-android-usb-desenchufar-pc.png` });
+  await p.goto(U + '/#/monitoreo'); await p.waitForSelector('.mo-eq'); await p.waitForTimeout(700);
+  const px = p.locator('.mo-eq', { hasText: 'Pixel 7a' }).first();
+  await px.scrollIntoViewIfNeeded(); await px.screenshot({ path: `${SAL}/147-monitoreo-bateria-enchufada-pc.png` });
+  await c.close();
+  // Vista de monitor en una tablet horizontal (de día y de noche) y en vertical
+  const tab = { viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 };
+  [c, p] = await nueva(U, tab, null);
+  await p.addInitScript(() => localStorage.setItem('crewdeck-monitor-noche', 'no'));
+  await p.goto(U + '/api/monitor/entrar?c=prueba-monitor'); await p.waitForSelector('.vm-eq'); await p.waitForTimeout(700);
+  await p.screenshot({ path: `${SAL}/148-monitor-tablet-dia.png` });
+  await p.click('#vm-noche'); await p.waitForTimeout(400);
+  await p.screenshot({ path: `${SAL}/149-monitor-tablet-noche.png` });
+  await p.setViewportSize({ width: 800, height: 1280 }); await p.waitForTimeout(400);
+  await p.screenshot({ path: `${SAL}/150-monitor-tablet-vertical.png`, fullPage: true });
+  await c.close();
+  [c, p] = await nueva(U, tab, null);
+  await p.goto(U + '/?v=monitor'); await p.waitForSelector('.vm-mensaje'); await p.waitForTimeout(300);
+  await p.screenshot({ path: `${SAL}/151-monitor-sin-permiso.png` });
+  await c.close();
+  [c, p] = await nueva(U, devices['Pixel 7']);
+  await p.goto(U + '/#/equipos'); await p.waitForSelector('[data-eq="nuevo"]'); await p.waitForTimeout(300);
+  await p.click('[data-eq="nuevo"]'); await p.click('text=Teléfono o tablet Android');
+  await p.waitForSelector('.eq-an-filas'); await p.waitForTimeout(300);
+  await p.evaluate(() => document.querySelector('.eq-an-panel, .eq-an-lista').scrollIntoView({ block: 'start' })); await p.waitForTimeout(300);
+  await p.screenshot({ path: `${SAL}/152-android-movil.png` });
+  await c.close();
+  console.log(errores.length ? 'ERRORES: ' + errores.join(' | ') : 'sin errores');
+  await b.close(); s.kill();
+})().catch((e) => { console.error(e); process.exit(1); });

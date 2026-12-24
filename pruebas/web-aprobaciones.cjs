@@ -1,0 +1,60 @@
+// Capturas de las aprobaciones SSH (E1/E3) con la API falsa: tarjeta del chat, Inicio, permisos e historial.
+// En la caja: NODE_PATH=$(npm root -g) SALIDA=/salida/crewdeck-web node pruebas/web-aprobaciones.cjs
+const { chromium, devices } = require('playwright');
+const { spawn } = require('child_process');
+const path = require('path');
+const SAL = process.env.SALIDA || '/salida/crewdeck-web';
+const falsa = (puerto, extra) => new Promise((ok) => {
+  const p = spawn('node', [path.join(__dirname, 'api-falsa.js'), '--puerto', String(puerto), ...extra], { stdio: ['ignore', 'pipe', 'inherit'] });
+  p.stdout.on('data', () => ok(p)); setTimeout(() => ok(p), 1500);
+});
+(async () => {
+  const s = await falsa(8833, ['--listo', '--usuarios']);
+  const b = await chromium.launch(), errores = [];
+  const U = 'http://localhost:8833';
+  const nueva = async (opc) => { const c = await b.newContext(opc), p = await c.newPage(); p.on('pageerror', (e) => errores.push(e.message)); await p.request.post(U + '/api/sesion', { data: { usuario: 'admin', contrasena: 'prueba1234' } }); return [c, p]; };
+  const libre = (p) => p.waitForFunction(() => !/está trabajando/.test(document.querySelector('#ch-hilo').textContent), null, { timeout: 15000 });
+  const pedir = async (p, linea) => {
+    await libre(p);
+    const n = await p.locator('#ch-hilo .ap').count();
+    await p.fill('#ch-texto', '!ssh ' + linea); await p.click('#ch-enviar');
+    await p.waitForFunction((k) => document.querySelectorAll('#ch-hilo .ap').length > k, n, { timeout: 15000 });
+    return p.locator('#ch-hilo .ap').last();
+  };
+  let [c, p] = await nueva({ viewport: { width: 1280, height: 900 } });
+  await p.goto(U + '/#/chat/2'); await p.waitForSelector('#ch-texto'); await p.waitForTimeout(800);
+  let t = await pedir(p, 'nas-casa | Ver cuánto lleva encendido | uptime');
+  await t.locator('[data-ap=aprobar]').click();
+  await p.waitForSelector('#ch-hilo .ap.est-aprobada .ap-bien');
+  t = await pedir(p, 'nas-casa | Ver los discos y su espacio | lsblk | df -h');
+  await t.locator('[data-ap=rechazar]').click();
+  await t.locator('[name=comentario]').fill('Ahora no: mañana reviso los discos yo mismo.');
+  await t.locator('form[data-ap-form=rechazar] [type=submit]').click();
+  await p.waitForSelector('#ch-hilo .ap.est-rechazada');
+  t = await pedir(p, 'nas-casa | Mooi no responde, reiniciar el equipo | sudo reboot');
+  await t.locator('[data-ap=aprobar]').click();
+  await t.locator('[name=confirmar]').fill('nas');
+  await t.locator('form[data-ap-form=aprobar] [type=submit]').click();
+  await p.waitForTimeout(600);
+  await p.screenshot({ path: `${SAL}/90-aprob-chat-pc.png` });
+  await p.goto(U + '/#/inicio'); await p.waitForSelector('#ini-aprob .ini-aprob'); await p.waitForTimeout(500);
+  await p.screenshot({ path: `${SAL}/91-aprob-inicio-pc.png` });
+  await p.goto(U + '/#/equipos'); await p.waitForSelector('[data-eq-id="1"] [data-eq=permisos]');
+  await p.click('[data-eq-id="1"] [data-eq=permisos]'); await p.waitForSelector('.ep-fila');
+  await p.locator('.ep-fila[data-ep-ag="2"] .ep-permitido').click(); await p.waitForTimeout(900);
+  await p.locator('[data-eq-id="1"]').screenshot({ path: `${SAL}/92-aprob-permisos-pc.png` });
+  await p.goto(U + '/#/equipos/historial'); await p.waitForSelector('.hs-item');
+  await p.locator('.hs-item', { hasText: 'Revisar el espacio libre' }).locator('summary').click();
+  await p.locator('.hs-item').first().locator('summary').click();
+  await p.waitForTimeout(400);
+  await p.screenshot({ path: `${SAL}/93-aprob-historial-pc.png`, fullPage: true });
+  await c.close();
+  [c, p] = await nueva(devices['Pixel 7']);
+  await p.goto(U + '/#/chat/2'); await p.waitForSelector('#ch-hilo .ap.est-pendiente'); await p.waitForTimeout(900);
+  await p.screenshot({ path: `${SAL}/94-aprob-chat-movil.png` });
+  await p.goto(U + '/#/equipos/historial'); await p.waitForSelector('.hs-item'); await p.waitForTimeout(500);
+  await p.screenshot({ path: `${SAL}/95-aprob-historial-movil.png` });
+  await c.close();
+  console.log(errores.length ? 'ERRORES: ' + errores.join(' | ') : 'sin errores');
+  await b.close(); s.kill();
+})().catch((e) => { console.error(e); process.exit(1); });
