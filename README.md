@@ -210,7 +210,7 @@ Pones tu ID de Telegram y el bot te reconoce. A los desconocidos no les contesta
 ![Telegram con ID autorizado](diseno/readme/imagenes/crewdeck-cero-telegram-87338aef6.png)
 
 ### Un monitor en una tablet
-Una tablet o un teléfono viejo junto al rack: pantalla completa con letra grande, siempre encendida y con **modo noche**. Solo puede ver el monitoreo, nada más del panel.
+Una tablet o un teléfono viejo junto al rack: pantalla completa y siempre encendida, con tus equipos en anillos de CPU, RAM y temperatura, los discos más llenos y los avisos abiertos. Toca un equipo para ver su CPU de la última hora. De noche se vuelve un **reloj tenue** que se despierta si llega un aviso. Solo puede ver el monitoreo, nada más del panel.
 
 | De día | De noche |
 |---|---|
