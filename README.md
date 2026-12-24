@@ -127,7 +127,7 @@ A container went down? One button opens a room with an agent and hands it the st
 
 ### Agents that use your apps and your Docker
 - **Give agents access**: in each container you choose which agents can use the app, port by port, with a note on what it's for. Only those agents get in, through Crewdeck's exit with their own key. The rest still can't see it.
-- **crewdeck-docker**: in the agent's card you decide whether it sees nothing, can **see** (list, status and logs, with secrets hidden) or can also **control** (start, stop, restart). Installing apps from the store is a separate permission, and it asks for your PIN every time. Crewdeck's containers and other agents' are never shown to it.
+- **crewdeck-docker**: in the agent's card you decide whether it sees nothing, can **see** (list, status and logs, with secrets hidden) or can also **control** (start, stop, restart). Installing apps from the store is a separate permission, and it asks for your PIN every time; with `--equipo` the agent can install on another of your machines, under the same rules (nothing sensitive, free ports, a new folder), and the approval card says which machine. Crewdeck's containers and other agents' are never shown to it.
 
 | Agents with access to an app | Docker permissions for an agent |
 |---|---|
@@ -139,6 +139,22 @@ Compatible with the **CasaOS and ZimaOS** catalog: hundreds of apps ready to ins
 | Catalog | An app's page |
 |---|---|
 | ![Store catalog](diseno/readme/imagenes/crewdeck-tienda-catalogo-46860fc7e.png) | ![An app's page](diseno/readme/imagenes/crewdeck-tienda-ficha-4686170a8.png) |
+
+**Install on another machine.** When you install, you choose where: this server or any machine linked over SSH that has Docker. Crewdeck checks that machine first (processor, free ports, Docker permissions, its folders), pins every image to its exact digest, and runs the same safety review before sending the app there. Everything stays in its own folder for that user, and if something fails it is undone.
+
+![Installing an app on another machine](diseno/readme/imagenes/crewdeck-tienda-instalar-en-de0cd4478.png)
+
+### Apps straight from GitHub or Forgejo
+Paste the link to a public repository (GitHub or your own Forgejo) and Crewdeck downloads that exact version, **analyzes it without running anything** and proposes how to install it:
+
+- **Pinned version**: by default the latest release, turned into its full commit. Nothing follows a branch.
+- **A clear report**: compatible or not, the license (with a strong warning if it has none), risky build steps (`curl | sh`, unpinned base images), files that look like keys, and texts aimed at an AI (like "ignore your instructions"), each with its file and line.
+- **You decide**: an editable compose, where to build it (this server or another machine), and your password, because building runs the repository's code. The same rules as the store apply on top: blocks, sensitive permissions and the Docker gatekeeper.
+- **Updates you review first**: every 12 hours Crewdeck checks for a new release. "See what changed" shows the commits, the changed files and the diff of what matters (Dockerfile, compose, start scripts, license), with the analysis repeated. Updating keeps your ports and folders, and **"Go back"** restores the previous image, compose and code.
+
+| Analysis before installing | What changed in a new version |
+|---|---|
+| ![Report of a repository before installing it](diseno/readme/imagenes/crewdeck-tienda-codigo-16298a754.png) | ![What changed between two versions](diseno/readme/imagenes/crewdeck-tienda-codigo-versiones-75de4f519.png) |
 
 ### Disks, RAID and encryption
 **SMART** health, format, mount, **encrypt** disks and **RAID** (create, watch, grow and remove). Health is explained in plain language, with suggestions such as the disk's power saving. Anything that deletes data asks for double confirmation, and the system disk can never be formatted from the panel.
@@ -704,7 +720,7 @@ Contenedores agrupados por proyecto, con consumo, **registros en vivo** y **term
 
 ### Agentes que usan tus apps y tu Docker
 - **Dar acceso a los agentes**: en cada contenedor eliges qué agentes pueden usar la app, puerto por puerto, con una nota de para qué es. Solo esos agentes entran, por la salida de Crewdeck y con su propia clave. Los demás siguen sin verla.
-- **crewdeck-docker**: en la ficha del agente decides si no ve nada, si puede **ver** (lista, estado y registros, con las claves tapadas) o si además puede **controlar** (iniciar, detener, reiniciar). Instalar apps de la tienda es un permiso aparte y te pide el PIN cada vez. Los contenedores de Crewdeck y los de otros agentes nunca se le muestran.
+- **crewdeck-docker**: en la ficha del agente decides si no ve nada, si puede **ver** (lista, estado y registros, con las claves tapadas) o si además puede **controlar** (iniciar, detener, reiniciar). Instalar apps de la tienda es un permiso aparte y te pide el PIN cada vez; con `--equipo` el agente puede instalar en otro de tus equipos, con las mismas reglas (nada delicado, puertos libres, carpeta nueva), y la tarjeta de aprobación dice en cuál. Los contenedores de Crewdeck y los de otros agentes nunca se le muestran.
 
 | Agentes con acceso a una app | Permisos de Docker de un agente |
 |---|---|
@@ -716,6 +732,22 @@ Compatible con el catálogo de **CasaOS y ZimaOS**: cientos de apps listas para 
 | Catálogo | Ficha de una app |
 |---|---|
 | ![Catálogo de la tienda](diseno/readme/imagenes/crewdeck-tienda-catalogo-46860fc7e.png) | ![Ficha de una app](diseno/readme/imagenes/crewdeck-tienda-ficha-4686170a8.png) |
+
+**Instalar en otro equipo.** Al instalar eliges dónde: este servidor o cualquier equipo vinculado por SSH que tenga Docker. Crewdeck revisa antes ese equipo (procesador, puertos libres, permisos de Docker, sus carpetas), fija cada imagen a su digest exacto y hace la misma revisión de seguridad antes de mandarle la app. Todo queda en su propia carpeta de ese usuario y, si algo falla, se deshace.
+
+![Instalar una app en otro equipo](diseno/readme/imagenes/crewdeck-tienda-instalar-en-de0cd4478.png)
+
+### Apps directamente desde GitHub o Forgejo
+Pega el enlace de un repositorio público (de GitHub o de tu propio Forgejo) y Crewdeck baja esa versión exacta, **la analiza sin ejecutar nada** y te propone cómo instalarla:
+
+- **Versión fija**: por defecto la última publicada (release), convertida en su commit completo. Nunca se sigue una rama.
+- **Un informe claro**: si es compatible, la licencia (con un aviso fuerte si no tiene), pasos de construcción arriesgados (`curl | sh`, imágenes base sin versión), archivos que parecen claves y textos dirigidos a una IA (como «ignora tus instrucciones»), cada uno con su archivo y línea.
+- **Decides tú**: compose editable, dónde se construye (este servidor u otro equipo) y tu contraseña, porque construir ejecuta el código del repositorio. Encima se aplican las mismas reglas de la tienda: bloqueos, permisos delicados y el portero de Docker.
+- **Actualizaciones que revisas antes**: cada 12 horas Crewdeck mira si hay una versión nueva. «Ver qué cambió» enseña los commits, los archivos cambiados y el diff de lo que importa (Dockerfile, compose, scripts de arranque, licencia), con el análisis repetido. Actualizar conserva tus puertos y carpetas, y **«Volver»** restaura la imagen, el compose y el código anteriores.
+
+| Análisis antes de instalar | Qué cambió en una versión nueva |
+|---|---|
+| ![Informe de un repositorio antes de instalarlo](diseno/readme/imagenes/crewdeck-tienda-codigo-16298a754.png) | ![Qué cambió entre dos versiones](diseno/readme/imagenes/crewdeck-tienda-codigo-versiones-75de4f519.png) |
 
 ### Discos, RAID y cifrado
 Salud **SMART**, formatear, montar, **cifrar** discos y **RAID** (crear, vigilar, ampliar y quitar). La salud se explica en lenguaje sencillo, con sugerencias como el ahorro de energía del disco. Todo lo que borra datos pide doble confirmación, y el disco del sistema nunca se puede formatear desde el panel.

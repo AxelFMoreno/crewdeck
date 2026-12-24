@@ -117,6 +117,8 @@ impl Datos {
         crate::vms_agentes::crear_tablas(&con)?;
         crate::docker_agentes::crear_tablas(&con)?;
         crate::apps_agentes::crear_tablas(&con)?;
+        crate::codigo::crear_tablas(&con)?;
+    crate::tienda_equipos::crear_tablas(&con)?;
         // Migraciones sencillas: columnas añadidas después (se ignora si ya existen).
         for m in [
             "ALTER TABLE usuarios ADD COLUMN totp_pendiente TEXT",

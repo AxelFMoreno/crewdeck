@@ -1,6 +1,6 @@
 //! `crewdeck equipo`: el agente de equipo (fase 4, M6), lado del equipo. Corre como root (servicio
 //! crewdeck-equipo). Cada 30 s manda a Crewdeck el mismo script de medidas que M1 y la lista de contenedores;
-//! y recoge órdenes de una lista cerrada: arrancar, reiniciar o detener un contenedor, reiniciar o apagar.
+//! y recoge órdenes de una lista cerrada: arrancar, reiniciar o detener un contenedor, reiniciar o apagar, instalar Docker.
 //! Habla por HTTP con `curl` (el token va por la entrada estándar, nunca en la línea de órdenes).
 
 use serde_json::{json, Value};
@@ -403,9 +403,19 @@ async fn cumplir(accion: &str, objetivo: &str) -> (bool, String) {
         // Con unos segundos de margen para que el resultado llegue a Crewdeck.
         "reiniciar" => vec!["systemd-run".into(), "--on-active=3".into(), "systemctl".into(), "reboot".into()],
         "apagar" => vec!["systemd-run".into(), "--on-active=3".into(), "systemctl".into(), "poweroff".into()],
+        // DISENO §5.35: el guion fijo que lleva el binario. De fuera solo llegan la variante (lista cerrada) y, si el
+        // agente es ayudante de un equipo por SSH, la cuenta de Crewdeck en este equipo (validada) para el grupo docker.
+        "instalar_docker" => {
+            let (variante, usuario) = objetivo.split_once(' ').unwrap_or((objetivo, ""));
+            if !crate::equipos::variante_docker_valida(variante) || (!usuario.is_empty() && !crate::equipos::usuario_valido(usuario)) {
+                return (false, format!("orden no permitida: {accion}"));
+            }
+            vec!["sh".into(), "-c".into(), crate::equipos::GUION_DOCKER.into(), "crewdeck".into(), usuario.into(), variante.into()]
+        }
         _ => return (false, format!("orden no permitida: {accion}")),
     };
-    match tokio::time::timeout(Duration::from_secs(90), tokio::process::Command::new(&orden[0]).args(&orden[1..]).output()).await {
+    let segundos = if accion == "instalar_docker" { 1400 } else { 90 };
+    match tokio::time::timeout(Duration::from_secs(segundos), tokio::process::Command::new(&orden[0]).args(&orden[1..]).output()).await {
         Ok(Ok(o)) if o.status.success() => (true, String::from_utf8_lossy(&o.stdout).trim().to_string()),
         Ok(Ok(o)) => (false, String::from_utf8_lossy(&o.stderr).trim().lines().last().unwrap_or("falló").to_string()),
         Ok(Err(x)) => (false, x.to_string()),

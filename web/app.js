@@ -9936,7 +9936,7 @@
     return l.join('');
   }
   // Dirección para abrir la app: esquema://ip:puerto+ruta (el puerto, el que eligió la persona si lo cambió).
-  function tdUrlWeb(d, elegidos) {
+  function tdUrlWeb(d, elegidos, host) {
     const w = d && d.web;
     if (!w || !w.puerto) return '';
     let puerto = String(w.puerto);
@@ -9947,7 +9947,8 @@
     let ruta = w.ruta ? String(w.ruta) : '/';
     if (!ruta.startsWith('/')) ruta = '/' + ruta;
     const esquema = w.esquema === 'https' ? 'https' : 'http';
-    return `${esquema}://${location.hostname}:${puerto}${ruta}`;
+    const h = host && /^[\w.:\[\]-]+$/.test(host) ? (host.includes(':') && !host.startsWith('[') ? `[${host}]` : host) : location.hostname;
+    return `${esquema}://${h}:${puerto}${ruta}`;
   }
 
   function paginaTienda(c) {
@@ -9985,6 +9986,7 @@
     TD.oficialQuitada = !!r.oficial_quitada;
     const sub = tdSub();
     if (sub[0] === 'tiendas') { ponerTitulo('Tiendas', 'Tiendas de apps agregadas', 'Tiendas'); return tdPintarTiendas(foco); }
+    if (sub[0] === 'codigo') { ponerTitulo('Desde su código', 'Instalar una app desde GitHub o Forgejo', 'Desde su código'); return tdCodigo(foco); }
     if (!TD.tiendas.length) return tdVacia();
     if (sub[0] === 'app' && sub[1] && sub[2]) return tdFicha(sub[1], sub[2], foco);
     return tdCatalogo(foco);
@@ -10021,6 +10023,229 @@
     tdCargar(tdSub()[0] === 'tiendas' ? '[data-td=act-tienda]' : '#td-q');
   }
 
+  // ---- Desde GitHub o Forgejo (DISENO §5.34) ----
+  // Un enlace → el núcleo fija el commit, baja el código y lo analiza sin ejecutar nada → informe, compose editable →
+  // construir e instalar con la contraseña (construir ejecuta el código del repositorio en este servidor).
+  const TD_NIVEL = { bloqueo: ['Bloquea', 'mal'], alto: ['Riesgo alto', 'mal'], medio: ['Aviso', 'aviso'], info: ['Info', ''] };
+  const TD_ESTADO = { compatible: ['Compatible', 'bien'], ajustes: ['Compatible con ajustes', 'aviso'], no_compatible: ['No compatible', 'mal'] };
+  function tdCodigo(foco) {
+    const caja = TD.caja;
+    caja.innerHTML = `<div class="ag-barra td-barra"><a class="boton chico fantasma" href="#/tienda">${ic('i-tienda')}Volver a la tienda</a></div>
+      <section class="tarjeta td-cod" aria-labelledby="td-cod-t"><h2 id="td-cod-t">${ic('i-rama')}Instalar una app desde su código</h2>
+        <p class="nota">Pega el enlace de un repositorio público de GitHub o de un Forgejo. Crewdeck baja esa versión, la analiza <b>sin ejecutar nada</b> y te propone cómo instalarla. Por defecto usa la última versión publicada.</p>
+        <form class="aj-form td-cod-f" data-td-cod novalidate><div class="error" role="alert" hidden></div>
+          <label class="campo">Enlace del repositorio<input class="input" name="url" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://github.com/dueño/repo"><small>También vale una carpeta en una rama o versión (…/tree/v1.2/app).</small></label>
+          <label class="campo">Versión, etiqueta o rama (opcional)<input class="input mono" name="referencia" autocomplete="off" spellcheck="false" placeholder="v1.2.0"></label>
+          <div class="acciones"><button type="submit" class="boton primario">${ic('i-buscar')}Analizar</button></div></form></section>
+      <div id="td-cod-res" aria-live="polite"></div><div id="td-cod-apps"></div>`;
+    $(foco && $(foco, caja) ? foco : '[name=url]', caja).focus();
+    tdCodApps();
+  }
+  // ---- Versiones de las apps desde su código (§5.34, fase 2): aviso, qué cambió, actualizar y volver atrás ----
+  async function tdCodApps() {
+    const caja = $('#td-cod-apps');
+    if (!caja) return;
+    let r;
+    try { r = await api('GET', '/api/tienda/codigo/apps'); } catch (e) { if (e.estado === 401) sesionCaducada(); return; }
+    if (!caja.isConnected) return;
+    const apps = r.apps || [];
+    if (!apps.length) { caja.innerHTML = ''; return; }
+    const ver = (x) => `<span class="mono">${esc(x.referencia || '')} · ${esc(String(x.commit || '').slice(0, 12))}</span>`;
+    caja.innerHTML = `<section class="tarjeta td-cod-apps" aria-labelledby="td-ca-t"><h2 id="td-ca-t">${ic('i-rama')}${tr('Tus apps desde su código')}</h2>
+      <p class="nota">${tr('Crewdeck mira cada 12 horas si sus repositorios publicaron una versión nueva (nunca sigue una rama). Antes de actualizar te enseña qué cambió; no se actualiza nada solo.')}</p>
+      <ul class="td-ca-lista">${apps.map((a) => `<li class="td-ca" data-td-ca-p="${esc(a.proyecto)}"><div class="td-ca-cab">
+        <div><b>${esc(a.proyecto)}</b><small>${esc(String(a.repo || '').replace(/^https?:\/\//, ''))} · ${ver(a)}${a.licencia ? ' · ' + esc(a.licencia) : ''}</small></div>
+        ${a.nueva ? `<span class="chip aviso">${tr('Versión nueva: {1}', { 1: esc(a.nueva.referencia || '') })}</span>` : ''}
+        <div class="td-ca-bot"><button type="button" class="boton chico ${a.nueva ? 'primario' : ''}" data-td-ca="revisar">${ic(a.nueva ? 'i-buscar' : 'i-reiniciar')}${a.nueva ? tr('Ver qué cambió') : tr('Buscar versión nueva')}</button>
+        ${a.anterior ? `<button type="button" class="boton chico" data-td-ca="volver" data-ref="${esc(a.anterior.referencia || String(a.anterior.commit || '').slice(0, 12))}">${ic('i-historial')}${tr('Volver a {1}', { 1: esc(a.anterior.referencia || String(a.anterior.commit || '').slice(0, 12)) })}</button>` : ''}</div></div>
+        <div class="td-ca-res" aria-live="polite"></div></li>`).join('')}</ul></section>`;
+  }
+  function tdCodCambios(r) {
+    const c = r.cambios || {}, avisos = r.avisos || [];
+    const altoLic = avisos.some((a) => a.tema === 'licencia' && a.nivel === 'alto');
+    const alto = avisos.some((a) => a.nivel === 'alto' && a.tema !== 'licencia');
+    const bloquea = r.estado === 'no_compatible' || avisos.some((a) => a.nivel === 'bloqueo');
+    const est = TD_ESTADO[r.estado] || [r.estado, ''];
+    const resumen = [c.commits != null ? tr('{1} commits', { 1: esc(String(c.commits)) }) : '', tr('{1} archivos cambiados', { 1: esc(String(c.total_archivos || 0)) })].filter(Boolean).join(' · ');
+    return `<div class="td-ca-cambios"><h3 tabindex="-1">${tr('De {1} a {2}', { 1: esc((r.instalada && r.instalada.referencia) || String((r.instalada && r.instalada.commit) || '').slice(0, 12)), 2: esc(r.referencia || '') })}</h3>
+      <p class="nota chica"><span class="chip ${est[1]}">${esc(est[0])}</span> ${resumen} · <span class="mono">${esc(String(r.commit || '').slice(0, 12))}</span></p>
+      ${avisos.length ? `<ul class="td-cod-av">${avisos.map((a) => { const n = TD_NIVEL[a.nivel] || [a.nivel, '']; return `<li><span class="chip ${n[1]}">${esc(n[0])}</span><span>${esc(a.texto)}${a.archivo ? ` <small class="mono">${esc(a.archivo)}${a.linea ? ':' + esc(String(a.linea)) : ''}</small>` : ''}</span></li>`; }).join('')}</ul>` : ''}
+      ${(c.diffs || []).length ? `<p class="nota">${tr('Lo que más importa revisar (cómo se construye y arranca, y la licencia):')}</p>${c.diffs.map((d) => `<details class="td-ca-diff"><summary class="mono">${esc(d.archivo)}${d.de_la_app ? '' : ` <small>(${tr('fuera de la carpeta de la app')})</small>`}</summary><pre class="mono">${esc(d.diff || '')}${d.cortado ? '\n…' : ''}</pre></details>`).join('')}` : `<p class="dc-nota">${ic('i-hecho')}<span>${tr('No cambió el Dockerfile, el compose, los scripts de arranque ni la licencia.')}</span></p>`}
+      ${(c.archivos || []).length ? `<details class="td-ca-diff"><summary>${tr('Todos los archivos cambiados')}</summary><ul class="td-lista mono">${c.archivos.map((a) => `<li>${esc(a.estado)} ${esc(a.archivo)}</li>`).join('')}${c.total_archivos > c.archivos.length ? `<li>…</li>` : ''}</ul></details>` : ''}
+      ${bloquea ? '' : `<form class="aj-form" data-td-ca-act novalidate data-analisis="${esc(r.analisis)}" data-proyecto="${esc(r.proyecto)}"><div class="error" role="alert" hidden></div>
+        <p class="dc-nota aviso">${ic('i-aviso')}<span>${tr('Actualizar construye y ejecuta el código de la versión nueva en tu servidor. La versión de ahora se guarda para volver atrás si la nueva falla. Se te pedirá tu contraseña.')}</span></p>
+        ${altoLic ? `<label class="dc-fs-op"><input type="checkbox" name="acepto_licencia"><span><b>${tr('Entiendo lo que dice la licencia')}</b><small>${tr('Revisa si te permite seguir usándola así.')}</small></span></label>` : ''}
+        ${alto ? `<label class="dc-fs-op"><input type="checkbox" name="acepto_alto"><span><b>${tr('Leí los avisos de riesgo alto')}</b><small>${tr('Y quiero actualizar de todos modos.')}</small></span></label>` : ''}
+        <div class="acciones"><button type="submit" class="boton primario">${ic('i-descargar')}${tr('Actualizar a {1}', { 1: esc(r.referencia || '') })}</button></div></form>`}</div>`;
+  }
+  document.addEventListener('click', async (ev) => {
+    const b = ev.target.closest && ev.target.closest('[data-td-ca]');
+    if (!b) return;
+    const li = b.closest('[data-td-ca-p]'), p = li.dataset.tdCaP, res = $('.td-ca-res', li);
+    if (b.dataset.tdCa === 'revisar') {
+      const antes = b.innerHTML;
+      b.disabled = true; b.textContent = tr('Bajando y comparando…');
+      res.innerHTML = `<p class="esqueleto">${tr('Bajando la versión nueva y comparándola con la tuya. Puede tardar un minuto.')}</p>`;
+      try {
+        const r = await api('POST', `/api/tienda/codigo/apps/${encodeURIComponent(p)}/revisar`, {});
+        if (!res.isConnected) return;
+        if (r.al_dia) { res.innerHTML = `<p class="dc-nota">${ic('i-hecho')}<span>${tr('Está al día: no hay una versión publicada más nueva.')}</span></p>`; return; }
+        res.innerHTML = tdCodCambios(r);
+        $('h3', res).focus();
+      } catch (e) {
+        if (e.estado === 401) return sesionCaducada();
+        if (res.isConnected) res.innerHTML = `<p class="dc-nota aviso">${ic('i-aviso')}<span>${esc(e.message)}</span></p>`;
+      } finally { if (b.isConnected) { b.disabled = false; b.innerHTML = antes; } }
+      return;
+    }
+    if (b.dataset.tdCa === 'volver') {
+      if (!confirm(tr('¿Volver «{1}» a {2}? Se usan la imagen, el compose y el código de antes de la última actualización.', { 1: p, 2: b.dataset.ref }))) return;
+      b.disabled = true;
+      try {
+        await api('POST', `/api/docker/proyectos/${encodeURIComponent(p)}/volver`);
+        aviso(tr('«{1}» volvió a {2}.', { 1: p, 2: b.dataset.ref }));
+        tdCodApps();
+      } catch (e) {
+        if (e.estado === 401) return sesionCaducada();
+        if (b.isConnected) b.disabled = false;
+        aviso(e.message, true);
+      }
+    }
+  });
+  document.addEventListener('submit', async (ev) => {
+    const f = ev.target;
+    if (!f.matches || !f.matches('[data-td-ca-act]')) return;
+    ev.preventDefault(); ev.stopPropagation();
+    errorEn(f, '');
+    const E = f.elements, cuerpo = { analisis: f.dataset.analisis, acepto_licencia: !!(E.acepto_licencia && E.acepto_licencia.checked), acepto_alto: !!(E.acepto_alto && E.acepto_alto.checked) };
+    if (E.acepto_licencia && !cuerpo.acepto_licencia) return errorEn(f, tr('Marca que entiendes lo que dice la licencia para seguir'));
+    if (E.acepto_alto && !cuerpo.acepto_alto) return errorEn(f, tr('Marca que leíste los avisos de riesgo alto para seguir'));
+    ocupado(f, true, tr('Construyendo y actualizando… (unos minutos)'));
+    try {
+      const r = await api('POST', `/api/tienda/codigo/apps/${encodeURIComponent(f.dataset.proyecto)}/actualizar`, cuerpo);
+      aviso(tr('Listo: «{1}» quedó en {2}.', { 1: r.proyecto, 2: r.referencia }));
+      tdCodApps();
+    } catch (e) {
+      if (e.estado === 401) return sesionCaducada();
+      if (!f.isConnected) return;
+      ocupado(f, false); errorEn(f, e.message);
+    }
+  }, true);
+  function tdCodInforme(r) {
+    const est = TD_ESTADO[r.estado] || [r.estado, ''];
+    const avisos = r.avisos || [];
+    const altoLic = avisos.some((a) => a.tema === 'licencia' && a.nivel === 'alto');
+    const alto = avisos.some((a) => a.nivel === 'alto' && a.tema !== 'licencia');
+    const bloquea = r.estado === 'no_compatible';
+    const bases = r.bases || [];
+    return `<section class="tarjeta td-cod-inf" aria-labelledby="td-cod-r">
+      <div class="td-cod-cab"><h3 id="td-cod-r">${esc(String(r.repo || '').replace(/^https?:\/\//, ''))}</h3>
+        <span class="chip ${est[1]}">${esc(est[0])}</span><span class="chip">${r.licencia ? `Licencia ${esc(r.licencia)}` : 'Sin licencia'}</span></div>
+      <p class="nota chica mono">${esc(r.referencia || '')} · ${esc(String(r.commit || '').slice(0, 12))} · ${r.forma === 'compose' ? 'compose del repositorio' : r.forma === 'dockerfile' ? 'Dockerfile' : 'sin forma de construirla'} · ${esc(String(r.archivos || 0))} archivos</p>
+      ${avisos.length ? `<ul class="td-cod-av">${avisos.map((a) => { const n = TD_NIVEL[a.nivel] || [a.nivel, '']; return `<li><span class="chip ${n[1]}">${esc(n[0])}</span><span>${esc(a.texto)}${a.archivo ? ` <small class="mono">${esc(a.archivo)}${a.linea ? ':' + esc(String(a.linea)) : ''}</small>` : ''}</span></li>`; }).join('')}</ul>` : `<p class="dc-nota">${ic('i-hecho')}<span>El análisis no encontró nada que revisar.</span></p>`}
+      ${bloquea ? '' : `<form class="aj-form" data-td-cod-i novalidate data-analisis="${esc(r.analisis)}"><div class="error" role="alert" hidden></div>
+        <fieldset class="us-ops td-cod-donde"><legend>Dónde se construye</legend>
+          <label class="dc-fs-op"><input type="radio" name="donde" value="0" checked><span><b>Este servidor</b><small>Construir e instalar van en el mismo equipo.</small></span></label>
+          <p class="dc-nota aviso td-donde-nota" hidden></p></fieldset>
+        <label class="campo">Carpeta para sus datos<select class="input" name="base_datos">${bases.map((b) => `<option value="${esc(b.ruta)}">${esc(b.nombre)}</option>`).join('')}</select></label>
+        <label class="campo">Compose (puedes cambiarlo)<textarea class="input mono td-cod-yaml" name="compose" rows="16" spellcheck="false">${esc(r.compose || '')}</textarea><small>Lo que construye va en <span class="mono">./codigo</span>. Las variables vacías las pones tú.</small></label>
+        <p class="dc-nota aviso">${ic('i-aviso')}<span>Construir ejecuta el código de este repositorio en tu servidor (cada paso del Dockerfile). Hazlo solo si confías en él. Se te pedirá tu contraseña.</span></p>
+        ${altoLic ? `<label class="dc-fs-op"><input type="checkbox" name="acepto_licencia"><span><b>Entiendo lo que dice la licencia</b><small>${r.licencia ? 'Limita el uso: revisa si te permite usarla así.' : 'Sin licencia, todos los derechos son de su autor.'}</small></span></label>` : ''}
+        ${alto ? `<label class="dc-fs-op"><input type="checkbox" name="acepto_alto"><span><b>Leí los avisos de riesgo alto</b><small>Y quiero instalarla de todos modos.</small></span></label>` : ''}
+        <div class="td-cod-riesgos"></div>
+        <div class="acciones"><button type="submit" class="boton primario">${ic('i-descargar')}Construir e instalar</button></div></form>`}</section>`;
+  }
+  // «Dónde se construye» (§5.35, fase 3): este servidor o un equipo vinculado por SSH con Docker (y rsync).
+  function tdCodDonde(f, basesAqui) {
+    if (!f) return;
+    const opciones = (bs) => bs.map((b) => `<option value="${esc(b.ruta)}">${esc(b.nombre)}</option>`).join('');
+    const elegir = async (id) => {
+      const donde = Number(id) || 0, nota = $('.td-donde-nota', f), enviar = $('[type=submit]', f);
+      f.dataset.equipo = String(donde);
+      try { localStorage.setItem('crewdeck.td.donde', String(donde)); } catch (er) { /* sin almacenamiento */ }
+      nota.hidden = true; errorEn(f, '');
+      if (!donde) { f.elements.base_datos.innerHTML = opciones(basesAqui); enviar.disabled = false; return; }
+      enviar.disabled = true; nota.hidden = false;
+      nota.innerHTML = `${ic('i-equipos')}<span>${tr('Mirando ese equipo…')}</span>`;
+      try {
+        const q = await api('GET', `/api/tienda/equipo/${donde}`);
+        if (String(q.equipo) !== f.dataset.equipo || !f.isConnected) return;
+        if (!q.docker) { nota.innerHTML = `${ic('i-aviso')}<span>${esc(q.falta || 'Ese equipo no tiene Docker')} <a class="enlace" href="#/equipos">${tr('Ir a Equipos')}</a></span>`; return; }
+        f.elements.base_datos.innerHTML = opciones(q.bases || []);
+        nota.innerHTML = `${ic('i-aviso')}<span>${tr('Se construye y se instala en {1} ({2}): el código viaja allí y allí se ejecuta. No hay portero que revise los contenedores al arrancar.', { 1: esc(q.nombre), 2: esc(q.arquitectura) })}</span>`;
+        enviar.disabled = false;
+      } catch (er) {
+        if (er.estado === 401) return sesionCaducada();
+        if (f.isConnected) nota.innerHTML = `${ic('i-aviso')}<span>${esc(er.message)}</span>`;
+      }
+    };
+    api('GET', '/api/equipos').then((r) => {
+      const eqs = ((r && r.equipos) || []).filter((x) => !x.local && !x.este_telefono && x.via !== 'agente');
+      if (!eqs.length || !f.isConnected) return;
+      let ultimo = 0;
+      try { ultimo = Number(localStorage.getItem('crewdeck.td.donde')) || 0; } catch (er) { ultimo = 0; }
+      if (!eqs.some((x) => x.id === ultimo)) ultimo = 0;
+      $('.td-donde-nota', f).insertAdjacentHTML('beforebegin', eqs.map((x) => `<label class="dc-fs-op"><input type="radio" name="donde" value="${x.id}"><span><b>${esc(x.nombre)}</b><small class="mono">${esc(x.usuario)}@${esc(x.host)}</small></span></label>`).join(''));
+      if (ultimo) { $(`[name=donde][value="${ultimo}"]`, f).checked = true; elegir(ultimo); }
+    }).catch(() => { /* solo este servidor */ });
+    f.addEventListener('change', (e) => { if (e.target.name === 'donde') elegir(e.target.value); });
+  }
+  document.addEventListener('submit', async (ev) => {
+    const f = ev.target;
+    if (!f.matches || !(f.matches('[data-td-cod]') || f.matches('[data-td-cod-i]'))) return;
+    ev.preventDefault(); ev.stopPropagation();
+    errorEn(f, '');
+    if (f.matches('[data-td-cod]')) {
+      const url = f.elements.url.value.trim();
+      if (!url) return errorEn(f, 'Pega el enlace del repositorio');
+      const res = $('#td-cod-res');
+      ocupado(f, true, 'Bajando y analizando…');
+      res.innerHTML = '<p class="esqueleto">Bajando el código y analizándolo. Puede tardar un minuto.</p>';
+      try {
+        const r = await api('POST', '/api/tienda/codigo/analizar', { url, referencia: f.elements.referencia.value.trim() });
+        if (!res.isConnected) return;
+        res.innerHTML = tdCodInforme(r);
+        tdCodDonde($('[data-td-cod-i]', res), r.bases || []);
+        const t = $('h3', res); if (t) { t.tabIndex = -1; t.focus(); }
+      } catch (e) {
+        if (e.estado === 401) return sesionCaducada();
+        if (!f.isConnected) return;
+        res.innerHTML = ''; errorEn(f, e.message);
+      } finally { if (f.isConnected) ocupado(f, false); }
+      return;
+    }
+    const E = f.elements, cuerpo = {
+      analisis: f.dataset.analisis, compose: E.compose.value, base_datos: E.base_datos.value,
+      acepto_licencia: !!(E.acepto_licencia && E.acepto_licencia.checked), acepto_alto: !!(E.acepto_alto && E.acepto_alto.checked),
+      acepto_riesgos: !!(E.acepto_riesgos && E.acepto_riesgos.checked),
+    };
+    if (Number(f.dataset.equipo)) cuerpo.equipo = Number(f.dataset.equipo);
+    if (E.acepto_licencia && !cuerpo.acepto_licencia) return errorEn(f, 'Marca que entiendes lo que dice la licencia para seguir');
+    if (E.acepto_alto && !cuerpo.acepto_alto) return errorEn(f, 'Marca que leíste los avisos de riesgo alto para seguir');
+    ocupado(f, true, 'Construyendo e instalando… (unos minutos)');
+    try {
+      const r = await api('POST', '/api/tienda/codigo/instalar', cuerpo);
+      aviso(`Listo: «${r.proyecto}» quedó instalada.`);
+      const sec = f.closest('.td-cod-inf');
+      if (sec) {
+        sec.insertAdjacentHTML('beforeend', r.equipo
+          ? `<p class="dc-nota">${ic('i-hecho')}<span>${tr('Construida e instalada en {1} como «{2}».', { 1: esc(r.equipo_nombre || ''), 2: esc(r.proyecto) })}</span></p>${(r.avisos || []).length ? `<ul class="td-lista">${r.avisos.map((a) => `<li>${esc(a)}</li>`).join('')}</ul>` : ''}<div class="acciones"><a class="boton primario" href="#/equipos">${ic('i-equipos')}${tr('Ver en Equipos')}</a></div>`
+          : `<p class="dc-nota">${ic('i-hecho')}<span>Construida e instalada como «${esc(r.proyecto)}».</span></p><div class="acciones"><a class="boton primario" href="${dkHash('proyectos', r.proyecto)}">${ic('i-docker')}Ir al proyecto en Docker</a></div>`);
+      }
+      f.remove();
+    } catch (e) {
+      if (e.estado === 401) return sesionCaducada();
+      if (!f.isConnected) return;
+      ocupado(f, false);
+      if (e.estado === 428 && e.datos && e.datos.riesgos) {
+        $('.td-cod-riesgos', f).innerHTML = `<p class="nota">Pide permisos delicados:</p><ul class="td-cod-av">${e.datos.riesgos.map((x) => `<li><span class="chip aviso">${esc(x.servicio || '')}</span><span>${esc(x.texto)}</span></li>`).join('')}</ul>
+          <label class="dc-fs-op"><input type="checkbox" name="acepto_riesgos"><span><b>Acepto estos permisos</b><small>Revísalos: dan a la app acceso a partes de tu servidor.</small></span></label>`;
+        return errorEn(f, e.message);
+      }
+      errorEn(f, e.message);
+    }
+  }, true);
+
   // ---- Catálogo ----
   async function tdCatalogo(foco) {
     const caja = TD.caja;
@@ -10028,6 +10253,7 @@
       caja.innerHTML = `<div class="ag-barra td-barra">
           <label class="dk-buscar td-buscar">${ic('i-buscar')}<span class="oculto">Buscar apps</span><input class="input" type="search" id="td-q" placeholder="Buscar apps" autocomplete="off" value="${esc(TD.q)}"></label>
           <span class="td-barra-bot"><a class="boton chico" href="#/tienda/tiendas">${ic('i-capas')}Tiendas <span class="td-num">${TD.tiendas.length}</span></a>
+          ${esAdmin() ? `<a class="boton chico" href="#/tienda/codigo">${ic('i-rama')}Desde GitHub o Forgejo</a>` : ''}
           <button type="button" class="boton chico primario" data-td="agregar">${ic('i-mas')}Agregar tienda</button></span></div>
         ${tdIaLocal()}<div id="td-cat-lista" aria-live="polite"><p class="esqueleto">Cargando apps…</p></div>${tdNotaPie()}`;
     }
@@ -10284,7 +10510,8 @@
         ${p.ocupado ? `<small class="td-ocupado">${ic('i-aviso')}El ${esc(p.publicado)} ya está en uso: elige otro</small>` : ''}</span>
         <input class="input mono" name="p${i}" type="number" min="1" max="65535" inputmode="numeric" value="${esc(p.publicado || '')}" data-interno="${esc(p.interno)}" aria-label="Puerto del equipo para ${esc(p.interno)}/${esc(p.proto || 'tcp')}"${p.ocupado ? ' aria-invalid="true"' : ''}></label>`).join('');
     const capa = tdDialogo(`Instalar ${esc(d.titulo || d.app)}`, `<form class="td-form" novalidate>
-      <fieldset class="td-grupo"><legend>Carpeta de datos</legend><p class="nota chica">Ahí guarda la app su configuración y lo que crees con ella.</p>${basesHtml}</fieldset>
+      <fieldset class="td-grupo td-donde" hidden><legend>Dónde</legend><div class="td-donde-ops"></div><p class="dc-nota aviso td-donde-nota" hidden></p></fieldset>
+      <fieldset class="td-grupo td-bases"><legend>Carpeta de datos</legend><p class="nota chica">Ahí guarda la app su configuración y lo que crees con ella.</p><div class="td-bases-ops">${basesHtml}</div></fieldset>
       ${ps.length ? `<fieldset class="td-grupo"><legend>Puertos</legend><p class="nota chica">El número del equipo por el que abrirás la app. Puedes cambiarlo.</p>${puertosHtml}</fieldset>` : ''}
       <div class="td-r428">${tdR428(rs)}</div>
       <p class="dc-nota td-espera" role="status" hidden>${ic('i-descargar')}<span>Instalando: puede tardar unos minutos mientras se baja la imagen. No cierres esta ventana.</span></p>
@@ -10292,7 +10519,62 @@
       <div class="acciones"><button type="button" class="boton fantasma" data-td-dlg="cerrar">Cancelar</button><button type="submit" class="boton primario">${ic('i-descargar')}Instalar</button></div></form>`, volver, true);
     const f = $('form', capa);
     if (tdHayBloqueo(rs)) $('[type=submit]', f).disabled = true;
+    // «Instalar en…» (§5.35): este servidor u otro equipo vinculado por SSH con Docker. Se recuerda la última elección.
+    let donde = 0, equipos = [];
+    const basesDe = (bs) => bs.map((b, i) => `<label class="td-opc"><input type="radio" name="base" value="${esc(b.ruta)}"${i === 0 ? ' checked' : ''}><span><b>${esc(b.nombre)}</b><small class="mono">${esc(b.ruta)}</small></span></label>`).join('')
+      + `<label class="td-opc"><input type="radio" name="base" value=""${bs.length ? '' : ' checked'}><span><b>Otra carpeta</b><small>Escribe la ruta completa</small></span></label>
+         <input class="input mono td-otra" name="otra" type="text" autocomplete="off" spellcheck="false" placeholder="/srv/datos/apps" aria-label="Otra carpeta de datos"${bs.length ? ' hidden' : ''}>`;
+    const marcarOcupados = (ocup) => {
+      for (const i of $$('input[data-interno]', f)) {
+        const p = ps.find((x) => String(x.interno) === i.dataset.interno) || {};
+        const usado = ocup ? ocup.includes(Number(i.value)) : !!p.ocupado;
+        const caja = i.closest('.td-puerto'), txt = $('.td-ocupado', caja);
+        caja.classList.toggle('ocupado', usado);
+        if (txt) txt.remove();
+        if (usado) { i.setAttribute('aria-invalid', 'true'); $('span', caja).insertAdjacentHTML('beforeend', `<small class="td-ocupado">${ic('i-aviso')}${tr('El {1} ya está en uso: elige otro', { 1: esc(i.value) })}</small>`); } else i.removeAttribute('aria-invalid');
+      }
+    };
+    const elegirDonde = async (id) => {
+      donde = Number(id) || 0;
+      try { localStorage.setItem('crewdeck.td.donde', String(donde)); } catch (er) { /* sin almacenamiento */ }
+      const nota = $('.td-donde-nota', f), enviar = $('[type=submit]', f);
+      nota.hidden = true; errorEn(f, '');
+      if (!donde) {
+        $('.td-bases-ops', f).innerHTML = basesHtml; marcarOcupados(null);
+        enviar.disabled = tdHayBloqueo(rs);
+        return;
+      }
+      enviar.disabled = true;
+      nota.hidden = false; nota.innerHTML = `${ic('i-equipos')}<span>${tr('Mirando ese equipo…')}</span>`;
+      try {
+        const q = await api('GET', `/api/tienda/equipo/${donde}`);
+        if (donde !== q.equipo || !f.isConnected) return;
+        if (!q.docker) {
+          nota.innerHTML = `${ic('i-aviso')}<span>${esc(q.falta || 'Ese equipo no tiene Docker')} <a class="enlace" href="#/equipos">${tr('Ir a Equipos')}</a></span>`;
+          return;
+        }
+        $('.td-bases-ops', f).innerHTML = basesDe(q.bases || []);
+        marcarOcupados(q.ocupados || []);
+        nota.innerHTML = `${ic('i-aviso')}<span>${tr('Se instala en {1} ({2}). Allí no hay portero que revise los contenedores al arrancar: Crewdeck revisa todo antes de mandarla y te pedirá tu contraseña.', { 1: esc(q.nombre), 2: esc(q.arquitectura) })}</span>`;
+        enviar.disabled = tdHayBloqueo(rs);
+      } catch (er) {
+        if (er.estado === 401) return sesionCaducada();
+        if (f.isConnected) nota.innerHTML = `${ic('i-aviso')}<span>${esc(er.message)}</span>`;
+      }
+    };
+    api('GET', '/api/equipos').then((r) => {
+      equipos = ((r && r.equipos) || []).filter((x) => !x.local && !x.este_telefono && x.via !== 'agente');
+      if (!equipos.length || !f.isConnected) return;
+      let ultimo = 0;
+      try { ultimo = Number(localStorage.getItem('crewdeck.td.donde')) || 0; } catch (er) { ultimo = 0; }
+      if (!equipos.some((x) => x.id === ultimo)) ultimo = 0;
+      $('.td-donde-ops', f).innerHTML = `<label class="td-opc"><input type="radio" name="donde" value="0"${ultimo ? '' : ' checked'}><span><b>${tr('Este servidor')}</b></span></label>`
+        + equipos.map((x) => `<label class="td-opc"><input type="radio" name="donde" value="${x.id}"${x.id === ultimo ? ' checked' : ''}><span><b>${esc(x.nombre)}</b><small class="mono">${esc(x.usuario)}@${esc(x.host)}</small></span></label>`).join('');
+      $('.td-donde', f).hidden = false;
+      if (ultimo) elegirDonde(ultimo);
+    }).catch(() => { /* sin equipos: solo este servidor */ });
     f.addEventListener('change', (e) => {
+      if (e.target.name === 'donde') return elegirDonde(e.target.value);
       if (e.target.name === 'base') { const o = $('.td-otra', f); o.hidden = e.target.value !== ''; if (!o.hidden) o.focus(); }
     });
     f.addEventListener('input', (e) => { if (e.target.dataset.interno) { e.target.removeAttribute('aria-invalid'); e.target.closest('.td-puerto').classList.remove('ocupado'); } });
@@ -10315,8 +10597,11 @@
       errorEn(f, ''); ocupado(f, true, 'Instalando…'); tdOcupada(capa, true);
       $('.td-espera', f).hidden = false;
       try {
-        const r = await api('POST', `${tdRutaApp(d)}/instalar`, { base_datos: base, puertos, acepto_riesgos: acepto });
-        TD.puertos[tdLlave(d)] = puertos;
+        const cuerpo = { base_datos: base, puertos, acepto_riesgos: acepto };
+        if (donde) cuerpo.equipo = donde;
+        const r = await api('POST', `${tdRutaApp(d)}/instalar`, cuerpo);
+        if (donde) { const eq = equipos.find((x) => x.id === donde); r.host = eq && eq.host; r.puertos_elegidos = puertos; }
+        else TD.puertos[tdLlave(d)] = puertos;
         tdOcupada(capa, false);
         tdResultado(capa, d, r, 'instalada');
       } catch (er) {
@@ -10344,7 +10629,8 @@
     return im.length ? `<details class="td-salida"><summary>${tr('Imágenes fijadas por digest')}</summary><ul class="td-lista mono">${im.map(([s, x]) => `<li>${esc(s)}: ${esc(corto(x))}</li>`).join('')}</ul></details>` : '';
   }
   function tdResultado(capa, d, r, que) {
-    const url = tdUrlWeb(d);
+    const enOtro = !!r.equipo;
+    const url = enOtro ? tdUrlWeb(d, r.puertos_elegidos, r.host) : tdUrlWeb(d);
     const proyecto = r.proyecto || d.instalada || d.proyecto;
     const avisos = r.avisos || [];
     $('#td-dlg-t', capa).textContent = `${d.titulo || d.app} ${que === 'instalada' ? 'instalada' : 'actualizada'}`;
@@ -10354,7 +10640,7 @@
       ${r.salida ? `<details class="td-salida"><summary>Ver lo que hizo Docker</summary><pre class="cmds">${esc(r.salida)}</pre></details>` : ''}
       <div class="acciones td-res-bot">
         ${que === 'actualizada' && proyecto ? `<button type="button" class="boton" data-td-res="volver">${ic('i-historial')}Volver a la versión anterior</button>` : ''}
-        ${proyecto ? `<a class="boton fantasma" href="${dkHash('proyectos', proyecto)}">${ic('i-docker')}Ir al proyecto en Docker</a>` : ''}
+        ${enOtro ? `<a class="boton fantasma" href="#/equipos">${ic('i-equipos')}${tr('Ver en Equipos')}</a>` : proyecto ? `<a class="boton fantasma" href="${dkHash('proyectos', proyecto)}">${ic('i-docker')}Ir al proyecto en Docker</a>` : ''}
         ${url ? `<a class="boton primario" href="${esc(url)}" target="_blank" rel="noopener">${ic('i-exportar')}Abrir</a>` : '<button type="button" class="boton primario" data-td-dlg="cerrar">Listo</button>'}</div>`;
     const v = $('[data-td-res=volver]', capa);
     if (v) v.addEventListener('click', () => tdDlgVolver(Object.assign({}, d, { instalada: proyecto }), $('[data-td=actualizar]', TD.caja) || $('h2', TD.caja)));
@@ -17267,6 +17553,7 @@
   function moErrorConOrden(msg, id) {
     const t = String(msg || ''), i = t.indexOf('\n');
     const arr = /sin contraseña .*«Arreglar»/.test(t) ? 'energia' : /no puede usar Docker.*«Arreglar»/.test(t) ? 'docker' : '';
+    if (id && /^Ese equipo no tiene Docker/.test(t)) return `<p>${esc(t)}.</p>${idkCaja(id)}`;
     if (arr && id) return `<p>${esc(t)}</p><div class="arr" data-arr="${arr}" data-arr-eq="${esc(String(id))}"><button type="button" class="boton chico primario" data-arr-b="abrir">${ic('i-hecho')}Arreglar</button></div>`;
     if (i > 0) return `<p>${esc(t.slice(0, i))}</p>${t.slice(i + 1).split('\n').filter((x) => x.trim()).map(moCopiable).join('')}`;
     const m = t.match(/ejecuta:\s*(sudo [^(]+?)\s*(\(|$)/);
@@ -17299,6 +17586,104 @@
     c.value = '';
     if (caja.dataset.arr === 'docker') { aviso('Listo: ya puede usar Docker.'); const z = caja.closest('.mo-orden-err'); const otra = z && z.parentNode && $('[data-mo="docker-otra"]', z.parentNode); if (otra) return otra.click(); }
     caja.innerHTML = `<p class="dc-nota">${ic('i-hecho')}<span>Listo. Vuelve a intentarlo.</span></p>`;
+  }, true);
+
+  // «Instalar Docker» en otro equipo (DISENO §5.35): paquetes de la distribución o el repositorio oficial. Si la cuenta
+  // de ese equipo no puede usar sudo, se avisa de que hace falta instalar el agente de equipo y se instala (con una
+  // cuenta de administrador de ese equipo) o se da la orden para hacerlo allí.
+  const IDK_BOTON = `<button type="button" class="boton chico primario" data-idk="abrir">${ic('i-docker')}Instalar Docker</button>`;
+  function idkCaja(id) { return `<div class="idk" data-idk-eq="${esc(String(id))}">${IDK_BOTON}</div>`; }
+  async function idkAbrir(caja) {
+    caja.innerHTML = '<p class="esqueleto">Mirando ese equipo…</p>';
+    let r;
+    try { r = await api('GET', `/api/equipos/${caja.dataset.idkEq}/docker/estado`); } catch (e) {
+      if (e.estado === 401) return sesionCaducada();
+      if (!caja.isConnected) return;
+      caja.innerHTML = `<p class="nota">${esc(e.message)}</p>${IDK_BOTON}`; return;
+    }
+    if (!caja.isConnected) return;
+    if (r.docker === 'si') { caja.innerHTML = `<p class="dc-nota">${ic('i-hecho')}<span>Ese equipo ya tiene Docker${r.version ? ' ' + esc(r.version) : ''}. Vuelve a intentarlo.</span></p>`; return; }
+    if (r.docker === 'sin_permiso') { caja.innerHTML = moErrorConOrden('El usuario de Crewdeck no puede usar Docker en ese equipo. Crewdeck puede añadirlo al grupo docker con «Arreglar».', caja.dataset.idkEq); return; }
+    if (!r.compatible) { caja.innerHTML = `<p class="nota">Crewdeck sabe instalar Docker en Debian, Ubuntu, Fedora y sus derivadas${r.distro ? `; ese equipo usa ${esc(r.distro)}` : ''}. Instálalo a mano siguiendo la guía de esa distribución.</p>`; return; }
+    const pideClave = r.via === 'ssh' && !r.ayudante && !r.sudo_sin_clave;
+    caja.innerHTML = `<form class="aj-form idk-f" data-idk-f novalidate data-via="${esc(r.via || '')}" data-ayudante="${r.ayudante ? 1 : ''}"><div class="error" role="alert" hidden></div>
+      <fieldset class="us-ops"><legend>De dónde se instala</legend>
+        <label class="dc-fs-op"><input type="radio" name="variante" value="distro" checked><span><b>Paquetes de la distribución</b><small>Recomendado: los mantiene y actualiza la propia distribución${r.distro ? ` (${esc(r.distro)})` : ''}.</small></span></label>
+        ${r.oficial ? `<label class="dc-fs-op"><input type="radio" name="variante" value="oficial"><span><b>Repositorio oficial de Docker</b><small>La versión más nueva. Crewdeck comprueba que la clave de Docker sea la auténtica antes de usarla.</small></span></label>` : ''}
+      </fieldset>
+      <p class="dc-nota aviso">${ic('i-aviso')}<span>Quien pueda usar Docker en ese equipo tiene control total sobre él, como un administrador. Crewdeck añadirá su cuenta de ese equipo al grupo docker.</span></p>
+      ${pideClave ? `<label class="campo">Contraseña de esa cuenta en el equipo<input class="input" name="contrasena" type="password" autocomplete="off"><small>Para usar sudo una vez. Crewdeck no la guarda. Déjala vacía si esa cuenta no la pide.</small></label>` : ''}
+      <div class="acciones"><button type="button" class="boton fantasma chico" data-idk="cancelar">Cancelar</button><button type="submit" class="boton primario chico">${ic('i-docker')}Instalar Docker</button></div></form>`;
+    const f = $('form', caja);
+    ($('input[name=contrasena]', f) || $('input[name=variante]', f)).focus();
+  }
+  // Sin sudo: hace falta el agente de equipo en ese equipo. Se dice antes de instalarlo (respuesta de Axel, §5.35).
+  function idkSinSudo(caja, msg) {
+    caja.innerHTML = `<form class="aj-form idk-f" data-idk-ag novalidate><div class="error" role="alert" hidden></div>
+      <p class="dc-nota aviso">${ic('i-aviso')}<span>${esc(msg)}. Para instalar Docker, Crewdeck instalará en ese equipo su <b>agente de equipo</b>: un servicio que corre como administrador y solo acepta una lista cerrada de órdenes (arrancar, reiniciar o detener contenedores, reiniciar o apagar el equipo e instalar Docker). El equipo seguirá conectado por SSH como hasta ahora.</span></p>
+      <p class="nota chica">Escribe una cuenta de ese equipo que sí pueda usar sudo. Crewdeck no guarda su contraseña.</p>
+      <label class="campo">Cuenta de administrador<input class="input" name="usuario" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+      <label class="campo">Su contraseña<input class="input" name="contrasena" type="password" autocomplete="off"></label>
+      <div class="acciones"><button type="button" class="boton fantasma chico" data-idk="orden">Prefiero hacerlo allí</button><button type="button" class="boton fantasma chico" data-idk="cancelar">Cancelar</button><button type="submit" class="boton primario chico">Instalar el agente y Docker</button></div></form>`;
+    $('input[name=usuario]', caja).focus();
+  }
+  async function idkInstalar(caja, variante, contrasena) {
+    const r = await api('POST', `/api/equipos/${caja.dataset.idkEq}/docker/instalar`, { variante, contrasena });
+    aviso(`Listo: Docker ${r.version || ''} quedó instalado.`.replace('  ', ' '));
+    const z = caja.closest('.mo-orden-err'), otra = z && z.parentNode && $('[data-mo="docker-otra"]', z.parentNode);
+    if (otra) return otra.click();
+    if (caja.isConnected) caja.innerHTML = `<p class="dc-nota">${ic('i-hecho')}<span>Docker instalado. Vuelve a intentarlo.</span></p>`;
+  }
+  document.addEventListener('click', async (ev) => {
+    const b = ev.target.closest && ev.target.closest('[data-idk]');
+    if (!b) return;
+    const caja = b.closest('[data-idk-eq]');
+    if (!caja) return;
+    const q = b.dataset.idk;
+    if (q === 'abrir') return idkAbrir(caja);
+    if (q === 'cancelar') { caja.innerHTML = IDK_BOTON; return $('button', caja).focus(); }
+    if (q === 'orden') {
+      b.disabled = true;
+      try {
+        const r = await api('POST', `/api/equipos/${caja.dataset.idkEq}/ayudante`, {});
+        if (!caja.isConnected) return;
+        caja.innerHTML = `<p class="nota">Abre una terminal en ese equipo con una cuenta de administrador y ejecuta esta orden (vale ${Math.round((r.caduca_en || 900) / 60)} minutos y una sola vez). Instala el agente de equipo y lo une a este equipo de Crewdeck.</p>${moCopiable(r.orden)}
+          <div class="acciones"><button type="button" class="boton chico primario" data-idk="abrir">${ic('i-docker')}Ya está: instalar Docker</button></div>`;
+      } catch (e) { if (e.estado === 401) return sesionCaducada(); b.disabled = false; const f = b.closest('form'); if (f) errorEn(f, e.message); }
+    }
+  });
+  document.addEventListener('submit', async (ev) => {
+    const f = ev.target;
+    if (!f.matches || !(f.matches('[data-idk-f]') || f.matches('[data-idk-ag]'))) return;
+    ev.preventDefault(); ev.stopPropagation();
+    const caja = f.closest('[data-idk-eq]'), E = f.elements;
+    errorEn(f, '');
+    if (f.matches('[data-idk-ag]')) {
+      const usuario = E.usuario.value.trim();
+      if (!usuario) return errorEn(f, 'Escribe la cuenta de administrador de ese equipo');
+      ocupado(f, true, 'Instalando el agente…');
+      try {
+        await api('POST', '/api/equipos/agente/instalar', { host: '-', usuario, contrasena: E.contrasena.value, equipo: Number(caja.dataset.idkEq) });
+        E.contrasena.value = '';
+        ocupado(f, true, 'Instalando Docker… (unos minutos)');
+        await idkInstalar(caja, caja.dataset.variante || 'distro', '');
+      } catch (e) {
+        if (e.estado === 401) return sesionCaducada();
+        if (!f.isConnected) return;
+        ocupado(f, false); E.contrasena.value = ''; errorEn(f, e.message);
+      }
+      return;
+    }
+    const variante = (f.querySelector('input[name=variante]:checked') || {}).value || 'distro', c = E.contrasena;
+    caja.dataset.variante = variante;
+    ocupado(f, true, 'Instalando Docker… (unos minutos)');
+    try { await idkInstalar(caja, variante, c ? c.value : ''); } catch (e) {
+      if (e.estado === 401) return sesionCaducada();
+      if (!f.isConnected) return;
+      if (c) c.value = '';
+      if (e.datos && e.datos.sin_sudo) return idkSinSudo(caja, e.message);
+      ocupado(f, false); errorEn(f, e.message);
+    }
   }, true);
 
   function moFallo(cont, e, reintentar) {

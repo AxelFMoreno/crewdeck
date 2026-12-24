@@ -3039,7 +3039,7 @@ html[data-tema="claro"][data-fondo] body::before{opacity:.35}
 /* Complementos: prueba del buscador (2026-12-24) */
 .co-busq{margin:8px 0 0;padding-left:20px;display:grid;gap:8px;font-size:13px}
 .co-busq li{display:grid;gap:2px}
-.co-busq small{color:var(--texto-2)}
+.co-busq small{color:var(--texto2)}
 /* Docker → Agentes de un contenedor */
 .dk-ag-f{border-top:1px solid var(--borde);padding-top:10px;margin-top:10px}
 .dk-ag-f h4{margin:0 0 6px;font-size:13px}
@@ -3048,3 +3048,28 @@ html[data-tema="claro"][data-fondo] body::before{opacity:.35}
 .ag-niveles legend{font-weight:600;margin-bottom:4px}
 /* Ficha del agente: con Docker son seis pestañas; mejor en dos líneas que escondidas a la derecha */
 .ag-ficha .pestanas{flex-wrap:wrap;overflow:visible;row-gap:0}
+
+/* Desde GitHub o Forgejo (§5.34) */
+.td-cod h2{display:flex;align-items:center;gap:8px;margin:0 0 6px;font-size:17px}
+.td-cod-f{max-width:640px}
+.td-cod-inf{margin-top:14px}
+.td-cod-cab{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.td-cod-cab h3{margin:0 auto 0 0;font-size:16px;word-break:break-all}
+.td-cod-av{list-style:none;margin:10px 0;padding:0;display:grid;gap:8px}
+.td-cod-av li{display:flex;gap:8px;align-items:flex-start;font-size:13px}
+.td-cod-av li .chip{flex:none}
+.td-cod-av small{color:var(--texto3);word-break:break-all}
+.td-cod-yaml{min-height:260px;font-size:12.5px;line-height:1.45;white-space:pre;overflow:auto;tab-size:2}
+.td-cod-inf form{max-width:760px}
+/* Versiones de las apps desde su código (§5.34, fase 2) */
+.td-cod-apps{margin-top:14px}
+.td-ca-lista{list-style:none;margin:10px 0 0;padding:0;display:grid;gap:10px}
+.td-ca{border:1px solid var(--borde);border-radius:10px;padding:10px 12px}
+.td-ca-cab{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center}
+.td-ca-cab>div:first-child{flex:1 1 220px;min-width:0;display:grid;gap:2px}
+.td-ca-cab small{color:var(--texto2);overflow-wrap:anywhere}
+.td-ca-bot{display:flex;flex-wrap:wrap;gap:6px}
+.td-ca-cambios h3{margin:12px 0 4px;font-size:15px}
+.td-ca-diff{margin:6px 0}
+.td-ca-diff summary{cursor:pointer;font-size:13px;overflow-wrap:anywhere}
+.td-ca-diff pre{max-height:320px;overflow:auto;font-size:12px;background:var(--tarjeta2);border-radius:8px;padding:8px;white-space:pre}

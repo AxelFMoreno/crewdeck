@@ -53,7 +53,7 @@ pub(crate) async fn fijar_digest(imagen: &str) -> Result<String, String> {
 }
 
 /// `registro/repo:etiqueta` → `registro/repo` (sin confundir el puerto de un registro con una etiqueta).
-fn repo_de(imagen: &str) -> String {
+pub(crate) fn repo_de(imagen: &str) -> String {
     let sin_digest = imagen.split('@').next().unwrap_or(imagen);
     match sin_digest.rsplit_once(':') {
         Some((r, t)) if !t.contains('/') => r.to_string(),
@@ -1222,6 +1222,11 @@ pub(crate) async fn actualizar_interno(e: &Estado, nombre: &str, nuevo_compose: 
     };
     let mut salida = compose(&d, &nombre, "compose.yaml", &["pull", "--quiet", "--ignore-buildable"], 15 * 60).await.map_err(|m| deshacer(error(StatusCode::BAD_GATEWAY, &m)))?;
     salida += "\n";
+    // Lo que se construye (apps desde su código), con su tiempo: `up` solo espera cinco minutos.
+    if nuevo_compose.is_some_and(|t| t.contains("\"build\"") || t.contains("build:")) {
+        salida += &compose(&d, &nombre, "compose.yaml", &["build"], 30 * 60).await.map_err(|m| deshacer(fallo_compose(m, StatusCode::BAD_GATEWAY)))?;
+        salida += "\n";
+    }
     salida += &compose(&d, &nombre, "compose.yaml", &["up", "--detach", "--remove-orphans"], 5 * 60).await.map_err(|m| deshacer(fallo_compose(m, StatusCode::CONFLICT)))?;
     let despues = contenedores_de(&todos().await.unwrap_or_default(), &nombre);
     let cambiados: Vec<String> = guardadas
@@ -1253,6 +1258,7 @@ pub async fn volver_proyecto(State(e): State<Estado>, h: HeaderMap, Path(nombre)
     let salida = compose(&d, &nombre, "compose.yaml", &["up", "--detach", "--remove-orphans", "--pull", "never"], 5 * 60).await.map_err(|m| fallo_compose(m, StatusCode::CONFLICT))?;
     // Ya se volvió: no se puede «volver» dos veces a lo mismo.
     let _ = std::fs::remove_file(d.join("anterior.json"));
+    crate::codigo_versiones::al_volver(&e, &nombre);
     Ok(Json(json!({ "ok": true, "compose_restaurado": anterior["compose"].is_string(), "salida": salida })))
 }
 

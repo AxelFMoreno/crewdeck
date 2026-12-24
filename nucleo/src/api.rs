@@ -162,6 +162,12 @@ pub fn rutas(e: Estado) -> Router {
         .route("/api/usuarios", get(crate::usuarios::lista).post(crate::usuarios::crear))
         .route("/api/usuarios/{id}", put(crate::usuarios::cambiar).delete(crate::usuarios::quitar))
         .route("/api/tienda/tiendas", get(crate::tienda::lista_tiendas).post(crate::tienda::agregar))
+        .route("/api/tienda/codigo/analizar", post(crate::codigo::pedir_analisis))
+        .route("/api/tienda/codigo/instalar", post(crate::codigo::instalar))
+        .route("/api/tienda/codigo/apps", get(crate::codigo_versiones::lista))
+        .route("/api/tienda/codigo/apps/{proyecto}/revisar", post(crate::codigo_versiones::revisar))
+        .route("/api/tienda/codigo/apps/{proyecto}/actualizar", post(crate::codigo_versiones::actualizar))
+        .route("/api/tienda/equipo/{id}", get(crate::tienda_equipos::ver))
         .route("/api/tienda/tiendas/{id}", delete(crate::tienda::quitar))
         .route("/api/tienda/tiendas/{id}/actualizar", post(crate::tienda::actualizar))
         .route("/api/tienda/tiendas/{id}/clave", post(crate::tienda::aceptar_clave))
@@ -368,6 +374,9 @@ pub fn rutas(e: Estado) -> Router {
         .route("/api/equipos/{id}", axum::routing::delete(crate::equipos::quitar))
         .route("/api/equipos/{id}/probar", post(crate::equipos::probar))
         .route("/api/equipos/{id}/arreglar", post(crate::equipos::arreglar))
+        .route("/api/equipos/{id}/docker/estado", get(crate::equipos::docker_estado))
+        .route("/api/equipos/{id}/docker/instalar", post(crate::equipos::docker_instalar))
+        .route("/api/equipos/{id}/ayudante", post(crate::equipos::ayudante))
         .route("/api/equipos/{id}/terminal", get(crate::equipos::terminal))
         .route("/api/terminal/pase", get(crate::terminal::que_pide).post(crate::terminal::pase))
         .route("/api/docker/contenedores/{id}/terminal", get(crate::terminal::contenedor))
@@ -1353,6 +1362,7 @@ pub fn al_arrancar(e: Estado) {
     // Nada de esto existe en un teléfono: Docker, SMART, UPS, WireGuard ni libvirt.
     if !crate::plataforma::es_android() {
         crate::tienda::al_arrancar(e.clone());
+        crate::codigo_versiones::al_arrancar(e.clone());
         crate::salud::al_arrancar(e.clone());
         crate::ups::al_arrancar(e.clone());
         crate::vpn::al_arrancar(e.clone());

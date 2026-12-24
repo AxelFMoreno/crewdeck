@@ -25,7 +25,7 @@ use std::path::{Path as Ruta, PathBuf};
 use std::time::Duration;
 use yaml_rust2::{Yaml, YamlLoader};
 
-const ARCHIVO_EXTRA: &str = "tienda.json";
+pub(crate) const ARCHIVO_EXTRA: &str = "tienda.json";
 const IDIOMAS: [&str; 6] = ["es_ES", "es_es", "es_MX", "en_US", "en_us", "en_GB"];
 /// Carpetas del equipo que nunca se aceptan como carpeta de datos de las apps.
 const PROHIBIDAS: [&str; 12] = ["/", "/etc", "/usr", "/bin", "/sbin", "/lib", "/boot", "/proc", "/sys", "/dev", "/root", "/var/lib/crewdeck"];
@@ -157,7 +157,7 @@ pub fn leer_compose(texto: &str) -> Result<Value, String> {
 }
 
 /// Texto en el idioma de la persona (español si hay; si no, inglés; si no, el primero).
-fn texto(v: &Value) -> Option<String> {
+pub(crate) fn texto(v: &Value) -> Option<String> {
     match v {
         Value::String(s) => Some(s.clone()),
         Value::Object(m) => IDIOMAS.iter().find_map(|i| m.get(*i).and_then(|x| x.as_str())).or_else(|| m.values().find_map(|x| x.as_str())).map(|s| s.trim().to_string()),
@@ -166,7 +166,7 @@ fn texto(v: &Value) -> Option<String> {
 }
 
 /// Huella del compose de la tienda: si cambia, hay una actualización.
-fn huella(texto: &str) -> String {
+pub(crate) fn huella(texto: &str) -> String {
     use sha2::{Digest, Sha256};
     hex::encode(Sha256::digest(texto.as_bytes()))[..16].to_string()
 }
@@ -392,7 +392,7 @@ fn rel_app(e: &Estado, tid: i64, app: &str, archivo: &str) -> String {
 }
 
 /// El compose de una app, solo si la firma lo cubre.
-fn leer_compose_app(e: &Estado, tid: i64, app: &str) -> R<String> {
+pub(crate) fn leer_compose_app(e: &Estado, tid: i64, app: &str) -> R<String> {
     let d = archivo_app(e, tid, app)?;
     let permit = permitidos(e, tid).map_err(|m| error(StatusCode::CONFLICT, &m))?;
     let b = leer_de_tienda(&d.join("docker-compose.yml")).map_err(|_| error(StatusCode::NOT_FOUND, "No se pudo leer la app"))?;
@@ -411,7 +411,7 @@ fn app_valida(n: &str) -> bool {
     !n.is_empty() && n.len() <= 80 && !n.starts_with('.') && n.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
 }
 
-fn resumen_app(carpeta: &str, v: &Value, icono: bool) -> Value {
+pub(crate) fn resumen_app(carpeta: &str, v: &Value, icono: bool) -> Value {
     let x = &v["x-casaos"];
     json!({
         "app": carpeta,
@@ -590,7 +590,7 @@ fn tiendas(e: &Estado) -> Vec<Value> {
     v
 }
 
-fn tienda(e: &Estado, id: i64) -> R<Value> {
+pub(crate) fn tienda(e: &Estado, id: i64) -> R<Value> {
     tiendas(e).into_iter().find(|t| t["id"] == id).ok_or_else(|| error(StatusCode::NOT_FOUND, "Esa tienda no existe"))
 }
 
@@ -736,7 +736,7 @@ fn arquitectura() -> &'static str {
     }
 }
 
-fn compatible(a: &Value) -> bool {
+pub(crate) fn compatible(a: &Value) -> bool {
     a["arquitecturas"].as_array().is_none_or(|l| l.is_empty() || l.iter().any(|x| x.as_str() == Some(arquitectura())))
 }
 
@@ -827,7 +827,7 @@ pub async fn icono(State(e): State<Estado>, h: HeaderMap, Path((tid, app)): Path
 // ---------- Detalle: puertos, carpetas y permisos ----------
 
 /// Puertos en uso en el equipo (cualquier dirección), para avisar antes de instalar.
-async fn ocupados() -> HashSet<u16> {
+pub(crate) async fn ocupados() -> HashSet<u16> {
     let mut s: HashSet<u16> = HashSet::new();
     if let Ok(Ok(o)) = tokio::time::timeout(Duration::from_secs(10), tokio::process::Command::new("ss").args(["-ltnuH"]).output()).await {
         for v in crate::red::analizar_ss(&String::from_utf8_lossy(&o.stdout)) {
@@ -841,7 +841,7 @@ async fn ocupados() -> HashSet<u16> {
 }
 
 /// (publicado, interno, protocolo) de una entrada de `ports` (sintaxis corta o larga).
-fn puerto(p: &Value) -> Option<(Option<String>, String, String)> {
+pub(crate) fn puerto(p: &Value) -> Option<(Option<String>, String, String)> {
     if let Some(o) = p.as_object() {
         let interno = o.get("target").map(|t| t.to_string().trim_matches('"').to_string())?;
         let publicado = o.get("published").map(|t| t.to_string().trim_matches('"').to_string()).filter(|s| !s.is_empty() && s != "null");
@@ -858,7 +858,7 @@ fn puerto(p: &Value) -> Option<(Option<String>, String, String)> {
 }
 
 /// (origen en el equipo o volumen, destino, es_carpeta_del_equipo) de una entrada de `volumes`.
-fn volumen(v: &Value) -> Option<(String, String, bool)> {
+pub(crate) fn volumen(v: &Value) -> Option<(String, String, bool)> {
     if let Some(o) = v.as_object() {
         let origen = o.get("source")?.as_str()?.to_string();
         let destino = o.get("target")?.as_str()?.to_string();
@@ -869,7 +869,8 @@ fn volumen(v: &Value) -> Option<(String, String, bool)> {
     if partes.len() < 2 {
         return None;
     }
-    Some((partes[0].into(), partes[1].into(), partes[0].starts_with('/') || partes[0].starts_with('.') || partes[0].starts_with('$')))
+    // `~/x` también es una carpeta del equipo (compose lo cambia por el HOME de quien lo lanza).
+    Some((partes[0].into(), partes[1].into(), partes[0].starts_with('/') || partes[0].starts_with('.') || partes[0].starts_with('$') || partes[0].starts_with('~')))
 }
 
 fn es_de_datos(origen: &str) -> bool {
@@ -881,26 +882,98 @@ fn es_de_datos(origen: &str) -> bool {
 pub(crate) struct Lugar {
     pub datos: PathBuf,
     pub proyecto: PathBuf,
+    /// En otro equipo (§5.35): lo que ese equipo dijo de cada ruta. None = este servidor (se mira el disco).
+    pub remoto: Option<Remoto>,
+}
+
+/// Otro equipo: su HOME y, por ruta pedida (limpia, sin `.` ni `..`), su ruta real allí (`readlink -m`) y si existe.
+pub(crate) struct Remoto {
+    pub home: PathBuf,
+    pub rutas: HashMap<String, (PathBuf, bool)>,
 }
 
 impl Lugar {
     pub(crate) fn de(e: &Estado, nombre: &str) -> Self {
-        Lugar { datos: e.0.config.datos.clone(), proyecto: crate::docker::dir_proyectos(e).join(nombre) }
+        Lugar { datos: e.0.config.datos.clone(), proyecto: crate::docker::dir_proyectos(e).join(nombre), remoto: None }
     }
+
+    /// La ruta real (enlaces resueltos) en el equipo donde se instala.
+    fn real(&self, p: &Ruta) -> PathBuf {
+        match &self.remoto {
+            None => ruta_real(p),
+            Some(r) => {
+                let l = limpia(p);
+                r.rutas.get(&*l.to_string_lossy()).map(|x| x.0.clone()).unwrap_or(l)
+            }
+        }
+    }
+
+    /// Si la ruta existe en el equipo donde se instala.
+    pub(crate) fn existe(&self, p: &str) -> bool {
+        match &self.remoto {
+            None => Ruta::new(p).exists(),
+            Some(r) => r.rutas.get(&*limpia(Ruta::new(p)).to_string_lossy()).is_some_and(|x| x.1),
+        }
+    }
+
+    /// El HOME de quien lanza compose: el usuario `crewdeck` (su HOME es la carpeta de datos) o el del otro equipo.
+    fn home(&self) -> &Ruta {
+        self.remoto.as_ref().map(|r| r.home.as_path()).unwrap_or(&self.datos)
+    }
+}
+
+/// Quita `.` y `..` sin mirar el disco.
+pub(crate) fn limpia(p: &Ruta) -> PathBuf {
+    let mut l = PathBuf::from("/");
+    for c in p.components() {
+        match c {
+            std::path::Component::ParentDir => {
+                l.pop();
+            }
+            std::path::Component::Normal(x) => l.push(x),
+            _ => {}
+        }
+    }
+    l
+}
+
+/// Rutas del equipo que pide el compose (montajes, dispositivos, archivos), ya limpias: para preguntarle al otro equipo
+/// cuáles existen y adónde llevan de verdad.
+pub(crate) fn rutas_pedidas(c: &Value, l: &Lugar) -> Vec<String> {
+    let mut v: Vec<String> = vec![l.proyecto.to_string_lossy().into(), l.datos.to_string_lossy().into()];
+    let mut poner = |o: &str| {
+        if let Some(p) = ruta_equipo(o, l) {
+            v.push(p.to_string_lossy().into());
+        }
+    };
+    for (_, s) in c["services"].as_object().into_iter().flatten() {
+        for x in s["volumes"].as_array().into_iter().flatten() {
+            if let Some((origen, _, true)) = volumen(x) {
+                poner(&origen);
+            }
+        }
+        for d in s["devices"].as_array().into_iter().flatten() {
+            if let Some(o) = d.as_str().map(|s| s.split(':').next().unwrap_or(s).to_string()).or_else(|| d["source"].as_str().map(String::from)) {
+                poner(&o);
+            }
+        }
+    }
+    for (_, _, f) in archivos_pedidos(c) {
+        poner(&f);
+    }
+    for (_, d) in volumenes_de_equipo(c) {
+        if let Some(d) = d {
+            poner(&d);
+        }
+    }
+    v.sort();
+    v.dedup();
+    v
 }
 
 /// Quita `.` y `..` sin tocar el disco y resuelve los enlaces de la parte que ya existe.
 fn ruta_real(p: &Ruta) -> PathBuf {
-    let mut limpia = PathBuf::from("/");
-    for c in p.components() {
-        match c {
-            std::path::Component::ParentDir => {
-                limpia.pop();
-            }
-            std::path::Component::Normal(x) => limpia.push(x),
-            _ => {}
-        }
-    }
+    let limpia = limpia(p);
     // El tramo más largo que existe, con sus enlaces resueltos, y el resto tal cual.
     let mut base = limpia.clone();
     let mut resto = vec![];
@@ -929,18 +1002,18 @@ fn ruta_equipo(origen: &str, l: &Lugar) -> Option<PathBuf> {
     } else if o == "." || o == ".." || o.starts_with("./") || o.starts_with("../") {
         l.proyecto.join(o)
     } else if o == "~" || o.starts_with("~/") {
-        l.datos.join(o.trim_start_matches('~').trim_start_matches('/'))
+        l.home().join(o.trim_start_matches('~').trim_start_matches('/'))
     } else {
         return None;
     };
-    Some(ruta_real(&p))
+    Some(l.real(&p))
 }
 
 /// Si la ruta (ya resuelta) deja ver la carpeta de datos de Crewdeck: es ella, está dentro o la contiene.
 /// La carpeta del propio proyecto (dentro de la de datos) sí se puede usar.
 fn alcanza_datos(p: &Ruta, l: &Lugar) -> bool {
-    let datos = ruta_real(&l.datos);
-    let proyecto = ruta_real(&l.proyecto);
+    let datos = l.real(&l.datos);
+    let proyecto = l.real(&l.proyecto);
     if p.starts_with(&proyecto) {
         return false;
     }
@@ -1012,7 +1085,7 @@ fn claves_no_admitidas(c: &Value) -> Vec<String> {
     v
 }
 
-fn bloqueos(c: &Value, l: &Lugar) -> Vec<String> {
+pub(crate) fn bloqueos(c: &Value, l: &Lugar) -> Vec<String> {
     let mut v = claves_no_admitidas(c);
     let mut mirar = |de: &str, origen: &str| {
         if origen.contains('$') {
@@ -1042,10 +1115,10 @@ fn bloqueos(c: &Value, l: &Lugar) -> Vec<String> {
 }
 
 /// Lo que la app pide y conviene mirar antes de instalarla.
-fn riesgos(c: &Value, l: &Lugar) -> Vec<Value> {
+pub(crate) fn riesgos(c: &Value, l: &Lugar) -> Vec<Value> {
     let mut v = vec![];
     for (n, que, f) in archivos_pedidos(c) {
-        let fuera = ruta_equipo(&f, l).is_none_or(|p| !p.starts_with(ruta_real(&l.proyecto)));
+        let fuera = ruta_equipo(&f, l).is_none_or(|p| !p.starts_with(l.real(&l.proyecto)));
         let texto = match que {
             "build" => format!("Construye su imagen desde código ({f}), en vez de bajarla hecha"),
             _ if fuera => format!("Lee un archivo del equipo fuera de su carpeta ({que}: {f})"),
@@ -1085,7 +1158,7 @@ fn riesgos(c: &Value, l: &Lugar) -> Vec<Value> {
         }
         if let Some(d) = s["devices"].as_array().filter(|a| !a.is_empty()) {
             // Solo los que hay en este equipo: los demás se omiten al instalar.
-            let l: Vec<String> = d.iter().filter_map(|x| x.as_str().map(|s| s.split(':').next().unwrap_or(s).to_string()).or_else(|| x["source"].as_str().map(String::from))).filter(|o| Ruta::new(o).exists()).collect();
+            let l: Vec<String> = d.iter().filter_map(|x| x.as_str().map(|s| s.split(':').next().unwrap_or(s).to_string()).or_else(|| x["source"].as_str().map(String::from))).filter(|o| l.existe(o)).collect();
             if !l.is_empty() {
                 r("dispositivos", format!("Accede a dispositivos: {}", l.join(", ")));
             }
@@ -1097,9 +1170,9 @@ fn riesgos(c: &Value, l: &Lugar) -> Vec<Value> {
                 r("docker", "Controla Docker (equivale a control total del equipo)".into());
             } else if ruta.as_deref().is_some_and(|p| alcanza_datos(p, l)) {
                 r("bloqueado", format!("Pide la carpeta de datos de Crewdeck ({origen}): no se puede instalar"));
-            } else if carpeta && !es_de_datos(&origen) && origen.starts_with('/') && Ruta::new(&origen).exists() {
+            } else if carpeta && !es_de_datos(&origen) && origen.starts_with('/') && l.existe(&origen) {
                 r("carpeta", format!("Ve una carpeta del equipo: {origen}"));
-            } else if let Some(p) = ruta.filter(|p| !origen.starts_with('/') && !p.starts_with(ruta_real(&l.proyecto))) {
+            } else if let Some(p) = ruta.filter(|p| !origen.starts_with('/') && !p.starts_with(l.real(&l.proyecto))) {
                 r("carpeta", format!("Ve una carpeta fuera de su proyecto: {}", p.display()));
             }
         }
@@ -1111,7 +1184,7 @@ fn descripciones(s: &Value, clave: &str) -> HashMap<String, String> {
     s["x-casaos"][clave].as_array().into_iter().flatten().filter_map(|x| Some((x["container"].as_str().map(String::from).or_else(|| x["container"].as_i64().map(|n| n.to_string()))?, texto(&x["description"])?))).collect()
 }
 
-fn base_sugerida() -> Vec<Value> {
+pub(crate) fn base_sugerida() -> Vec<Value> {
     let mut v: Vec<Value> = std::fs::read_to_string("/proc/mounts")
         .unwrap_or_default()
         .lines()
@@ -1183,7 +1256,7 @@ pub async fn detalle(State(e): State<Estado>, h: HeaderMap, Path((tid, app)): Pa
     Ok(Json(r))
 }
 
-fn nombre_proyecto(c: &Value, app: &str) -> String {
+pub(crate) fn nombre_proyecto(c: &Value, app: &str) -> String {
     let n = c["name"].as_str().map(String::from).unwrap_or_else(|| app.to_lowercase());
     let n: String = n.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' }).collect();
     let n = n.trim_start_matches(|c: char| !c.is_ascii_alphanumeric()).to_string();
@@ -1195,35 +1268,38 @@ fn nombre_proyecto(c: &Value, app: &str) -> String {
 #[derive(Deserialize)]
 pub struct Instalar {
     /// Donde van los datos (lo que en CasaOS es /DATA).
-    base_datos: String,
+    pub(crate) base_datos: String,
     /// Puerto interno → puerto del equipo (los que no estén, se quedan como vienen).
     #[serde(default)]
-    puertos: HashMap<String, u16>,
+    pub(crate) puertos: HashMap<String, u16>,
     /// Necesario si la app pide permisos delicados (`riesgos`).
     #[serde(default)]
-    acepto_riesgos: bool,
+    pub(crate) acepto_riesgos: bool,
     /// Si la app pide algo que el portero de Docker solo deja con autorización (GPU, red del equipo, privilegios…).
     #[serde(default)]
-    mi_contrasena: String,
+    pub(crate) mi_contrasena: String,
     #[serde(default)]
-    codigo: String,
+    pub(crate) codigo: String,
     /// El código del portero (TOTP propio del ayudante): ver `portero::conceder`.
     #[serde(default)]
-    codigo_portero: String,
+    pub(crate) codigo_portero: String,
+    /// Otro equipo vinculado (§5.35); 0 o sin poner = este servidor.
+    #[serde(default)]
+    pub(crate) equipo: i64,
 }
 
 /// Riesgos que el portero de Docker solo deja pasar con la autorización del administrador.
 const RIESGOS_PORTERO: [&str; 7] = ["privileged", "red_equipo", "procesos", "permisos", "dispositivos", "seguridad", "equipo"];
 
 /// Los textos de los riesgos que dan root en la práctica (los del portero y Docker): piden la contraseña otra vez.
-fn delicados(r: &[Value]) -> Vec<String> {
+pub(crate) fn delicados(r: &[Value]) -> Vec<String> {
     r.iter().filter(|x| RIESGOS_PORTERO.contains(&x["tipo"].as_str().unwrap_or("")) || x["tipo"] == "docker").filter_map(|x| x["texto"].as_str().map(String::from)).collect()
 }
 
 /// Contraseña (y código) otra vez si hay algo delicado o si ya se mandó (el portero la pidió con un 403 `pide`), y,
 /// con el ayudante y el código del portero, el portero aprueba lo que acaba de rechazar de ese proyecto. Se comprueba
 /// una sola vez: el código del segundo factor no vale dos veces.
-async fn reautenticar(e: &Estado, ip: std::net::IpAddr, yo: &crate::datos::Usuario, proyecto: &str, especiales: &[String], contrasena: &str, codigo: &str, codigo_portero: &str, motivo: &str) -> R<()> {
+pub(crate) async fn reautenticar(e: &Estado, ip: std::net::IpAddr, yo: &crate::datos::Usuario, proyecto: &str, especiales: &[String], contrasena: &str, codigo: &str, codigo_portero: &str, motivo: &str) -> R<()> {
     if especiales.is_empty() && contrasena.is_empty() {
         return Ok(());
     }
@@ -1244,7 +1320,7 @@ async fn reautenticar(e: &Estado, ip: std::net::IpAddr, yo: &crate::datos::Usuar
     Ok(())
 }
 
-fn base_valida(b: &str) -> bool {
+pub(crate) fn base_valida(b: &str) -> bool {
     let p = Ruta::new(b);
     let limpia = if b.trim_end_matches('/').is_empty() { "/" } else { b.trim_end_matches('/') };
     p.is_absolute()
@@ -1284,6 +1360,12 @@ fn sustituir(v: &mut Value, vars: &[(&str, String)], base: &str) {
 
 /// Adapta el compose de la tienda a este equipo. Devuelve el compose y avisos de lo que se cambió.
 fn adaptar(c: &Value, nombre: &str, tid: i64, app: &str, p: &Instalar, ids: (u32, u32)) -> (Value, Vec<String>) {
+    adaptar_en(c, nombre, tid, app, p, ids, &zona_horaria(), &|o: &str| Ruta::new(o).exists())
+}
+
+/// `adaptar` para un equipo concreto: sus ids, su zona horaria y qué rutas existen allí.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn adaptar_en(c: &Value, nombre: &str, tid: i64, app: &str, p: &Instalar, ids: (u32, u32), zona: &str, existe: &dyn Fn(&str) -> bool) -> (Value, Vec<String>) {
     let mut c = c.clone();
     let mut avisos = vec![];
     let x = c["x-casaos"].clone();
@@ -1291,7 +1373,7 @@ fn adaptar(c: &Value, nombre: &str, tid: i64, app: &str, p: &Instalar, ids: (u32
         m.remove("x-casaos");
         m.insert("name".into(), json!(nombre));
     }
-    let vars = [("AppID", nombre.to_string()), ("PUID", ids.0.to_string()), ("PGID", ids.1.to_string()), ("TZ", zona_horaria())];
+    let vars = [("AppID", nombre.to_string()), ("PUID", ids.0.to_string()), ("PGID", ids.1.to_string()), ("TZ", zona.to_string())];
     let base = p.base_datos.trim_end_matches('/').to_string();
     for (_, s) in c["services"].as_object_mut().into_iter().flatten() {
         if let Some(m) = s.as_object_mut() {
@@ -1314,7 +1396,7 @@ fn adaptar(c: &Value, nombre: &str, tid: i64, app: &str, p: &Instalar, ids: (u32
         if let Some(l) = s.get_mut("devices").and_then(|v| v.as_array_mut()) {
             l.retain(|d| {
                 let origen = d.as_str().map(|s| s.split(':').next().unwrap_or(s).to_string()).or_else(|| d["source"].as_str().map(String::from)).unwrap_or_default();
-                let hay = Ruta::new(&origen).exists();
+                let hay = existe(&origen);
                 if !hay {
                     avisos.push(format!("Se omitió el dispositivo {origen} (no existe en este equipo)"));
                 }
@@ -1334,7 +1416,7 @@ fn adaptar(c: &Value, nombre: &str, tid: i64, app: &str, p: &Instalar, ids: (u32
                     }
                     return true;
                 }
-                let hay = Ruta::new(&origen).exists();
+                let hay = existe(&origen);
                 if !hay {
                     avisos.push(format!("Se omitió la carpeta {origen} (no existe en este equipo)"));
                 }
@@ -1366,7 +1448,7 @@ pub(crate) fn delicado_para_admin(texto: &str, l: &Lugar) -> Vec<String> {
             let Some((origen, _, true)) = volumen(x) else { continue };
             let Some(p) = ruta_equipo(&origen, l) else { continue };
             // Lo de dentro del propio proyecto (`./html`, `./config`) no es del sistema aunque viva en la carpeta de datos.
-            if p.starts_with(ruta_real(&l.proyecto)) {
+            if p.starts_with(l.real(&l.proyecto)) {
                 continue;
             }
             let p = p.to_string_lossy().to_string();
@@ -1378,12 +1460,25 @@ pub(crate) fn delicado_para_admin(texto: &str, l: &Lugar) -> Vec<String> {
     v
 }
 
-fn rechazar_bloqueos(compose: &Value, l: &Lugar) -> R<()> {
+pub(crate) fn rechazar_bloqueos(compose: &Value, l: &Lugar) -> R<()> {
     let b = bloqueos(compose, l);
     if b.is_empty() {
         return Ok(());
     }
     Err(crate::api::Error(StatusCode::FORBIDDEN, format!("Esta app no se puede instalar: {}", b.join("; ")), Some(json!({ "bloqueos": b }))))
+}
+
+/// Para las apps desde su código (§5.34): lo mismo que una app de la tienda (variables, /DATA, puertos, carpetas).
+pub(crate) fn adaptar_codigo(c: &Value, nombre: &str, app: &str, base_datos: &str) -> (Value, Vec<String>) {
+    let p = Instalar { base_datos: base_datos.into(), puertos: HashMap::new(), acepto_riesgos: true, mi_contrasena: String::new(), codigo: String::new(), codigo_portero: String::new(), equipo: 0 };
+    adaptar(c, nombre, 0, app, &p, ids_crewdeck())
+}
+
+/// `adaptar_codigo` para otro equipo: sus ids, su zona horaria y qué rutas existen allí.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn adaptar_codigo_en(c: &Value, nombre: &str, app: &str, base_datos: &str, ids: (u32, u32), zona: &str, existe: &dyn Fn(&str) -> bool) -> (Value, Vec<String>) {
+    let p = Instalar { base_datos: base_datos.into(), puertos: HashMap::new(), acepto_riesgos: true, mi_contrasena: String::new(), codigo: String::new(), codigo_portero: String::new(), equipo: 0 };
+    adaptar_en(c, nombre, 0, app, &p, ids, zona, existe)
 }
 
 fn ids_crewdeck() -> (u32, u32) {
@@ -1395,6 +1490,9 @@ pub async fn instalar(State(e): State<Estado>, axum::extract::ConnectInfo(dir): 
     let yo = admin(&e, &h)?;
     if !base_valida(&p.base_datos) {
         return Err(error(StatusCode::BAD_REQUEST, "Carpeta de datos no válida (ruta completa, fuera de las carpetas del sistema)"));
+    }
+    if p.equipo != 0 {
+        return crate::tienda_equipos::instalar(&e, dir.ip(), &yo, tid, &app, &p).await;
     }
     let t = leer_compose_app(&e, tid, &app)?;
     let c = leer_compose(&t).map_err(|m| error(StatusCode::UNPROCESSABLE_ENTITY, &m))?;
@@ -1473,7 +1571,7 @@ pub(crate) async fn preparar_para_agente(e: &Estado, tid: i64, app: &str) -> Res
         return Err(format!("Esta app pide permisos delicados ({}): que la instale el usuario desde la tienda", que.join("; ")));
     }
     let base = base_sugerida().first().and_then(|b| b["ruta"].as_str().map(String::from)).unwrap_or_else(|| "/srv/crewdeck".into());
-    let p = Instalar { base_datos: base.clone(), puertos: HashMap::new(), acepto_riesgos: false, mi_contrasena: String::new(), codigo: String::new(), codigo_portero: String::new() };
+    let p = Instalar { base_datos: base.clone(), puertos: HashMap::new(), acepto_riesgos: false, mi_contrasena: String::new(), codigo: String::new(), codigo_portero: String::new(), equipo: 0 };
     let (compose, _) = adaptar(&c, &nombre, tid, app, &p, ids_crewdeck());
     rechazar_bloqueos(&compose, &lugar).map_err(|x| x.1)?;
     if !riesgos(&compose, &lugar).is_empty() {
@@ -1552,7 +1650,7 @@ pub async fn actualizar_app(State(e): State<Estado>, axum::extract::ConnectInfo(
     let actual_txt = std::fs::read_to_string(dir.join("compose.yaml")).unwrap_or_default();
     let actual: Value = serde_json::from_str(&actual_txt).or_else(|_| leer_compose(&actual_txt)).unwrap_or(Value::Null);
     let base = datos["base_datos"].as_str().unwrap_or("/srv/crewdeck").to_string();
-    let inst = Instalar { base_datos: base, puertos: puertos_instalados(&actual), acepto_riesgos: true, mi_contrasena: String::new(), codigo: String::new(), codigo_portero: String::new() };
+    let inst = Instalar { base_datos: base, puertos: puertos_instalados(&actual), acepto_riesgos: true, mi_contrasena: String::new(), codigo: String::new(), codigo_portero: String::new(), equipo: 0 };
     let (mut compose, avisos) = adaptar(&c, &proyecto, tid, &app, &inst, ids_crewdeck());
     rechazar_bloqueos(&compose, &lugar)?;
     // Imágenes: la misma referencia que ya había conserva su digest; las que cambian se resuelven y se enseñan antes.
@@ -1606,10 +1704,14 @@ fn imagenes_que_cambian(antes: &Value, ahora: &Value) -> Vec<Value> {
 
 /// Pone cada imagen del compose por su digest: si la tienda ya lo trae (`imagen@sha256:…`) se deja; si no, se baja y
 /// se fija el que tiene ahora. Devuelve servicio → referencia fijada.
-async fn fijar_imagenes(compose: &mut Value) -> R<Value> {
+pub(crate) async fn fijar_imagenes(compose: &mut Value) -> R<Value> {
     let mut m = Map::new();
     let Some(servicios) = compose["services"].as_object_mut() else { return Ok(Value::Object(m)) };
     for (n, s) in servicios.iter_mut() {
+        // Las que se construyen aquí (`build:`) no están en ningún registro: se quedan con su nombre local.
+        if !s["build"].is_null() {
+            continue;
+        }
         let Some(img) = s["image"].as_str().map(String::from) else { continue };
         let fija = if digest_de(&img).is_some() { img } else { crate::docker::fijar_digest(&img).await.map_err(|x| error(StatusCode::BAD_GATEWAY, &format!("No se pudo bajar la imagen {img}: {x}")))? };
         s["image"] = json!(fija);
@@ -1619,7 +1721,7 @@ async fn fijar_imagenes(compose: &mut Value) -> R<Value> {
 }
 
 /// `repo[:etiqueta]@sha256:<64 hex>` → el digest.
-fn digest_de(img: &str) -> Option<&str> {
+pub(crate) fn digest_de(img: &str) -> Option<&str> {
     let (_, d) = img.rsplit_once('@')?;
     let h = d.strip_prefix("sha256:")?;
     (h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit())).then_some(d)
@@ -1717,12 +1819,12 @@ mod pruebas {
     }
 
     fn lugar() -> Lugar {
-        Lugar { datos: "/var/lib/crewdeck-prueba".into(), proyecto: "/var/lib/crewdeck-prueba/compose/app".into() }
+        Lugar { datos: "/var/lib/crewdeck-prueba".into(), proyecto: "/var/lib/crewdeck-prueba/compose/app".into(), remoto: None }
     }
 
     #[test]
     fn carpeta_del_propio_proyecto_no_es_delicada() {
-        let l = Lugar { datos: "/var/lib/crewdeck".into(), proyecto: "/var/lib/crewdeck/compose/app".into() };
+        let l = Lugar { datos: "/var/lib/crewdeck".into(), proyecto: "/var/lib/crewdeck/compose/app".into(), remoto: None };
         assert!(delicado_para_admin("services:\n  a:\n    image: x\n    volumes: [\"./html:/www:ro\"]\n", &l).is_empty());
         assert!(!delicado_para_admin("services:\n  a:\n    image: x\n    volumes: [\"../../secretos:/s\"]\n", &l).is_empty());
     }
@@ -1752,7 +1854,7 @@ mod pruebas {
     #[test]
     fn adapta() {
         let c = leer_compose(JELLY).unwrap();
-        let p = Instalar { base_datos: "/mnt/crewdeck/datos".into(), puertos: HashMap::from([("8096".into(), 18096)]), acepto_riesgos: true, mi_contrasena: String::new(), codigo: String::new(), codigo_portero: String::new() };
+        let p = Instalar { base_datos: "/mnt/crewdeck/datos".into(), puertos: HashMap::from([("8096".into(), 18096)]), acepto_riesgos: true, mi_contrasena: String::new(), codigo: String::new(), codigo_portero: String::new(), equipo: 0 };
         let (a, avisos) = adaptar(&c, "jellyfin", 1, "Jellyfin", &p, (999, 998));
         let s = &a["services"]["jellyfin"];
         assert_eq!(s["volumes"][0]["source"], "/mnt/crewdeck/datos/AppData/jellyfin/config");
@@ -1854,7 +1956,7 @@ mod pruebas {
 
     #[test]
     fn include_y_extends_no_se_admiten() {
-        let l = Lugar { datos: PathBuf::from("/var/lib/crewdeck"), proyecto: PathBuf::from("/var/lib/crewdeck/compose/eco") };
+        let l = Lugar { datos: PathBuf::from("/var/lib/crewdeck"), proyecto: PathBuf::from("/var/lib/crewdeck/compose/eco"), remoto: None };
         let c = leer_compose("include:\n  - oci://registro/malo:latest\nservices:\n  a:\n    image: x\n").unwrap();
         assert!(bloqueos(&c, &l).iter().any(|b| b.contains("include")), "{:?}", bloqueos(&c, &l));
         assert!(rechazar_bloqueos(&c, &l).is_err());

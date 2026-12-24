@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::{oneshot, Notify};
 
-const CADUCA_CODIGO: Duration = Duration::from_secs(15 * 60);
+pub(crate) const CADUCA_CODIGO: Duration = Duration::from_secs(15 * 60);
 /// Si no manda nada en este tiempo, «no responde».
 pub(crate) const SIN_SENALES: i64 = 120;
 
@@ -41,6 +41,10 @@ struct Orden {
 
 /// código → (nombre sugerido, caduca)
 static CODIGOS: Mutex<Option<HashMap<String, (String, Instant)>>> = Mutex::new(None);
+/// código → (equipo por SSH al que se une el agente como ayudante, caduca). DISENO §5.35: si su cuenta no puede usar
+/// sudo, el agente de equipo (instalado por alguien con una cuenta de administrador) cumple allí la lista cerrada de
+/// órdenes; el equipo sigue yendo por SSH para todo lo demás.
+static AYUDAS: Mutex<Option<HashMap<String, (i64, Instant)>>> = Mutex::new(None);
 static FALLOS: Mutex<Option<(u32, Option<Instant>)>> = Mutex::new(None);
 static ULTIMO: Mutex<Option<HashMap<i64, Recibido>>> = Mutex::new(None);
 static COLA: Mutex<Option<HashMap<i64, Vec<Orden>>>> = Mutex::new(None);
@@ -249,8 +253,51 @@ pub(crate) fn nuevo_codigo_durante(nombre: &str, dura: Duration) -> String {
     c
 }
 
+/// Código de un solo uso para unir un agente de equipo, como ayudante, a un equipo que ya va por SSH.
+pub(crate) fn nuevo_codigo_para(equipo: i64, nombre: &str) -> String {
+    let c = nuevo_codigo(nombre);
+    // El mismo código no sirve para crear un equipo nuevo: solo para este.
+    con(&CODIGOS, |m| m.remove(&c));
+    con(&AYUDAS, |m| {
+        m.retain(|_, (_, hasta)| *hasta > Instant::now());
+        m.retain(|_, (id, _)| *id != equipo);
+        m.insert(c.clone(), (equipo, Instant::now() + CADUCA_CODIGO));
+    });
+    c
+}
+
+/// ¿La conexión viene del equipo con esa dirección (IP o nombre que resuelve a ella)?
+pub(crate) async fn misma_maquina(host: &str, ip: std::net::IpAddr) -> bool {
+    let normal = |x: std::net::IpAddr| match x {
+        std::net::IpAddr::V6(v) => v.to_ipv4_mapped().map(std::net::IpAddr::V4).unwrap_or(x),
+        v => v,
+    };
+    let h = host.trim_matches(['[', ']']);
+    if let Ok(x) = h.parse::<std::net::IpAddr>() {
+        return normal(x) == normal(ip);
+    }
+    match tokio::time::timeout(Duration::from_secs(5), tokio::net::lookup_host((h, 22))).await {
+        Ok(Ok(l)) => l.map(|a| normal(a.ip())).any(|x| x == normal(ip)),
+        _ => false,
+    }
+}
+
+/// ¿Ese equipo (por SSH) tiene un agente de equipo como ayudante?
+pub(crate) fn tiene_ayudante(e: &Estado, id: i64) -> bool {
+    id > 0 && e.0.datos.c().query_row("SELECT 1 FROM equipos WHERE id=?1 AND via='ssh' AND token IS NOT NULL", [id], |_| Ok(())).is_ok()
+}
+
+/// La orden de una línea para instalar el agente de equipo (la misma que en «Añadir equipo»).
+pub(crate) fn orden_instalar(host: &str, c: &str) -> String {
+    match crate::tls::huella() {
+        Some(hu) => format!("curl -fsSLk --pinnedpubkey '{hu}' https://{host}/api/equipo-agente/instalar.sh | sudo sh -s -- {c}"),
+        None => format!("curl -fsSL http://{host}/api/equipo-agente/instalar.sh | sudo sh -s -- {c}"),
+    }
+}
+
 pub(crate) fn olvidar_codigo(c: &str) {
     con(&CODIGOS, |m| m.remove(c));
+    con(&AYUDAS, |m| m.remove(c));
 }
 
 pub async fn codigo(State(e): State<Estado>, h: HeaderMap, Json(p): Json<PedirCodigo>) -> R<Json<Value>> {
@@ -260,11 +307,8 @@ pub async fn codigo(State(e): State<Estado>, h: HeaderMap, Json(p): Json<PedirCo
     let host = h.get(header::HOST).and_then(|v| v.to_str().ok()).filter(|v| host_valido(v)).unwrap_or("IP-DE-CREWDECK:8080");
     Ok(Json(json!({
         "codigo": c, "caduca_en": CADUCA_CODIGO.as_secs(), "arquitectura": std::env::consts::ARCH,
-        "orden": match crate::tls::huella() {
-            // HTTPS con la llave de Crewdeck fijada: nadie en medio puede cambiar el instalador (punto 7).
-            Some(hu) => format!("curl -fsSLk --pinnedpubkey '{hu}' https://{host}/api/equipo-agente/instalar.sh | sudo sh -s -- {c}"),
-            None => format!("curl -fsSL http://{host}/api/equipo-agente/instalar.sh | sudo sh -s -- {c}"),
-        },
+        // Con HTTPS va la llave de Crewdeck fijada: nadie en medio puede cambiar el instalador (punto 7).
+        "orden": orden_instalar(host, &c),
     })))
 }
 
@@ -397,6 +441,32 @@ pub async fn vincular(State(e): State<Estado>, axum::extract::ConnectInfo(dir): 
         return Err(error(StatusCode::TOO_MANY_REQUESTS, "Demasiados códigos equivocados: espera 10 minutos"));
     }
     let c = p.codigo.trim().to_uppercase();
+    // Ayudante de un equipo por SSH: conserva su ficha (y su SSH); solo se guarda el token del agente.
+    let ayuda = con(&AYUDAS, |m| {
+        m.retain(|_, (_, hasta)| *hasta > Instant::now());
+        m.remove(&c).map(|x| x.0)
+    });
+    if let Some(id) = ayuda {
+        use rand::RngCore;
+        let mut b = [0u8; 32];
+        rand::thread_rng().fill_bytes(&mut b);
+        let token = hex::encode(b);
+        let cv = crate::columnas::sellar(&hex::encode(clave_transporte(&token))).map_err(|m| error(StatusCode::CONFLICT, &m))?;
+        let (nombre, host): (String, String) = e.0.datos.c().query_row("SELECT nombre, host FROM equipos WHERE id=?1 AND via='ssh'", [id], |r| Ok((r.get(0)?, r.get(1)?))).map_err(|_| error(StatusCode::GONE, "Ese equipo ya no está en Crewdeck"))?;
+        // Solo desde ese mismo equipo: con el código en otras manos, otra máquina no puede hacerse pasar por su ayudante.
+        if !misma_maquina(&host, dir.ip()).await {
+            crate::bitacora::anotar(&e, "equipo", &format!("Un agente de equipo quiso unirse a {nombre} desde {}, que no es su dirección: rechazado", dir.ip()), json!({ "equipo": id }));
+            return Err(error(StatusCode::FORBIDDEN, "Ese código es para otro equipo: instala el agente en el equipo que lo pidió"));
+        }
+        e.0.datos
+            .c()
+            .execute("UPDATE equipos SET token=?1, clave_vig=?2, vigilante=0 WHERE id=?3 AND via='ssh'", params![hash(&token), cv, id])
+            .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "No se pudo guardar el equipo"))?;
+        let texto = format!("El agente de equipo quedó instalado en {nombre} ({}) como ayudante", dir.ip());
+        crate::bitacora::anotar(&e, "equipo", &texto, json!({ "ruta": "equipos", "equipo": id }));
+        crate::telegram::avisar_admins(&e, &texto);
+        return Ok(Json(json!({ "id": id, "nombre": nombre, "token": token, "huella": crate::tls::huella() })));
+    }
     let propio = es_enlace_local(&e.0.config.datos, dir.ip(), &c);
     let pedido = if propio {
         Some("Este teléfono".to_string())
@@ -472,7 +542,8 @@ pub(crate) fn agente(e: &Estado, h: &HeaderMap) -> R<i64> {
     }
     e.0.datos
         .c()
-        .query_row("SELECT id FROM equipos WHERE via='agente' AND token=?1", [hash(t)], |r| r.get(0))
+        // También el ayudante de un equipo por SSH (§5.35): el token solo lo tienen los agentes de equipo.
+        .query_row("SELECT id FROM equipos WHERE token=?1", [hash(t)], |r| r.get(0))
         .map_err(|_| error(StatusCode::UNAUTHORIZED, "Este agente de equipo ya no está vinculado"))
 }
 
@@ -506,7 +577,8 @@ pub async fn muestra(State(e): State<Estado>, axum::extract::ConnectInfo(dir): a
         m.insert(id, Recibido { momento: crate::datos::ahora(), salida: recorta(p.salida, 64 * 1024), docker: p.docker.map(|d| recorta(d, 512 * 1024)), version: p.version.chars().take(30).collect(), apps: p.apps.filter(|a| a.is_object() && a.to_string().len() <= 64 * 1024) })
     });
     // La IP puede cambiar (DHCP): se guarda la última.
-    let _ = e.0.datos.c().execute("UPDATE equipos SET host=?1, version=?2 WHERE id=?3", params![dir.ip().to_string(), con(&ULTIMO, |m| m.get(&id).map(|r| r.version.clone())), id]);
+    // Un ayudante no cambia la dirección del equipo: esa es la de SSH, con su huella.
+    let _ = e.0.datos.c().execute("UPDATE equipos SET host=?1, version=?2 WHERE id=?3 AND via='agente'", params![dir.ip().to_string(), con(&ULTIMO, |m| m.get(&id).map(|r| r.version.clone())), id]);
     con(&VIGILANTES, |m| m.insert(id, !p.vigilante_v.is_empty()));
     // Datos del vigilante: solo si cambiaron (o «no» para que los borre).
     let vigilante = match paquete_vigilante(&e, id) {
@@ -617,6 +689,16 @@ pub async fn poner_vigilante(State(e): State<Estado>, axum::extract::ConnectInfo
 #[cfg(test)]
 mod pruebas {
     use super::*;
+
+    #[tokio::test]
+    async fn ayudante_solo_desde_su_equipo() {
+        let ip = |s: &str| s.parse::<std::net::IpAddr>().expect("ip");
+        assert!(misma_maquina("192.168.0.20", ip("192.168.0.20")).await);
+        assert!(misma_maquina("192.168.0.20", ip("::ffff:192.168.0.20")).await);
+        assert!(!misma_maquina("192.168.0.20", ip("192.168.0.21")).await);
+        assert!(misma_maquina("localhost", ip("127.0.0.1")).await);
+        assert!(!misma_maquina("", ip("127.0.0.1")).await);
+    }
 
     #[test]
     fn cifrado_del_vigilante() {

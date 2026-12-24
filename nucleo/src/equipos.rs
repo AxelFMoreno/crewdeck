@@ -238,7 +238,7 @@ pub async fn arreglar(State(e): State<Estado>, h: HeaderMap, Path(id): Path<i64>
             (StatusCode::PRECONDITION_REQUIRED, format!("Escribe la contraseña de «{usuario}» en ese equipo"))
         } else if !p.contrasena.is_empty() && (l.contains("incorrect") || l.contains("try again") || l.contains("authentication") || l.contains("incorrecta")) {
             (StatusCode::FORBIDDEN, format!("Esa no es la contraseña de «{usuario}» en ese equipo"))
-        } else if l.contains("sudoers") || l.contains("not allowed") {
+        } else if l.contains("sudoers") || l.contains("not allowed") || l.contains("afraid i can't") {
             (StatusCode::FORBIDDEN, format!("«{usuario}» no puede usar sudo en ese equipo: vincúlalo con una cuenta de administrador"))
         } else if c == 3 {
             (StatusCode::CONFLICT, "Ese equipo no tiene Docker".to_string())
@@ -267,6 +267,15 @@ pub struct InstalarAgente {
     contrasena: String,
     #[serde(default)]
     nombre: String,
+    /// Equipo por SSH al que el agente se une como ayudante (§5.35): su cuenta no puede usar sudo y esta es otra que sí.
+    #[serde(default)]
+    equipo: Option<i64>,
+    /// La de la persona en Crewdeck (solo con `equipo`: deja un servicio de root en un equipo que ya está aquí).
+    #[serde(default)]
+    mi_contrasena: String,
+    /// El de su app de autenticación, si la cuenta tiene segundo factor.
+    #[serde(default)]
+    codigo: String,
 }
 
 /// Lo que dice la orden remota si el instalador que bajó no es el que calculó este Crewdeck.
@@ -293,10 +302,23 @@ fn orden_instalar_agente(crewdeck: &str, codigo: &str, suma: &str, con_clave: bo
 
 /// `POST /api/equipos/agente/instalar`: Crewdeck entra por SSH a otra computadora e instala allí su agente de equipo,
 /// que se vincula solo con un código de un solo uso. La contraseña no se guarda.
-pub async fn instalar_agente(State(e): State<Estado>, h: HeaderMap, Json(p): Json<InstalarAgente>) -> R<Json<Value>> {
+pub async fn instalar_agente(State(e): State<Estado>, axum::extract::ConnectInfo(dir): axum::extract::ConnectInfo<std::net::SocketAddr>, h: HeaderMap, Json(p): Json<InstalarAgente>) -> R<Json<Value>> {
     let yo = admin(&e, &h)?;
-    let (host, usuario) = (p.host.trim().to_string(), p.usuario.trim().to_string());
-    if !host_valido(&host) || !usuario_valido(&usuario) || p.puerto == 0 {
+    if p.equipo.is_some() {
+        crate::api::exigir_reautenticacion(&e, dir.ip(), &yo, &p.mi_contrasena, &p.codigo)?;
+    }
+    let (mut host, usuario) = (p.host.trim().to_string(), p.usuario.trim().to_string());
+    let mut puerto = p.puerto;
+    if let Some(id) = p.equipo {
+        // La dirección es la del equipo que ya está en Crewdeck: no se puede usar para unir otro.
+        let q = equipo(&e, id)?;
+        if q["via"] != "ssh" || q["local"] == true {
+            return Err(error(StatusCode::BAD_REQUEST, "Solo para equipos vinculados por SSH"));
+        }
+        host = q["host"].as_str().unwrap_or("").to_string();
+        puerto = q["puerto"].as_u64().unwrap_or(22) as u16;
+    }
+    if !host_valido(&host) || !usuario_valido(&usuario) || puerto == 0 {
         return Err(error(StatusCode::BAD_REQUEST, "Revisa la dirección y el usuario (minúsculas, números, - y _)"));
     }
     if p.contrasena.len() > 1024 || p.contrasena.contains('\n') {
@@ -304,16 +326,19 @@ pub async fn instalar_agente(State(e): State<Estado>, h: HeaderMap, Json(p): Jso
     }
     let crewdeck = h.get(axum::http::header::HOST).and_then(|v| v.to_str().ok()).filter(|v| crate::equipo_agente::host_valido(v)).ok_or_else(|| error(StatusCode::BAD_REQUEST, "No sé con qué dirección me ve ese equipo"))?.to_string();
     let suma = crate::equipo_agente::suma_instalar(&crewdeck).await.ok_or_else(|| error(StatusCode::INTERNAL_SERVER_ERROR, "No encuentro el binario de Crewdeck para el instalador"))?;
-    let codigo = crate::equipo_agente::nuevo_codigo(p.nombre.trim());
+    let codigo = match p.equipo {
+        Some(id) => crate::equipo_agente::nuevo_codigo_para(id, p.nombre.trim()),
+        None => crate::equipo_agente::nuevo_codigo(p.nombre.trim()),
+    };
     let hay = !p.contrasena.is_empty();
     let orden = orden_instalar_agente(&crewdeck, &codigo, &suma, hay).ok_or_else(|| error(StatusCode::BAD_REQUEST, "Dirección no válida"))?;
     let datos = e.0.config.datos.clone();
     let pw = hay.then_some(p.contrasena.as_str());
     let antes: Vec<i64> = todos(&e).into_iter().map(|x| x.0).collect();
     // Primero con la llave de Crewdeck (muchos equipos solo aceptan llaves); si no entra, con la contraseña.
-    let mut r = ssh_t(&datos, &host, p.puerto, &usuario, &orden, pw, None, 300, true).await;
+    let mut r = ssh_t(&datos, &host, puerto, &usuario, &orden, pw, None, 300, true).await;
     if hay && matches!(&r, Err((_, m)) if m.to_lowercase().contains("permission denied")) {
-        r = ssh_t(&datos, &host, p.puerto, &usuario, &orden, pw, pw, 300, true).await;
+        r = ssh_t(&datos, &host, puerto, &usuario, &orden, pw, pw, 300, true).await;
     }
     crate::equipo_agente::olvidar_codigo(&codigo);
     if let Err((c, m)) = r {
@@ -328,14 +353,17 @@ pub async fn instalar_agente(State(e): State<Estado>, h: HeaderMap, Json(p): Jso
             format!("Escribe la contraseña de «{usuario}»: hace falta para sudo")
         } else if hay && (l.contains("incorrect") || l.contains("try again") || l.contains("authentication")) {
             format!("Esa no es la contraseña de «{usuario}» para sudo")
-        } else if l.contains("sudoers") || l.contains("not allowed") {
+        } else if l.contains("sudoers") || l.contains("not allowed") || l.contains("afraid i can't") {
             format!("«{usuario}» no puede usar sudo en ese equipo: usa una cuenta de administrador")
         } else {
             format!("No se pudo instalar: {}", explicar(c, &m))
         };
         return Err(error(StatusCode::BAD_GATEWAY, &txt));
     }
-    let nuevo = todos(&e).into_iter().find(|x| !antes.contains(&x.0));
+    let nuevo = match p.equipo {
+        Some(id) => todos(&e).into_iter().find(|x| x.0 == id),
+        None => todos(&e).into_iter().find(|x| !antes.contains(&x.0)),
+    };
     let nombre = nuevo.as_ref().map(|x| x.1.clone()).unwrap_or_else(|| host.clone());
     crate::bitacora::anotar(&e, "equipo", &format!("{} instaló el agente de equipo en {nombre} ({host})", yo.usuario), json!({ "equipo": nuevo.as_ref().map(|x| x.0) }));
     Ok(Json(json!({ "ok": true, "id": nuevo.map(|x| x.0), "nombre": nombre })))
@@ -381,7 +409,7 @@ pub async fn desinstalar_agente(State(e): State<Estado>, h: HeaderMap, Path(id):
             format!("Escribe la contraseña de «{usuario}»: hace falta para sudo")
         } else if hay && (l.contains("incorrect") || l.contains("try again") || l.contains("authentication")) {
             format!("Esa no es la contraseña de «{usuario}» para sudo")
-        } else if l.contains("sudoers") || l.contains("not allowed") {
+        } else if l.contains("sudoers") || l.contains("not allowed") || l.contains("afraid i can't") {
             format!("«{usuario}» no puede usar sudo en ese equipo: usa una cuenta de administrador")
         } else {
             format!("No se pudo desinstalar: {}", explicar(c, &m))
@@ -393,6 +421,16 @@ pub async fn desinstalar_agente(State(e): State<Estado>, h: HeaderMap, Path(id):
     crate::monitoreo::olvidar(&e, id);
     crate::bitacora::anotar(&e, "equipo", &format!("{} desinstaló el agente de equipo de {}", yo.usuario, q["nombre"].as_str().unwrap_or("?")), Value::Null);
     Ok(Json(json!({ "ok": true })))
+}
+
+/// Como `ejecutar`, pasando `entrada` por la entrada estándar (para escribir un archivo con `cat > …`).
+pub(crate) async fn ejecutar_con_entrada(e: &Estado, id: i64, comando: &str, entrada: &str, segundos: u64) -> Result<String, (i32, String)> {
+    if crate::equipo_agente::es_agente(e, id) {
+        return Err((-1, "Ese equipo usa el agente de equipo: no admite comandos SSH".into()));
+    }
+    let q = equipo(e, id).map_err(|_| (-1, "Ese equipo ya no existe".to_string()))?;
+    let (host, puerto, usuario) = (q["host"].as_str().unwrap_or(""), q["puerto"].as_u64().unwrap_or(22) as u16, q["usuario"].as_str().unwrap_or(""));
+    ssh_t(&e.0.config.datos, host, puerto, usuario, comando, Some(entrada), None, segundos, false).await
 }
 
 /// Ejecuta un comando en un equipo vinculado (para las peticiones de los agentes): (código de salida, salida y errores juntos).
@@ -667,6 +705,223 @@ pub async fn terminal(State(e): State<Estado>, h: HeaderMap, Path(id): Path<i64>
 
 }
 
+// ---------- Instalar Docker en otro equipo (DISENO §5.35, pieza 1) ----------
+// El guion es fijo (sin comillas simples: va dentro de `sh -c '…'` con sudo) y no lleva nada de fuera: el usuario al
+// que se da el grupo docker es $1 (validado; vacío con el agente de equipo, que corre como root) y la variante es $2
+// («distro» o «oficial», validada). Paquetes de la distribución por defecto; el repositorio oficial de Docker solo
+// para Debian, Ubuntu y derivadas, con la huella de su clave fijada aquí (decisión de Axel, 2026-12-24).
+// Salidas: 5 = distribución no soportada, 6 = falló la instalación, 7 = la clave de Docker no es la esperada.
+pub(crate) const GUION_DOCKER: &str = r#"U="${1:-}"; V="${2:-distro}"
+. /etc/os-release 2>/dev/null || { echo "No se reconoce la distribución de ese equipo" >&2; exit 5; }
+F=" ${ID:-} ${ID_LIKE:-} "
+if ! command -v docker >/dev/null 2>&1; then
+ case "$F" in
+  *" debian "*|*" ubuntu "*|*" raspbian "*)
+   export DEBIAN_FRONTEND=noninteractive
+   apt-get update -q >&2 || exit 6
+   if [ "$V" = oficial ]; then
+    apt-get install -y -q ca-certificates curl gnupg >&2 || exit 6
+    case "$F" in *" ubuntu "*) D=ubuntu; C="${UBUNTU_CODENAME:-${VERSION_CODENAME:-}}";; *) D=debian; C="${VERSION_CODENAME:-}";; esac
+    [ -n "$C" ] || { echo "No se sabe qué versión de la distribución es" >&2; exit 5; }
+    T=$(mktemp -d) || exit 6
+    curl -fsSL "https://download.docker.com/linux/$D/gpg" -o "$T/k" || { rm -rf "$T"; echo "No se pudo bajar la clave de Docker" >&2; exit 6; }
+    # Una sola llave principal y que sea la de Docker: apt confiaría en cualquier otra que viniera en el mismo archivo.
+    N=$(gpg --show-keys --with-colons "$T/k" 2>/dev/null | grep -c "^pub:")
+    P=$(gpg --show-keys --with-colons "$T/k" 2>/dev/null | awk -F: "/^fpr:/ {print \$10; exit}")
+    [ "$N" = 1 ] && [ "$P" = 9DC858229FC7DD38854AE2D88D81803C0EBFCD88 ] || { rm -rf "$T"; echo "La clave de Docker no es la esperada: no se instala nada" >&2; exit 7; }
+    install -d -m 755 /etc/apt/keyrings && install -m 644 "$T/k" /etc/apt/keyrings/docker.asc; rm -rf "$T"
+    echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/$D $C stable" > /etc/apt/sources.list.d/docker.list
+    apt-get update -q >&2 && apt-get install -y -q docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin >&2 || exit 6
+   else
+    apt-get install -y -q docker.io >&2 || exit 6
+    apt-get install -y -q docker-compose-v2 >&2 || apt-get install -y -q docker-compose-plugin >&2 || apt-get install -y -q docker-compose >&2 || echo "Aviso: no hay docker compose en los paquetes de esa distribución" >&2
+   fi;;
+  *" fedora "*|*" rhel "*|*" centos "*)
+   [ "$V" = oficial ] && { echo "El repositorio oficial de Docker solo se usa en Debian y Ubuntu: elige los paquetes de la distribución" >&2; exit 5; }
+   dnf install -y moby-engine docker-compose >&2 || dnf install -y docker docker-compose >&2 || exit 6;;
+  *) echo "Distribución no soportada: ${ID:-desconocida} (solo Debian, Ubuntu, Fedora y derivadas)" >&2; exit 5;;
+ esac
+fi
+systemctl enable --now docker >&2 || exit 6
+if [ -n "$U" ]; then getent group docker >/dev/null || groupadd docker; usermod -aG docker "$U" || exit 6; fi
+docker version --format "{{.Server.Version}}""#;
+
+pub(crate) fn variante_docker_valida(v: &str) -> bool {
+    matches!(v, "distro" | "oficial")
+}
+
+/// Mensaje para la persona según la salida del guion (por SSH o del agente de equipo).
+pub(crate) fn explicar_docker(codigo: i32, m: &str) -> String {
+    let ultima = m.trim().lines().filter(|l| !l.trim().is_empty()).last().unwrap_or("").trim();
+    match codigo {
+        5 | 7 => ultima.to_string(),
+        _ if m.contains("Could not get lock") || m.contains("Unable to acquire") => "Ese equipo está instalando otra cosa ahora mismo: vuelve a intentarlo en unos minutos".into(),
+        _ if ultima.is_empty() => "No se pudo instalar Docker".into(),
+        _ => format!("No se pudo instalar Docker: {}", ultima.chars().take(300).collect::<String>()),
+    }
+}
+
+/// La orden remota por SSH: el guion con sudo, el usuario y la variante como argumentos.
+fn orden_docker(usuario: &str, variante: &str, con_clave: bool) -> Option<String> {
+    if GUION_DOCKER.contains('\'') || !usuario_valido(usuario) || !variante_docker_valida(variante) {
+        return None;
+    }
+    Some(format!("{}; r=$?; sudo -K 2>/dev/null; exit $r", con_sudo(con_clave, GUION_DOCKER, &format!(" {usuario} {variante}"))))
+}
+
+/// Qué tiene ese equipo: `si` (Docker y permiso), `sin_permiso` (Docker, pero su usuario no está en el grupo) o `no`.
+const GUION_ESTADO: &str = r#". /etc/os-release 2>/dev/null; printf "distro=%s %s\n" "${ID:-}" "${ID_LIKE:-}"; if ! command -v docker >/dev/null 2>&1; then echo docker=no; elif v=$(docker version --format "{{.Server.Version}}" 2>/dev/null); then echo "docker=si $v"; else echo docker=sin_permiso; fi; if command -v sudo >/dev/null && sudo -n true 2>/dev/null; then echo sudo=sin_clave; fi; true"#;
+
+fn leer_estado(s: &str) -> Value {
+    let campo = |k: &str| s.lines().find_map(|l| l.strip_prefix(k)).map(str::trim).unwrap_or("");
+    let d = campo("docker=");
+    let (estado, version) = d.split_once(' ').unwrap_or((d, ""));
+    let distro = campo("distro=");
+    let familia = if distro.split_whitespace().any(|x| matches!(x, "debian" | "ubuntu" | "raspbian")) {
+        "debian"
+    } else if distro.split_whitespace().any(|x| matches!(x, "fedora" | "rhel" | "centos")) {
+        "fedora"
+    } else {
+        ""
+    };
+    json!({
+        "docker": if matches!(estado, "si" | "sin_permiso" | "no") { estado } else { "desconocido" },
+        "version": (!version.is_empty()).then(|| version.chars().take(40).collect::<String>()),
+        "distro": distro.split_whitespace().next().unwrap_or("").chars().take(40).collect::<String>(),
+        "compatible": !familia.is_empty(),
+        "oficial": familia == "debian",
+        "sudo_sin_clave": s.lines().any(|l| l.trim() == "sudo=sin_clave"),
+    })
+}
+
+/// `GET /api/equipos/{id}/docker/estado`: si ese equipo tiene Docker y si Crewdeck puede instalarlo (y cómo).
+pub async fn docker_estado(State(e): State<Estado>, h: HeaderMap, Path(id): Path<i64>) -> R<Json<Value>> {
+    admin(&e, &h)?;
+    let q = equipo(&e, id)?;
+    if q["local"] == true || q["este_telefono"] == true {
+        return Err(error(StatusCode::BAD_REQUEST, "Ese equipo no se maneja desde aquí"));
+    }
+    let ayudante = crate::equipo_agente::tiene_ayudante(&e, id);
+    if q["via"] == "agente" {
+        let r = crate::equipo_agente::ultimo(id).map_err(|m| error(StatusCode::BAD_GATEWAY, &m))?;
+        return Ok(Json(json!({ "via": "agente", "docker": if r.docker.is_some() { "si" } else { "no" }, "compatible": true, "oficial": true, "ayudante": true })));
+    }
+    let (host, puerto, usuario) = (q["host"].as_str().unwrap_or(""), q["puerto"].as_u64().unwrap_or(22) as u16, q["usuario"].as_str().unwrap_or(""));
+    let s = ssh(&e.0.config.datos, host, puerto, usuario, GUION_ESTADO, None, None).await.map_err(|(c, m)| error(StatusCode::BAD_GATEWAY, &explicar(c, &m)))?;
+    let mut v = leer_estado(&s);
+    v["via"] = json!("ssh");
+    v["ayudante"] = json!(ayudante);
+    Ok(Json(v))
+}
+
+#[derive(Deserialize)]
+pub struct InstalarDocker {
+    #[serde(default = "distro")]
+    variante: String,
+    /// La de la cuenta vinculada en ese equipo, para sudo (no se guarda). Vacía si no la pide.
+    #[serde(default)]
+    contrasena: String,
+    /// La de la persona en Crewdeck: instalar Docker da root en ese equipo a quien use Docker.
+    #[serde(default)]
+    mi_contrasena: String,
+    /// El de su app de autenticación, si la cuenta tiene segundo factor.
+    #[serde(default)]
+    codigo: String,
+}
+
+fn distro() -> String {
+    "distro".into()
+}
+
+/// `POST /api/equipos/{id}/docker/instalar {variante, contrasena?, mi_contrasena}`: instala Docker en ese equipo y da a
+/// su cuenta de Crewdeck el grupo docker. Con el agente de equipo (o su ayudante) va por su lista cerrada de órdenes;
+/// si no, por SSH con sudo. Si la cuenta no puede usar sudo, responde 403 con `sin_sudo` para ofrecer el ayudante.
+pub async fn docker_instalar(State(e): State<Estado>, axum::extract::ConnectInfo(dir): axum::extract::ConnectInfo<std::net::SocketAddr>, h: HeaderMap, Path(id): Path<i64>, Json(p): Json<InstalarDocker>) -> R<Json<Value>> {
+    let yo = admin(&e, &h)?;
+    crate::api::exigir_reautenticacion(&e, dir.ip(), &yo, &p.mi_contrasena, &p.codigo)?;
+    if !variante_docker_valida(&p.variante) {
+        return Err(error(StatusCode::BAD_REQUEST, "La variante es «distro» u «oficial»"));
+    }
+    if p.contrasena.len() > 1024 || p.contrasena.contains('\n') {
+        return Err(error(StatusCode::BAD_REQUEST, "Contraseña no válida"));
+    }
+    let q = equipo(&e, id)?;
+    if q["local"] == true || q["este_telefono"] == true {
+        return Err(error(StatusCode::BAD_REQUEST, "Ese equipo no se maneja desde aquí"));
+    }
+    let nombre = q["nombre"].as_str().unwrap_or("").to_string();
+    let variante = if p.variante == "oficial" { "el repositorio oficial de Docker" } else { "los paquetes de la distribución" };
+    let resultado = if q["via"] == "agente" || crate::equipo_agente::tiene_ayudante(&e, id) {
+        // Un agente recién instalado tarda unos segundos en mandar su primera medida.
+        for _ in 0..20 {
+            if crate::equipo_agente::ultimo(id).is_ok() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        }
+        // Al ayudante se le dice qué cuenta de este equipo usa Crewdeck por SSH, para darle el grupo docker.
+        let objetivo = if q["via"] == "agente" { p.variante.clone() } else { format!("{} {}", p.variante, q["usuario"].as_str().unwrap_or("")) };
+        crate::equipo_agente::ordenar(id, "instalar_docker", objetivo.trim(), 1500).await.map_err(|m| {
+            if m.contains("orden no permitida") {
+                error(StatusCode::CONFLICT, "El agente de equipo de ese equipo es de una versión anterior: actualízalo y vuelve a intentarlo")
+            } else {
+                error(StatusCode::BAD_GATEWAY, &explicar_docker(1, &m))
+            }
+        })?
+    } else {
+        let (host, puerto, usuario) = (q["host"].as_str().unwrap_or(""), q["puerto"].as_u64().unwrap_or(22) as u16, q["usuario"].as_str().unwrap_or(""));
+        let orden = orden_docker(usuario, &p.variante, !p.contrasena.is_empty()).ok_or_else(|| error(StatusCode::BAD_REQUEST, "Usuario no válido"))?;
+        let entrada = (!p.contrasena.is_empty()).then_some(p.contrasena.as_str());
+        match ssh_t(&e.0.config.datos, host, puerto, usuario, &orden, entrada, None, 1500, false).await {
+            Ok(s) => s,
+            Err((c, m)) => {
+                let l = m.to_lowercase();
+                let r = if p.contrasena.is_empty() && (l.contains("password is required") || l.contains("interactive authentication") || l.contains("se necesita una contraseña")) {
+                    error(StatusCode::PRECONDITION_REQUIRED, &format!("Escribe la contraseña de «{usuario}» en ese equipo"))
+                } else if !p.contrasena.is_empty() && (l.contains("incorrect") || l.contains("try again") || l.contains("incorrecta") || l.contains("authentication")) {
+                    // sudo-rs (Ubuntu 26.04) con una contraseña mala: «Authentication required but not attempted».
+                    error(StatusCode::FORBIDDEN, &format!("Esa no es la contraseña de «{usuario}» en ese equipo"))
+                } else if l.contains("sudoers") || l.contains("not allowed") || l.contains("afraid i can't") || l.contains("no está en el archivo") {
+                    // Sin sudo no se puede desde aquí: la web ofrece instalar el agente de equipo (respuesta de Axel).
+                    return Err(crate::api::Error(StatusCode::FORBIDDEN, format!("«{usuario}» no puede usar sudo en ese equipo"), Some(json!({ "sin_sudo": true }))));
+                } else {
+                    error(StatusCode::BAD_GATEWAY, &if (5..=7).contains(&c) { explicar_docker(c, &m) } else if c == 255 { explicar(c, &m) } else { explicar_docker(c, &m) })
+                };
+                crate::bitacora::anotar(&e, "equipo", &format!("{} intentó instalar Docker en {nombre} ({variante}) y falló", yo.usuario), json!({ "equipo": id }));
+                return Err(r);
+            }
+        }
+    };
+    let version: String = resultado.lines().last().unwrap_or("").trim().chars().filter(|c| c.is_ascii_alphanumeric() || ".-+~".contains(*c)).take(40).collect();
+    crate::bitacora::anotar(&e, "equipo", &format!("{} instaló Docker {version} en {nombre} ({variante})", yo.usuario), json!({ "equipo": id }));
+    Ok(Json(json!({ "ok": true, "version": version })))
+}
+
+#[derive(Deserialize)]
+pub struct PedirAyudante {
+    #[serde(default)]
+    mi_contrasena: String,
+    /// El de su app de autenticación, si la cuenta tiene segundo factor.
+    #[serde(default)]
+    codigo: String,
+}
+
+/// `POST /api/equipos/{id}/ayudante`: para un equipo por SSH cuya cuenta no puede usar sudo. Da la orden (con un código
+/// de un solo uso ligado a ese equipo) para instalar allí el agente de equipo con una cuenta que sí pueda; al
+/// vincularse, el equipo sigue siendo el mismo (SSH) y el agente solo cumple su lista cerrada de órdenes.
+pub async fn ayudante(State(e): State<Estado>, axum::extract::ConnectInfo(dir): axum::extract::ConnectInfo<std::net::SocketAddr>, h: HeaderMap, Path(id): Path<i64>, Json(p): Json<PedirAyudante>) -> R<Json<Value>> {
+    let yo = admin(&e, &h)?;
+    crate::api::exigir_reautenticacion(&e, dir.ip(), &yo, &p.mi_contrasena, &p.codigo)?;
+    let q = equipo(&e, id)?;
+    if q["via"] != "ssh" || q["local"] == true {
+        return Err(error(StatusCode::BAD_REQUEST, "Solo para equipos vinculados por SSH"));
+    }
+    let host = h.get(axum::http::header::HOST).and_then(|v| v.to_str().ok()).filter(|v| crate::equipo_agente::host_valido(v)).ok_or_else(|| error(StatusCode::BAD_REQUEST, "No sé con qué dirección me ve ese equipo"))?;
+    let codigo = crate::equipo_agente::nuevo_codigo_para(id, q["nombre"].as_str().unwrap_or(""));
+    crate::bitacora::anotar(&e, "equipo", &format!("{} pidió la orden para instalar el agente de equipo en {}", yo.usuario, q["nombre"].as_str().unwrap_or("")), json!({ "equipo": id }));
+    Ok(Json(json!({ "codigo": codigo, "orden": crate::equipo_agente::orden_instalar(host, &codigo), "caduca_en": crate::equipo_agente::CADUCA_CODIGO.as_secs() })))
+}
+
 #[cfg(test)]
 mod pruebas_arreglos {
     use super::*;
@@ -695,5 +950,30 @@ mod pruebas_arreglos {
         for (_, g, _) in ARREGLOS {
             assert!(!g.contains('\''));
         }
+    }
+
+    #[test]
+    fn instalar_docker() {
+        // Lista cerrada de variantes y usuario validado: nada de fuera entra en el texto del guion.
+        assert!(variante_docker_valida("distro") && variante_docker_valida("oficial"));
+        assert!(!variante_docker_valida("") && !variante_docker_valida("distro;id") && !variante_docker_valida("Oficial"));
+        assert!(!GUION_DOCKER.contains('\''), "va entre comillas simples");
+        assert!(!GUION_DOCKER.contains("get.docker.com") && GUION_DOCKER.contains("9DC858229FC7DD38854AE2D88D81803C0EBFCD88"));
+        let o = orden_docker("ana", "oficial", true).expect("orden");
+        assert!(o.starts_with("sudo -S -p '' sh -c 'exec </dev/null; U=") && o.contains("' crewdeck ana oficial; r=$?; sudo -K"));
+        assert_eq!(o.matches('\'').count(), 4);
+        assert!(orden_docker("ana;id", "distro", false).is_none() && orden_docker("ana", "x", false).is_none());
+        assert!(orden_docker("ana", "distro", false).expect("sin clave").starts_with("sudo -n sh -c"));
+        let v = leer_estado("distro=ubuntu debian\ndocker=si 27.5.1\nsudo=sin_clave\n");
+        assert_eq!(v["docker"], "si");
+        assert_eq!(v["version"], "27.5.1");
+        assert_eq!(v["oficial"], true);
+        assert_eq!(v["sudo_sin_clave"], true);
+        let v = leer_estado("distro=fedora \ndocker=no\n");
+        assert_eq!((v["docker"].as_str(), v["compatible"].as_bool(), v["oficial"].as_bool()), (Some("no"), Some(true), Some(false)));
+        let v = leer_estado("distro=arch \ndocker=raro\n");
+        assert_eq!((v["docker"].as_str(), v["compatible"].as_bool()), (Some("desconocido"), Some(false)));
+        assert_eq!(explicar_docker(7, "x\nLa clave de Docker no es la esperada: no se instala nada\n"), "La clave de Docker no es la esperada: no se instala nada");
+        assert!(explicar_docker(100, "E: Could not get lock /var/lib/dpkg/lock-frontend").contains("otra cosa"));
     }
 }

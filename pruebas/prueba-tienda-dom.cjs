@@ -294,7 +294,7 @@ async function ficha(w, app) {
   } finally { p.kill(); }
 
   // ---- Con Jellyfin ya instalado y con actualización ----
-  const p2 = await arrancarFalsa(8790, ['--listo', '--tienda']);
+  const p2 = await arrancarFalsa(8790, ['--listo', '--tienda', '--equipos-tienda']);
   try {
     console.log('Con tienda precargada');
     const w = await abrir('http://localhost:8790');
@@ -321,6 +321,112 @@ async function ficha(w, app) {
     await hasta(() => hay(w, '.td-capa .td-hecho'), 'con la contraseña y el código del portero se actualiza (sin bucle) con las imágenes confirmadas', 8000);
     clic(w, '.td-capa [data-td-dlg=cerrar]');
     await hasta(() => !hay(w, '.td-capa') && hay(w, '.td-ficha [data-td=volver]') && !/Actualización disponible/.test(texto(w, '.td-ficha')), 'la ficha ofrece volver y ya no hay actualización');
+
+    console.log('Instalar en otro equipo (§5.35)');
+    try { w.localStorage.removeItem('crewdeck.td.donde'); } catch (er) { /* */ }
+    await ir(w, 'tienda');
+    await hasta(() => tarjeta(w, 'Dashy'), 'catálogo');
+    await ficha(w, 'Dashy');
+    clic(w, '[data-td=instalar]');
+    await hasta(() => hay(w, '.td-capa .td-donde:not([hidden]) [name=donde]'), '«Dónde»: aparece con equipos vinculados por SSH');
+    const ops = [...w.document.querySelectorAll('.td-capa [name=donde]')];
+    ok(ops.length === 3 && ops[0].checked && ops[0].value === '0', 'este servidor (elegido) y los dos equipos');
+    const elegir = (v) => { const x = w.document.querySelector(`.td-capa [name=donde][value="${v}"]`); x.checked = true; x.dispatchEvent(new w.Event('change', { bubbles: true })); };
+    elegir('2');
+    await hasta(() => /no tiene Docker/.test(texto(w, '.td-capa .td-donde-nota')) && w.document.querySelector('.td-capa [type=submit]').disabled, 'equipo sin Docker: lo dice y no deja instalar');
+    elegir('1');
+    await hasta(() => /no hay portero/.test(texto(w, '.td-capa .td-donde-nota')) && w.document.querySelector('.td-capa [name=base]').value === '/home/axel/crewdeck-datos', 'nas-casa: su carpeta personal y el aviso del portero');
+    ok(!w.document.querySelector('.td-capa [type=submit]').disabled, 'y deja instalar');
+    ok(!hay(w, '.td-capa .td-ocupado') || !/8080/.test(texto(w, '.td-capa .td-ocupado')), 'el aviso de puerto ocupado de este servidor desaparece en ese equipo');
+    escribir(w, '.td-capa input[data-interno]', '8096');
+    enviar(w);
+    await hasta(() => /8096/.test(errDlg(w)) && /nas-casa/.test(errDlg(w)), 'puerto ocupado en ese equipo: 409', 6000);
+    escribir(w, '.td-capa input[data-interno]', '8097');
+    enviar(w);
+    await hasta(() => hay(w, '.id-capa form input[type=password]'), 'pide la contraseña siempre (ventana)', 6000);
+    ok(/nas-casa/.test(texto(w, '.id-capa')), 'la ventana dice en qué equipo se instala');
+    escribir(w, '.id-capa form input[type=password]', 'prueba1234'); clic(w, '.id-capa form [type=submit]');
+    await hasta(() => hay(w, '.td-capa .td-hecho'), 'instalada en nas-casa', 8000);
+    const abrirB = w.document.querySelector('.td-capa a.boton.primario');
+    ok(abrirB && /^http:\/\/192\.168\.0\.20:8097/.test(abrirB.getAttribute('href')), 'Abrir apunta a ese equipo y al puerto elegido');
+    ok(/crewdeck-apps\/dashy/.test(texto(w, '.td-capa')) && [...w.document.querySelectorAll('.td-capa a')].some((x) => x.getAttribute('href') === '#/equipos'), 'dice dónde quedó y enlaza a Equipos');
+    clic(w, '.td-capa [data-td-dlg=cerrar]');
+    await hasta(() => !hay(w, '.td-capa'), 'cerrar');
+    clic(w, '[data-td=instalar]');
+    await hasta(() => { const x = w.document.querySelector('.td-capa [name=donde][value="1"]'); return x && x.checked; }, 'recuerda la última elección (nas-casa)');
+    clic(w, '.td-capa [data-td-dlg=cerrar]');
+    try { w.localStorage.removeItem('crewdeck.td.donde'); } catch (er) { /* */ }
+
+    console.log('Desde GitHub o Forgejo (§5.34)');
+    await ir(w, 'tienda');
+    await hasta(() => hay(w, 'a[href="#/tienda/codigo"]'), 'botón «Desde GitHub o Forgejo» en el catálogo');
+    await ir(w, 'tienda/codigo');
+    await hasta(() => hay(w, '[data-td-cod] [name=url]'), 'página con el enlace');
+    const fc = w.document.querySelector('[data-td-cod]'), mandar = (f) => f.querySelector('[type=submit]').click();
+    mandar(fc);
+    await hasta(() => /Pega el enlace/.test(texto(w, '[data-td-cod] .error')), 'sin enlace: lo pide');
+    fc.elements.url.value = 'no es un enlace'; mandar(fc);
+    await hasta(() => /dirección del repositorio/.test(texto(w, '[data-td-cod] .error')), 'enlace malo: lo dice el núcleo');
+    fc.elements.url.value = 'https://github.com/dueno/app-sin-licencia'; mandar(fc);
+    await hasta(() => hay(w, '[data-td-cod-i]'), 'analizado: informe y formulario', 6000);
+    ok(/Sin licencia/.test(texto(w, '.td-cod-cab')) && /Riesgo alto/.test(texto(w, '.td-cod-av')) && /README\.md:5/.test(texto(w, '.td-cod-av')), 'licencia, avisos con su nivel y archivo:línea');
+    ok(/1ce75d01b697/.test(texto(w, '.td-cod-inf .mono')), 'el commit fijado a la vista');
+    const fi = w.document.querySelector('[data-td-cod-i]');
+    ok(/\.\/codigo/.test(fi.elements.compose.value) && fi.elements.base_datos.value === '/srv/crewdeck', 'compose editable y carpeta de datos');
+    ok(/ejecuta el código/.test(fi.textContent), 'avisa que construir ejecuta su código');
+    mandar(fi);
+    await hasta(() => /licencia/.test(texto(w, '[data-td-cod-i] .error')), 'sin marcar la licencia no sigue');
+    fi.elements.acepto_licencia.checked = true; mandar(fi);
+    await hasta(() => /riesgo alto/.test(texto(w, '[data-td-cod-i] .error')), 'sin marcar los avisos altos no sigue');
+    fi.elements.acepto_alto.checked = true;
+    fi.elements.compose.value = fi.elements.compose.value.replace('restart:', 'privileged: true\n    restart:');
+    mandar(fi);
+    await hasta(() => hay(w, '[data-td-cod-i] [name=acepto_riesgos]') && /privilegiado/.test(texto(w, '.td-cod-riesgos')), 'permisos delicados: los enseña y pide aceptarlos', 6000);
+    fi.elements.acepto_riesgos.checked = true; mandar(fi);
+    await hasta(() => /Construida e instalada/.test(texto(w, '.td-cod-inf')) && hay(w, '.td-cod-inf a[href*="docker/proyectos"]'), 'instalada: enlace al proyecto en Docker', 6000);
+    // Construir en otro equipo (§5.35, fase 3).
+    try { w.localStorage.removeItem('crewdeck.td.donde'); } catch (er) { /* */ }
+    await ir(w, 'tienda'); await ir(w, 'tienda/codigo');
+    await hasta(() => hay(w, '[data-td-cod] [name=url]'), 'otra vez la página');
+    const fc2 = w.document.querySelector('[data-td-cod]');
+    fc2.elements.url.value = 'https://github.com/dueno/app-buena'; mandar(fc2);
+    await hasta(() => w.document.querySelectorAll('[data-td-cod-i] [name=donde]').length === 3, '«Dónde se construye»: este servidor y los dos equipos', 6000);
+    const fi2 = w.document.querySelector('[data-td-cod-i]');
+    const donde2 = (v) => { const x = fi2.querySelector(`[name=donde][value="${v}"]`); x.checked = true; x.dispatchEvent(new w.Event('change', { bubbles: true })); };
+    donde2('2');
+    await hasta(() => /no tiene Docker/.test(texto(w, '[data-td-cod-i] .td-donde-nota')) && fi2.querySelector('[type=submit]').disabled, 'equipo sin Docker: no deja construir');
+    donde2('1');
+    await hasta(() => fi2.elements.base_datos.value === '/home/axel/crewdeck-datos' && /el código viaja allí/.test(texto(w, '[data-td-cod-i] .td-donde-nota')), 'nas-casa: su carpeta y el aviso de que el código se ejecuta allí');
+    mandar(fi2);
+    await hasta(() => hay(w, '.id-capa form input[type=password]') && /nas-casa/.test(texto(w, '.id-capa')), 'pide la contraseña y dice dónde se construye', 6000);
+    escribir(w, '.id-capa form input[type=password]', 'prueba1234'); clic(w, '.id-capa form [type=submit]');
+    await hasta(() => /Construida e instalada en nas-casa/.test(texto(w, '.td-cod-inf')) && hay(w, '.td-cod-inf a[href="#/equipos"]') && /crewdeck-apps/.test(texto(w, '.td-cod-inf')), 'construida en nas-casa: dónde quedó y enlace a Equipos', 6000);
+    try { w.localStorage.removeItem('crewdeck.td.donde'); } catch (er) { /* */ }
+
+    console.log('Versiones de las apps desde su código (§5.34, fase 2)');
+    await ir(w, 'tienda'); await ir(w, 'tienda/codigo');
+    await hasta(() => hay(w, '[data-td-ca-p="whoami"]'), 'lista «Tus apps desde su código»');
+    ok(/Versión nueva: v1\.11\.0/.test(texto(w, '[data-td-ca-p="whoami"]')) && /v1\.10\.3/.test(texto(w, '[data-td-ca-p="whoami"]')), 'la instalada y el aviso de versión nueva');
+    ok(!hay(w, '[data-td-ca-p="whoami"] [data-td-ca=volver]'), 'sin actualización previa: no hay «Volver»');
+    clic(w, '[data-td-ca-p="whoami"] [data-td-ca=revisar]');
+    await hasta(() => hay(w, '[data-td-ca-act]'), 'qué cambió: informe y botón de actualizar', 6000);
+    const ca = w.document.querySelector('.td-ca-cambios');
+    ok(/De v1\.10\.3 a v1\.11\.0/.test(ca.querySelector('h3').textContent) && /14 commits/.test(ca.textContent) && /3 archivos cambiados/.test(ca.textContent), 'de qué versión a cuál, commits y archivos');
+    ok(/La licencia cambió/.test(ca.textContent) && ca.querySelectorAll('.td-ca-diff').length === 3, 'aviso de licencia, diffs de Dockerfile y LICENSE y la lista completa');
+    ok(!ca.querySelector('script') && /<script>/.test(ca.querySelector('pre').textContent), 'el diff se enseña como texto (sin interpretar HTML)');
+    const fa = w.document.querySelector('[data-td-ca-act]');
+    fa.querySelector('[type=submit]').click();
+    await hasta(() => /licencia/.test(texto(w, '[data-td-ca-act] .error')), 'sin marcar la licencia no actualiza');
+    fa.elements.acepto_licencia.checked = true; fa.querySelector('[type=submit]').click();
+    await hasta(() => hay(w, '.id-capa form input[type=password]') && /Construye y ejecuta/.test(texto(w, '.id-capa')), 'pide la contraseña y dice qué se ejecuta', 6000);
+    escribir(w, '.id-capa form input[type=password]', 'prueba1234'); clic(w, '.id-capa form [type=submit]');
+    await hasta(() => /v1\.11\.0/.test(texto(w, '[data-td-ca-p="whoami"] .td-ca-cab small')) && hay(w, '[data-td-ca-p="whoami"] [data-td-ca=volver]'), 'actualizada: en v1.11.0 y con «Volver a v1.10.3»', 6000);
+    ok(/Volver a v1\.10\.3/.test(texto(w, '[data-td-ca-p="whoami"] [data-td-ca=volver]')) && !/Versión nueva/.test(texto(w, '[data-td-ca-p="whoami"]')), 'ya sin aviso de versión nueva');
+    w.confirm = () => true;
+    clic(w, '[data-td-ca-p="whoami"] [data-td-ca=volver]');
+    await hasta(() => /v1\.10\.3/.test(texto(w, '[data-td-ca-p="whoami"] .td-ca-cab small')) && !hay(w, '[data-td-ca-p="whoami"] [data-td-ca=volver]'), 'volvió a v1.10.3 y ya no se puede volver otra vez', 6000);
+    clic(w, '[data-td-ca-p="whoami"] [data-td-ca=revisar]');
+    await hasta(() => /Está al día/.test(texto(w, '[data-td-ca-p="whoami"] .td-ca-res')), 'buscar versión nueva: «Está al día»', 6000);
     w.close();
   } catch (e) {
     fallos++; console.error(e);
