@@ -3,3 +3,5 @@
 # esta clave. Sin clave (solo comentarios), se fía de la descarga por https de la dirección fija, como el instalador;
 # en los dos casos, cada binario y APK se comprueba con la suma sha256 que trae version.json.
 # Para crearla: crewdeck tienda clave <carpeta fuera del repositorio>, y pegar aquí el contenido del .pub.
+untrusted comment: minisign public key 5A7161F3944F16E1
+RWThFk+U82FxWvfJ1/Ioleuxs7rqL88APTdVbLzvosc6B3BZ3qZpjc0d

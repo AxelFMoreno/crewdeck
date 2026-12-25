@@ -50,11 +50,11 @@ pub fn crear_tablas(c: &rusqlite::Connection) -> rusqlite::Result<()> {
 
 /// Repositorio de la tienda oficial (formato CasaOS). Vacío = sin tienda oficial. Se puede cambiar con
 /// `CREWDECK_TIENDA_OFICIAL` en el entorno del servicio (por ejemplo, un Forgejo de la red de casa); `no` la desactiva.
-const TIENDA_OFICIAL: &str = "";
+const TIENDA_OFICIAL: &str = "https://github.com/AxelFMoreno/crewdeck-apps";
 /// Clave pública (línea base64 del `.pub` de minisign) con la que se comprueba la tienda oficial. Vacía hasta que
 /// el responsable genere la de verdad (DISENO §5.18: `crewdeck tienda clave`); se puede poner con `CREWDECK_TIENDA_OFICIAL_CLAVE`.
 /// Sin clave, la tienda oficial no se usa: nunca se acepta sin firma.
-const CLAVE_OFICIAL: &str = "";
+const CLAVE_OFICIAL: &str = "RWTDCRNy/b+kyLv2XzsCFMJr9wpaFIO2EXofIaXqu+V1Nb1ZPi+mlc2d";
 
 fn clave_oficial() -> Option<crate::firma::Publica> {
     let c = std::env::var("CREWDECK_TIENDA_OFICIAL_CLAVE").unwrap_or_else(|_| CLAVE_OFICIAL.to_string());
