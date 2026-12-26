@@ -84,7 +84,17 @@ function crearUsuario(usuario, contrasena, extra) {
 // ---- Agentes (hito 4) ----
 // Modelo y esfuerzo por motor (como motores.rs: MODELOS y ESFUERZOS).
 const ELECCION_OP = { claude: [['fable', 'opus', 'sonnet', 'haiku'], ['low', 'medium', 'high', 'xhigh', 'max']], gemini: [['auto', 'pro', 'flash', 'flash-lite'], []], codex: [[], ['minimal', 'low', 'medium', 'high', 'xhigh']], antigravity: [[], ['none', 'low', 'medium', 'high', 'xhigh', 'max']] };
-const opcionesDe = (tipo) => (ELECCION_OP[tipo] ? { modelos: ELECCION_OP[tipo][0], esfuerzos: ELECCION_OP[tipo][1] } : { modelos: null, esfuerzos: [] });
+// Tamaño de contexto (como motores.rs: CONTEXTOS y CONTEXTO_NORMAL).
+const CONTEXTOS = { claude: ['100k', '150k', '200k'], codex: ['100k', '150k', '200k'], ollama: ['8k', '16k', '32k'] };
+const contextosDe = (tipo) => CONTEXTOS[tipo] || [];
+const contextoONormal = (tipo, v) => (contextosDe(tipo).includes(v) ? v : contextosDe(tipo).includes('150k') ? '150k' : '');
+const opcionesDe = (tipo) => ({ ...(ELECCION_OP[tipo] ? { modelos: ELECCION_OP[tipo][0], esfuerzos: ELECCION_OP[tipo][1] } : { modelos: null, esfuerzos: [] }), contextos: contextosDe(tipo) });
+// El que vale en una sala: el del agente en la sala, el de la sala para todos, el de su ficha o el normal.
+function contextoPara(s, a) {
+  const l = contextosDe(a.tipo), cs = s.contexto || {};
+  const vale = (v) => (typeof v === 'string' && l.includes(v) ? v : null);
+  return vale((cs.agentes || {})[a.id]) || vale(cs.todos) || contextoONormal(a.tipo, (a.eleccion || {}).contexto || '');
+}
 const TIPOS_AGENTE = [{ tipo: 'claude', nombre: 'Claude Code', vincular: true, maneras: ['cuenta'], cuenta: 'cuenta de Claude', donde_clave: null, pegar_codigo: true },
   { tipo: 'eco', nombre: 'Agente de prueba (eco)', vincular: false, maneras: [], cuenta: 'cuenta de Claude', donde_clave: null, pegar_codigo: true },
   // 63: Gemini CLI y Codex, con su cuenta o una clave de API.
@@ -282,7 +292,7 @@ if (opcion('listo')) {
   AG.lista.push(agenteNuevo('Claude A', 'claude', { estado: 'funcionando', creado: t - 86400,
     // Panel de consumo: lo que guarda chat.rs del último turno de Claude (ventanas de la cuenta, contexto…).
     consumo: { motor: 'claude', modelo: 'claude-opus-5-5', version: '2.1.358', ventanas: { five_hour: { uso: 0.54, reinicia: t + 7800, estado: 'allowed' }, seven_day: { uso: 0.93, reinicia: t + 3 * 86400, estado: 'allowed' } },
-      contexto: { usados: 78000, maximo: 150000 }, subagentes: ['claude', 'Explore', 'Plan'], ultimo: { usd: 41.28, ms: 46600, pasos: 4, salida: 1900 }, momento: t - 600, token_caduca: t + 21 * 86400 + 3 * 3600 + 120, limite: 'allowed_warning', uso_extra: false } }));
+      contexto: { usados: 78000, maximo: 1000000, tope: 150000 }, subagentes: ['claude', 'Explore', 'Plan'], ultimo: { usd: 41.28, ms: 46600, pasos: 4, salida: 1900 }, momento: t - 600, token_caduca: t + 21 * 86400 + 3 * 3600 + 120, limite: 'allowed_warning', uso_extra: false } }));
   abrirSesion('admin', '192.168.0.57', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) Gecko/20100101 Firefox/133.0', t - 9 * 86400, t - 4 * 86400);
   REPOS.lista.push({ id: REPOS.sig++, nombre: 'crewdeck', url: 'http://192.168.0.33:3000/equipo/crewdeck.git', token: true, agentes: new Set([AG.lista[0].id]), sin_subir: ['ana/memoria-ui', 'main'], commits: commitsFalsos(8, t - 1800) });
   REPOS.lista.push({ id: REPOS.sig++, nombre: 'notas', url: null, token: false, agentes: new Set(), sin_subir: [], commits: commitsFalsos(2, t - 5 * 86400) });
@@ -325,10 +335,11 @@ function vistaMensaje(m) {
 }
 function estadoSala(s) {
   return { id: s.id, nombre: s.nombre, pausada: s.pausada, seguidos: s.seguidos, max_seguidos: s.max_seguidos,
+    contexto_sala: { todos: '', agentes: {}, ...(s.contexto || {}) }, contextos: CONTEXTOS,
     agentes: agentesSala(s).map(({ a }) => {
       const p = CH.pensando.get(a.id), aqui = p && p.sala === s.id, pausa = pausaDe(a);
       return { id: a.id, nombre: a.nombre, tipo: a.tipo, estado: aqui ? 'pensando' : (p || a.respondiendo) ? 'ocupado' : 'libre', detalle: aqui ? p.detalle : null,
-        cola: CH.pend.has(s.id + ':' + a.id), uso: usoDe(a), pausa: pausa ? { motivo: pausa[0], reanuda: pausa[1] } : null, consumo: a.consumo || null, topes: a.topes, eleccion: { ...(a.eleccion || { modelo: '', esfuerzo: '' }) }, icono: a.icono || null, opciones: opcionesDe(a.tipo) };
+        cola: CH.pend.has(s.id + ':' + a.id), uso: usoDe(a), pausa: pausa ? { motivo: pausa[0], reanuda: pausa[1] } : null, consumo: a.consumo || null, topes: a.topes, eleccion: { ...(a.eleccion || { modelo: '', esfuerzo: '' }) }, icono: a.icono || null, opciones: opcionesDe(a.tipo), contexto: contextoPara(s, a) };
     }) };
 }
 function emitir(sala, ev, datos) {
@@ -889,12 +900,13 @@ async function api(req, res, ruta) {
     }
     if (accion === 'PUT eleccion') {
       const op = opcionesDe(a.tipo);
-      if (!op.modelos) return error(res, 400, 'Este agente no deja elegir modelo aquí');
-      const modelo = String(cuerpo.modelo || '').trim(), esfuerzo = String(cuerpo.esfuerzo || '').trim();
+      if (!op.modelos && !op.contextos.length) return error(res, 400, 'Este agente no deja elegir modelo aquí');
+      const modelo = op.modelos ? String(cuerpo.modelo || '').trim() : '', esfuerzo = op.modelos ? String(cuerpo.esfuerzo || '').trim() : '', contexto = String(cuerpo.contexto || '').trim();
+      if (contexto && !op.contextos.includes(contexto)) return error(res, 400, 'Ese tamaño de contexto no existe para este agente');
       if (modelo && !/^[A-Za-z0-9._:@/-]{1,100}$/.test(modelo)) return error(res, 400, 'Ese nombre de modelo no es válido: solo letras, números y . _ : / @ -');
       if (esfuerzo && !op.esfuerzos.includes(esfuerzo)) return error(res, 400, 'Ese nivel de esfuerzo no existe para este agente');
       const agente = a.tipo === 'antigravity' ? String(cuerpo.agente || '').trim() : '';
-      a.eleccion = { modelo, esfuerzo, agente };
+      a.eleccion = { modelo, esfuerzo, agente, contexto };
       for (const s of CH.salas || []) if (s.agentes.some((x) => x.id === a.id)) emitir(s.id, 'estado', estadoSala(s));
       return json(res, 200, a.eleccion);
     }
@@ -1341,6 +1353,19 @@ async function api(req, res, ruta) {
       if (cuerpo.nombre !== undefined) s.nombre = cuerpo.nombre.trim();
       if (cuerpo.agentes !== undefined) ponerAgentes(s, cuerpo.agentes);
       if (cuerpo.max_seguidos !== undefined) s.max_seguidos = cuerpo.max_seguidos;
+      if (cuerpo.contexto !== undefined) {
+        const c = cuerpo.contexto || {}, todosLos = Object.values(CONTEXTOS).flat();
+        if (c.todos && !todosLos.includes(c.todos)) return error(res, 400, 'Ese tamaño de contexto no existe');
+        const ags = {};
+        for (const [k, v] of Object.entries(c.agentes || {})) {
+          if (!v) continue;
+          const a = AG.lista.find((x) => x.id === Number(k));
+          if (!a) return error(res, 400, 'Ese agente no existe');
+          if (!contextosDe(a.tipo).includes(v)) return error(res, 400, 'Ese tamaño de contexto no existe para ese agente');
+          ags[k] = v;
+        }
+        s.contexto = { todos: c.todos || '', agentes: ags };
+      }
       if (miembros) s.miembros = miembros;
       emitirEstado(s);
       return json(res, 200, vista(s));

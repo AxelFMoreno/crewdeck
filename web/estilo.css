@@ -622,6 +622,10 @@ textarea.input{resize:vertical;min-height:74px;font-size:14px;line-height:1.5}
 .ch-ags{border:0;padding:0;margin:0 0 14px;min-width:0}
 .ch-ags legend{font-size:13px;color:var(--texto2);margin-bottom:8px;padding:0}
 .ch-miembros{border:0;padding:0;margin:0 0 14px;min-width:0}
+.ch-ctx{border:0;padding:0;margin:0 0 14px;min-width:0}
+.ch-ctx legend{font-size:13px;color:var(--texto2);margin-bottom:8px;padding:0}
+.ch-ctx-por{margin:4px 0 6px}
+.ch-ctx-por>summary{cursor:pointer;color:var(--texto2);font-size:13px;margin-bottom:8px}
 .ch-miembros legend{font-size:13px;color:var(--texto2);margin-bottom:8px;padding:0}
 .ch-miembros-l{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:6px}
 .ch-miembros-l .dc-fs-op span{display:inline-flex;align-items:center;gap:6px}

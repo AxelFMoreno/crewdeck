@@ -992,6 +992,7 @@ async fn tipos_agente(State(e): State<Estado>, h: HeaderMap) -> R<Json<Value>> {
                 // Modelo y esfuerzo que se pueden elegir (null: este tipo no deja).
                 "modelos": crate::motores::modelos_de(t),
                 "esfuerzos": crate::motores::esfuerzos_de(t),
+                "contextos": crate::motores::contextos_de(t),
             })
         })
         .collect::<Vec<_>>())))
@@ -1303,7 +1304,7 @@ async fn preguntar_agente(State(e): State<Estado>, h: HeaderMap, Path(id): Path<
 /// Escribe en el contenedor las reglas generales, las del agente y sus carpetas.
 /// Modelo y esfuerzo elegidos para un agente: `{modelo, esfuerzo}` (vacíos = los de la cuenta).
 pub(crate) fn eleccion_de(e: &Estado, id: i64) -> Value {
-    e.0.datos.ajuste(&format!("eleccion:{id}")).and_then(|x| serde_json::from_str::<Value>(&x).ok()).unwrap_or_else(|| json!({ "modelo": "", "esfuerzo": "", "agente": "" }))
+    e.0.datos.ajuste(&format!("eleccion:{id}")).and_then(|x| serde_json::from_str::<Value>(&x).ok()).unwrap_or_else(|| json!({ "modelo": "", "esfuerzo": "", "agente": "", "contexto": "" }))
 }
 
 /// Iconos y colores que se pueden elegir para un agente (los dibujos están en el sprite de la web: `av-<icono>`).
@@ -1345,6 +1346,7 @@ async fn opciones_agente(State(e): State<Estado>, h: HeaderMap, Path(id): Path<i
     let f = e.0.datos.agente(id).ok_or_else(|| error(StatusCode::NOT_FOUND, "Ese agente no existe"))?;
     let mut v = ag::opciones_reales(id, &f.tipo).await;
     v["esfuerzos"] = json!(crate::motores::esfuerzos_de(&f.tipo));
+    v["contextos"] = json!(crate::motores::contextos_de(&f.tipo));
     v["sugerencias"] = json!(crate::motores::modelos_de(&f.tipo));
     Ok(Json(v))
 }
@@ -1358,16 +1360,25 @@ pub struct Eleccion {
     /// Solo Antigravity: uno de `agy agents`.
     #[serde(default)]
     agente: String,
+    /// Tamaño de contexto («150k»…; vacío = el normal). Ver `motores::CONTEXTOS`.
+    #[serde(default)]
+    contexto: String,
 }
 
 /// PUT /api/agentes/{id}/eleccion: el modelo y el esfuerzo del agente (vale desde su siguiente turno).
 async fn eleccion_agente(State(e): State<Estado>, h: HeaderMap, Path(id): Path<i64>, Json(p): Json<Eleccion>) -> R<Json<Value>> {
     admin(&e, &h)?;
     let f = e.0.datos.agente(id).ok_or_else(|| error(StatusCode::NOT_FOUND, "Ese agente no existe"))?;
-    if crate::motores::modelos_de(&f.tipo).is_none() {
+    let con_modelo = crate::motores::modelos_de(&f.tipo).is_some();
+    if !con_modelo && crate::motores::contextos_de(&f.tipo).is_empty() {
         return Err(error(StatusCode::BAD_REQUEST, "Este agente no deja elegir modelo aquí"));
     }
-    let (modelo, esfuerzo) = (p.modelo.trim().to_string(), p.esfuerzo.trim().to_string());
+    // La IA local solo elige el contexto (su modelo va en la pestaña Modelo).
+    let (modelo, esfuerzo) = if con_modelo { (p.modelo.trim().to_string(), p.esfuerzo.trim().to_string()) } else { (String::new(), String::new()) };
+    let contexto = p.contexto.trim().to_string();
+    if !contexto.is_empty() && !crate::motores::contextos_de(&f.tipo).contains(&contexto.as_str()) {
+        return Err(error(StatusCode::BAD_REQUEST, "Ese tamaño de contexto no existe para este agente"));
+    }
     if !modelo.is_empty() && !crate::motores::modelo_valido(&modelo) {
         return Err(error(StatusCode::BAD_REQUEST, "Ese nombre de modelo no es válido: solo letras, números y . _ : / @ -"));
     }
@@ -1378,9 +1389,11 @@ async fn eleccion_agente(State(e): State<Estado>, h: HeaderMap, Path(id): Path<i
     if !agente.is_empty() && !crate::motores::agente_valido(&agente) {
         return Err(error(StatusCode::BAD_REQUEST, "Ese agente de Antigravity no es válido"));
     }
-    let v = json!({ "modelo": modelo, "esfuerzo": esfuerzo, "agente": agente });
+    let v = json!({ "modelo": modelo, "esfuerzo": esfuerzo, "agente": agente, "contexto": contexto });
     e.0.datos.poner_ajuste(&format!("eleccion:{id}"), &v.to_string()).map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "No se pudo guardar"))?;
     ag::poner_eleccion(id, &modelo, &esfuerzo, &agente);
+    ag::poner_contexto(id, crate::motores::contexto_tokens(crate::motores::contexto_o_normal(&f.tipo, &contexto)));
+    crate::chat::avisar_cambio_agente(&e, id);
     crate::bitacora::anotar(&e, "agentes", &format!("Modelo y esfuerzo de «{}»: {} · {}", f.nombre, if modelo.is_empty() { "el de la cuenta" } else { &modelo }, if esfuerzo.is_empty() { "el de la cuenta" } else { &esfuerzo }), Value::Null);
     Ok(Json(v))
 }
@@ -1389,6 +1402,9 @@ pub(crate) async fn escribir_reglas(e: &Estado, id: i64) -> Result<(), String> {
     // El modelo y el esfuerzo elegidos, para la orden de este turno.
     let el = eleccion_de(e, id);
     ag::poner_eleccion(id, el["modelo"].as_str().unwrap_or(""), el["esfuerzo"].as_str().unwrap_or(""), el["agente"].as_str().unwrap_or(""));
+    // El tamaño de contexto de su ficha (la sala lo cambia después, si eligió otro).
+    let tipo = e.0.datos.agente(id).map(|f| f.tipo).unwrap_or_default();
+    ag::poner_contexto(id, crate::motores::contexto_tokens(crate::motores::contexto_o_normal(&tipo, el["contexto"].as_str().unwrap_or(""))));
     // La IA local no tiene contenedor: sus reglas van como mensaje de sistema en cada turno.
     if e.0.datos.agente(id).is_some_and(|f| crate::ia_local::es_local(&f.tipo)) {
         return Ok(());

@@ -586,10 +586,15 @@ pub(crate) async fn turno(e: &Estado, agente: i64, nombre: &str, texto: &str, mu
     let base = base_de(e, &c.srv).await.map_err(|m| format!("{nombre} no pudo responder: {m}"))?;
     let generales = e.0.datos.ajuste("reglas_generales").unwrap_or_else(|| crate::agentes::PLANTILLA_REGLAS.to_string());
     let sistema = mensaje_sistema(nombre, &c.modelo, &generales, &e.0.datos.reglas_agente(agente));
-    let cuerpo = json!({
+    let mut cuerpo = json!({
         "model": c.modelo, "stream": true, "keep_alive": "10m",
         "messages": [{ "role": "system", "content": sistema }, { "role": "user", "content": texto }],
     });
+    // Tamaño de contexto elegido (ficha o sala): la memoria del modelo; sin elegir, la de su Ollama (8192).
+    let ctx = crate::agentes::contexto(agente);
+    if ctx > 0 {
+        cuerpo["options"] = json!({ "num_ctx": ctx });
+    }
     let paso = format!("Pensando con {}", c.modelo);
     al_paso(&paso);
     let inicio = Instant::now();

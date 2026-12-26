@@ -192,6 +192,44 @@ pub(crate) const ESFUERZOS: &[(&str, &[&str])] = &[
     ("antigravity", &["none", "low", "medium", "high", "xhigh", "max"]),
 ];
 
+/// Tamaño de contexto (pedido del proyecto, 26-dic): como en la Sala de chat, un tope a partir del cual el CLI resume
+/// la conversación solo y sigue en la misma sesión. Sin tope, la sesión crecía hasta la ventana entera del modelo y cada
+/// paso volvía a leerla toda (el consumo se disparaba). En la IA local es la memoria del modelo (`num_ctx` de Ollama).
+pub(crate) const CONTEXTOS: &[(&str, &[&str])] = &[("claude", &["100k", "150k", "200k"]), ("codex", &["100k", "150k", "200k"]), ("ollama", &["8k", "16k", "32k"])];
+
+/// El tope normal (el de la Sala de chat). La IA local, sin elegir, usa el de su Ollama (8192).
+pub(crate) const CONTEXTO_NORMAL: &str = "150k";
+
+pub(crate) fn contextos_de(tipo: &str) -> &'static [&'static str] {
+    CONTEXTOS.iter().find(|x| x.0 == tipo).map(|x| x.1).unwrap_or(&[])
+}
+
+/// El valor que vale para un tipo: el elegido si existe para ese motor; si no, el normal (o ninguno).
+pub(crate) fn contexto_o_normal(tipo: &str, elegido: &str) -> &'static str {
+    let l = contextos_de(tipo);
+    l.iter().find(|x| **x == elegido).copied().unwrap_or(if l.contains(&CONTEXTO_NORMAL) { CONTEXTO_NORMAL } else { "" })
+}
+
+/// «150k» → 150 000 (0 si no es un valor de la lista).
+pub(crate) fn contexto_tokens(v: &str) -> u64 {
+    if !CONTEXTOS.iter().any(|x| x.1.contains(&v)) {
+        return 0;
+    }
+    v.strip_suffix('k').and_then(|n| n.parse::<u64>().ok()).map(|n| n * 1000).unwrap_or(0)
+}
+
+/// Lo que se añade a la orden para el tope de contexto (con espacio delante; vacío sin tope).
+pub(crate) fn args_contexto(tipo: &str, tokens: u64) -> String {
+    if tokens == 0 {
+        return String::new();
+    }
+    match tipo {
+        "claude" => format!(" --settings '{{\"autoCompactWindow\":{tokens}}}'"),
+        "codex" => format!(" -c model_auto_compact_token_limit={tokens}"),
+        _ => String::new(),
+    }
+}
+
 pub(crate) fn modelos_de(tipo: &str) -> Option<&'static [&'static str]> {
     MODELOS.iter().find(|x| x.0 == tipo).map(|x| x.1)
 }
@@ -283,9 +321,9 @@ pub(crate) fn args_eleccion(tipo: &str, modelo: &str, esfuerzo: &str) -> String 
 
 /// La orden del turno con el modelo y el esfuerzo elegidos. En Codex van justo tras `codex exec` (antes de `resume`);
 /// en los demás, al final.
-pub(crate) fn guion_con(tipo: &str, sesion: Option<&str>, modelo: &str, esfuerzo: &str, agente: &str) -> Option<String> {
+pub(crate) fn guion_con(tipo: &str, sesion: Option<&str>, modelo: &str, esfuerzo: &str, agente: &str, contexto: u64) -> Option<String> {
     let g = guion(tipo, sesion)?;
-    let a = args_eleccion_con(tipo, modelo, esfuerzo, agente);
+    let a = args_eleccion_con(tipo, modelo, esfuerzo, agente) + &args_contexto(tipo, contexto);
     if a.is_empty() {
         return Some(g);
     }
@@ -300,8 +338,8 @@ fn sesion_valida(s: &str) -> bool {
 /// La orden del turno (el texto llega como `$1`, nunca dentro del guion).
 /// El CLI de cada motor en modo interactivo, para el «modo terminal» del chat (como en el panel de casa), con el mismo
 /// modelo, esfuerzo y agente elegidos para la sala.
-pub(crate) fn guion_terminal(tipo: &str, modelo: &str, esfuerzo: &str, agente: &str) -> Option<String> {
-    let a = args_eleccion_con(tipo, modelo, esfuerzo, agente);
+pub(crate) fn guion_terminal(tipo: &str, modelo: &str, esfuerzo: &str, agente: &str, contexto: u64) -> Option<String> {
+    let a = args_eleccion_con(tipo, modelo, esfuerzo, agente) + &args_contexto(tipo, contexto);
     let clave = |var: &str| format!("K=\"$(cat {ARCHIVO_CLAVE} 2>/dev/null)\"; [ -n \"$K\" ] && export {var}=\"$K\"; unset K; ");
     Some(match tipo {
         "claude" => format!("umask 002; export CLAUDE_CODE_OAUTH_TOKEN=\"$(cat {} 2>/dev/null)\"; exec claude --permission-mode bypassPermissions $([ -d /memoria ] && echo --add-dir /memoria){a}", crate::agentes::ARCHIVO_TOKEN),
@@ -692,15 +730,31 @@ mod pruebas {
         assert_eq!(args_eleccion("gemini", "flash", "high"), " -m flash");
         assert_eq!(args_eleccion("antigravity", "gemini-helium-high", "max"), " --model gemini-helium-high --effort max");
         assert_eq!(args_eleccion("opencode", "x", "high"), "");
-        let c = guion_con("codex", Some("0199a213-81c0"), "gpt-5", "high", "").unwrap();
+        let c = guion_con("codex", Some("0199a213-81c0"), "gpt-5", "high", "", 0).unwrap();
         assert!(c.contains("exec codex exec -m gpt-5 -c model_reasoning_effort=high resume 0199a213-81c0"));
-        assert!(guion_con("gemini", None, "pro", "", "x").unwrap().ends_with(" -m pro"));
-        assert_eq!(guion_con("gemini", None, "", "", "").unwrap(), guion("gemini", None).unwrap());
-        assert!(guion_con("antigravity", None, "gemini-helium-high", "", "revisor").unwrap().ends_with(" --model gemini-helium-high --agent revisor"));
-        assert!(guion_terminal("claude", "opus", "high", "").unwrap().ends_with("exec claude --permission-mode bypassPermissions $([ -d /memoria ] && echo --add-dir /memoria) --model opus --effort high"));
-        assert!(guion_terminal("antigravity", "", "", "revisor").unwrap().ends_with("--dangerously-skip-permissions --agent revisor"));
-        assert!(guion_terminal("eco", "", "", "").is_none());
-        assert!(!guion_con("antigravity", None, "", "", "x; reboot").unwrap().contains("--agent"));
+        assert!(guion_con("gemini", None, "pro", "", "x", 0).unwrap().ends_with(" -m pro"));
+        assert_eq!(guion_con("gemini", None, "", "", "", 0).unwrap(), guion("gemini", None).unwrap());
+        assert!(guion_con("antigravity", None, "gemini-helium-high", "", "revisor", 0).unwrap().ends_with(" --model gemini-helium-high --agent revisor"));
+        assert!(guion_terminal("claude", "opus", "high", "", 0).unwrap().ends_with("exec claude --permission-mode bypassPermissions $([ -d /memoria ] && echo --add-dir /memoria) --model opus --effort high"));
+        assert!(guion_terminal("antigravity", "", "", "revisor", 0).unwrap().ends_with("--dangerously-skip-permissions --agent revisor"));
+        assert!(guion_terminal("eco", "", "", "", 0).is_none());
+        assert!(!guion_con("antigravity", None, "", "", "x; reboot", 0).unwrap().contains("--agent"));
+        // Tamaño de contexto: como la Sala de chat (autoCompactWindow), Codex con su tope de compactar.
+        assert_eq!(contexto_tokens("150k"), 150_000);
+        assert_eq!(contexto_tokens("8k"), 8000);
+        assert_eq!(contexto_tokens("999k"), 0);
+        assert_eq!(contexto_tokens("1m"), 0);
+        assert_eq!(contexto_o_normal("claude", ""), "150k");
+        assert_eq!(contexto_o_normal("claude", "200k"), "200k");
+        assert_eq!(contexto_o_normal("claude", "16k"), "150k");
+        assert_eq!(contexto_o_normal("ollama", ""), "");
+        assert_eq!(contexto_o_normal("gemini", "150k"), "");
+        assert_eq!(args_contexto("claude", 150_000), " --settings '{\"autoCompactWindow\":150000}'");
+        assert_eq!(args_contexto("gemini", 150_000), "");
+        assert_eq!(args_contexto("claude", 0), "");
+        let c = guion_con("codex", Some("0199a213-81c0"), "", "", "", 100_000).unwrap();
+        assert!(c.contains("exec codex exec -c model_auto_compact_token_limit=100000 resume 0199a213-81c0"), "{c}");
+        assert!(guion_terminal("claude", "", "", "", 200_000).unwrap().ends_with("--settings '{\"autoCompactWindow\":200000}'"));
         // Lo que dicen `agy models` y `agy agents` (como en el chat UI de Antigravity).
         let m = leer_modelos_agy("Fetching available models...\ngemini-helium-high\tGemini Helium (High)\ngemini-4-hydrogen-low\tGemini Hydrogen (Low)\nmalo;x\tNo\n");
         assert_eq!(m.len(), 2);

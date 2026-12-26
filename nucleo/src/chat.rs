@@ -213,11 +213,38 @@ fn estado_sala(e: &Estado, sala: i64) -> Value {
                 // Modelo y esfuerzo (se cambian desde el panel de consumo).
                 "eleccion": crate::api::eleccion_de(e, a.id),
                 "icono": crate::api::icono_de(e, a.id),
-                "opciones": json!({ "modelos": crate::motores::modelos_de(&a.tipo), "esfuerzos": crate::motores::esfuerzos_de(&a.tipo) }),
+                "opciones": json!({ "modelos": crate::motores::modelos_de(&a.tipo), "esfuerzos": crate::motores::esfuerzos_de(&a.tipo), "contextos": crate::motores::contextos_de(&a.tipo) }),
+                // El tamaño de contexto que usará en esta sala («» si su motor no tiene).
+                "contexto": contexto_para(e, sala, a.id, &a.tipo),
             })
         })
         .collect();
-    json!({ "id": sala, "nombre": nombre, "agentes": agentes, "pausada": pausada, "seguidos": seguidos, "max_seguidos": max })
+    json!({ "id": sala, "nombre": nombre, "agentes": agentes, "pausada": pausada, "seguidos": seguidos, "max_seguidos": max,
+        "contexto_sala": contexto_sala(e, sala),
+        "contextos": crate::motores::CONTEXTOS.iter().map(|(t, l)| (t.to_string(), json!(l))).collect::<serde_json::Map<_, _>>() })
+}
+
+/// Tamaño de contexto elegido en la sala: `{todos, agentes: {id: valor}}` (vacíos = el de la ficha de cada agente).
+pub(crate) fn contexto_sala(e: &Estado, sala: i64) -> Value {
+    e.0.datos.ajuste(&format!("contexto_sala:{sala}")).and_then(|x| serde_json::from_str::<Value>(&x).ok()).unwrap_or_else(|| json!({ "todos": "", "agentes": {} }))
+}
+
+/// El que vale para un agente en una sala: el suyo en la sala; si no, el de la sala para todos; si no, el de su ficha;
+/// si no, el normal. Un valor que su motor no tiene (p. ej. «150k» para la IA local) se salta.
+pub(crate) fn contexto_para(e: &Estado, sala: i64, agente: i64, tipo: &str) -> String {
+    let l = crate::motores::contextos_de(tipo);
+    let cs = contexto_sala(e, sala);
+    let ficha = crate::api::eleccion_de(e, agente);
+    let vale = |v: &Value| v.as_str().filter(|x| l.contains(x)).map(String::from);
+    vale(&cs["agentes"][agente.to_string()]).or_else(|| vale(&cs["todos"])).unwrap_or_else(|| crate::motores::contexto_o_normal(tipo, ficha["contexto"].as_str().unwrap_or("")).to_string())
+}
+
+#[derive(Deserialize, Default)]
+pub struct ContextoSala {
+    #[serde(default)]
+    todos: String,
+    #[serde(default)]
+    agentes: std::collections::HashMap<String, String>,
 }
 
 fn emitir_estado(e: &Estado, sala: i64) {
@@ -493,6 +520,8 @@ async fn turno(e: &Estado, sala: i64, agente: i64) {
     if let Err(m) = crate::api::escribir_reglas(e, agente).await {
         eprintln!("Reglas de {}: {m}", a.nombre);
     }
+    // El tamaño de contexto de esta sala (si eligió uno propio, manda sobre el de la ficha).
+    ag::poner_contexto(agente, crate::motores::contexto_tokens(&contexto_para(e, sala, agente, &a.tipo)));
     let al_paso = {
         let e = e.clone();
         move |p: &str| {
@@ -677,6 +706,8 @@ pub struct CambioSala {
     miembros: Option<Vec<i64>>,
     agentes: Option<Vec<i64>>,
     max_seguidos: Option<i64>,
+    /// Tamaño de contexto de la sala: uno para todos y/o uno por agente.
+    contexto: Option<ContextoSala>,
 }
 
 pub async fn cambiar(State(e): State<Estado>, h: HeaderMap, Path(id): Path<i64>, Json(p): Json<CambioSala>) -> R<Json<Value>> {
@@ -696,6 +727,22 @@ pub async fn cambiar(State(e): State<Estado>, h: HeaderMap, Path(id): Path<i64>,
     }
     if let Some(a) = p.agentes {
         poner_agentes(&e, id, &a)?;
+    }
+    if let Some(c) = p.contexto {
+        let todos_vale = crate::motores::CONTEXTOS.iter().any(|x| x.1.contains(&c.todos.as_str()));
+        if !c.todos.is_empty() && !todos_vale {
+            return Err(error(StatusCode::BAD_REQUEST, "Ese tamaño de contexto no existe"));
+        }
+        let mut ags = serde_json::Map::new();
+        for (k, v) in c.agentes.iter().filter(|x| !x.1.is_empty()).take(50) {
+            let tipo = k.parse::<i64>().ok().and_then(|i| e.0.datos.agente(i)).map(|f| f.tipo).ok_or_else(|| error(StatusCode::BAD_REQUEST, "Ese agente no existe"))?;
+            if !crate::motores::contextos_de(&tipo).contains(&v.as_str()) {
+                return Err(error(StatusCode::BAD_REQUEST, "Ese tamaño de contexto no existe para ese agente"));
+            }
+            ags.insert(k.clone(), json!(v));
+        }
+        let v = json!({ "todos": c.todos, "agentes": ags });
+        e.0.datos.poner_ajuste(&format!("contexto_sala:{id}"), &v.to_string()).map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "No se pudo guardar"))?;
     }
     if let Some(m) = p.miembros {
         for u in &m {

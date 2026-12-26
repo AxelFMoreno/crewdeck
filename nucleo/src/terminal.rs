@@ -115,7 +115,8 @@ pub async fn agente(State(e): State<Estado>, h: HeaderMap, Path(id): Path<i64>, 
     }
     let f = e.0.datos.agente(id).ok_or_else(|| error(StatusCode::NOT_FOUND, "Ese agente no existe"))?;
     let el = crate::api::eleccion_de(&e, id);
-    let orden = crate::motores::guion_terminal(&f.tipo, el["modelo"].as_str().unwrap_or(""), el["esfuerzo"].as_str().unwrap_or(""), el["agente"].as_str().unwrap_or(""))
+    let ctx = crate::motores::contexto_tokens(crate::motores::contexto_o_normal(&f.tipo, el["contexto"].as_str().unwrap_or("")));
+    let orden = crate::motores::guion_terminal(&f.tipo, el["modelo"].as_str().unwrap_or(""), el["esfuerzo"].as_str().unwrap_or(""), el["agente"].as_str().unwrap_or(""), ctx)
         .ok_or_else(|| error(StatusCode::BAD_REQUEST, "Este agente no tiene modo terminal"))?;
     if ABIERTAS.load(Ordering::Relaxed) >= MAX_TERMINALES {
         return Err(error(StatusCode::TOO_MANY_REQUESTS, "Ya hay demasiadas terminales abiertas: cierra alguna"));

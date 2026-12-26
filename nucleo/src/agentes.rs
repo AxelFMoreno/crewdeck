@@ -607,7 +607,24 @@ pub(crate) fn eleccion(id: i64) -> (String, String, String) {
 
 fn args_claude(id: i64) -> String {
     let (m, e, _) = eleccion(id);
-    crate::motores::args_eleccion("claude", &m, &e)
+    crate::motores::args_eleccion("claude", &m, &e) + &crate::motores::args_contexto("claude", contexto(id))
+}
+
+/// Tope de contexto (en tokens) del próximo turno de cada agente: el de su ficha, o el de la sala si se eligió ahí
+/// (lo ponen `api::escribir_reglas` y, para la sala, `chat` justo antes del turno). 0 = sin tope.
+static CONTEXTO: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<i64, u64>>> = std::sync::LazyLock::new(Default::default);
+
+pub fn poner_contexto(id: i64, tokens: u64) {
+    let mut m = CONTEXTO.lock().unwrap_or_else(|e| e.into_inner());
+    if tokens == 0 {
+        m.remove(&id);
+    } else {
+        m.insert(id, tokens);
+    }
+}
+
+pub(crate) fn contexto(id: i64) -> u64 {
+    CONTEXTO.lock().unwrap_or_else(|e| e.into_inner()).get(&id).copied().unwrap_or(0)
 }
 
 /// Lo que se puede elegir de verdad en el contenedor del agente (Antigravity: `agy models` y `agy agents`, como el
@@ -926,6 +943,10 @@ pub async fn turno(id: i64, tipo: &str, texto: &str, sesion: Option<&str>, mut a
         tokens: tokens_claude(&v),
         consumo: Some({
             let mut c = consumo_claude(inicio_cli.as_ref(), limites.as_ref(), &v);
+            // El tope de la conversación (como en la Sala): al llegar, Claude Code la resume solo.
+            if contexto(id) > 0 {
+                c["contexto"]["tope"] = serde_json::json!(contexto(id));
+            }
             if let Some(u) = &ultimo_uso {
                 c["contexto"]["usados"] = serde_json::json!(["input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens"].iter().map(|k| u[*k].as_u64().unwrap_or(0)).sum::<u64>());
             }
@@ -970,7 +991,7 @@ pub(crate) fn consumo_claude(init: Option<&serde_json::Value>, limites: Option<&
 /// Un turno de Gemini CLI, Codex… (encargo 63): la orden y el lector del JSON los da `motores.rs`.
 async fn turno_motor(id: i64, tipo: &str, texto: &str, sesion: Option<&str>, mut al_paso: impl FnMut(&str) + Send) -> Result<Turno, String> {
     let (m, e, a) = eleccion(id);
-    let guion = crate::motores::guion_con(tipo, sesion, &m, &e, &a).ok_or("Tipo desconocido")?;
+    let guion = crate::motores::guion_con(tipo, sesion, &m, &e, &a, contexto(id)).ok_or("Tipo desconocido")?;
     let inicio = std::time::Instant::now();
     let mut hijo = Command::new("docker")
         .args(["exec", "-w", "/home/agente/trabajo", &contenedor(id), "sh", "-c", &guion, "sh", texto])

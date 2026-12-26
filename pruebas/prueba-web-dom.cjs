@@ -669,7 +669,7 @@ async function aparte() {
     {
       const cl = [...d().querySelectorAll('#ch-consumo .cm-tarj')].find((x) => /Claude A/.test(x.textContent));
       ok(cl && /Ventana de 5 h · 54 %/.test(cl.textContent) && /Semanal · 93 %/.test(cl.textContent) && /se reinicia en 2 h (9|10) min/.test(cl.textContent), 'consumo: ventanas de 5 h y semanal con su reinicio');
-      ok(cl && cl.querySelector('.cm-barra.mal') && /Conversación · 52 %/.test(cl.textContent) && /78 k de 150 k/.test(cl.textContent), 'consumo: conversación y barra en rojo pasado el 90 %');
+      ok(cl && cl.querySelector('.cm-barra.mal') && /Conversación · 52 %/.test(cl.textContent) && /78 k de 150 k · se resume sola/.test(cl.textContent), 'consumo: conversación y barra en rojo pasado el 90 %');
       ok(cl && /claude-opus-5-5 · Claude Code 2\.1\.358/.test(cl.textContent) && /equivalente API/.test(cl.textContent) && /4 pasos/.test(cl.textContent) && cl.querySelectorAll('.cm-chips .chip').length === 3, 'consumo: modelo, último turno, duración y subagentes');
       ok(cl && /caduca en 21 d 3 h/.test(cl.textContent) && /Cerca del límite/.test(cl.textContent), 'consumo: caducidad del inicio de sesión y aviso de límite');
       const ec = [...d().querySelectorAll('#ch-consumo .cm-tarj')].find((x) => /Eco 1/.test(x.textContent));
@@ -700,6 +700,30 @@ async function aparte() {
       await hasta(() => /opus · alto/.test((tarj('Claude A').querySelector('.cm-el summary') || {}).textContent || ''), 'elección: guardar opus con esfuerzo alto');
       const ag = (await (await w.fetch('/api/agentes')).json()).find((x) => x.nombre === 'Claude A');
       ok(ag.eleccion.modelo === 'opus' && ag.eleccion.esfuerzo === 'high', 'elección: queda guardada en el agente');
+      // Tamaño de contexto (26-dic): lo normal es 150 000, como en la Sala de chat; 100 000 y 200 000 para elegir.
+      ok(/contexto 150 k/.test(tarj('Claude A').querySelector('.cm-el summary').textContent), 'contexto: sin elegir, 150 k como la Sala');
+      fe = tarj('Claude A').querySelector('form[data-form=eleccion]');
+      ok(fe && [...fe.querySelectorAll('select[name=contexto] option')].map((o) => o.value).join() === ',100k,200k' && /Normal \(150 000 tokens\)/.test(fe.textContent), 'contexto: normal de 150 000 y las otras dos medidas');
+      fe.querySelector('[name=contexto]').value = '200k';
+      fe.dispatchEvent(new w.Event('submit', { bubbles: true, cancelable: true }));
+      await hasta(() => /opus · alto · contexto 200 k/.test((tarj('Claude A').querySelector('.cm-el summary') || {}).textContent || ''), 'contexto: guardar 200 000 en la ficha');
+      const ag2 = (await (await w.fetch('/api/agentes')).json()).find((x) => x.nombre === 'Claude A');
+      ok(ag2.eleccion.contexto === '200k' && ag2.eleccion.modelo === 'opus', 'contexto: queda guardado sin tocar el modelo');
+      d().querySelector('[data-cm-cerrar]').click();
+      // En la sala: uno para todos o uno por agente (el eco no tiene contexto que elegir).
+      clic(w, '[data-ch="panel"][data-panel="editar"]');
+      await hasta(() => d().querySelector('#ch-panel form[data-ch-form=editar] .ch-ctx'), 'contexto de la sala: aparece en Editar');
+      const fs = d().querySelector('#ch-panel .ch-ctx'), idCl = String(ag2.id);
+      ok(fs.querySelector('select[name=ctx_todos]') && fs.querySelector(`select[name=ctx_${idCl}]`) && fs.querySelectorAll('.ch-ctx-por select').length === 1, 'contexto de la sala: para todos y uno solo por agente (el eco no)');
+      ok([...fs.querySelectorAll('select[name=ctx_todos] option')].map((o) => o.value).join() === ',100k,150k,200k', 'contexto de la sala: las medidas de sus agentes');
+      fs.querySelector(`select[name=ctx_${idCl}]`).value = '100k';
+      clic(w, '#ch-panel button[type=submit]');
+      await hasta(() => d().querySelector('#ch-panel').hidden, 'contexto de la sala: guardar');
+      const casa = (await (await w.fetch('/api/salas')).json()).find((x) => x.nombre === 'Casa');
+      const enSala = casa.agentes.find((x) => x.nombre === 'Claude A');
+      ok(casa.contexto_sala.agentes[idCl] === '100k' && enSala.contexto === '100k', 'contexto de la sala: el del agente en la sala manda sobre su ficha');
+      clic(w, '[data-ch="consumo"]');
+      await hasta(() => /contexto 100 k \(de la sala\)/.test(((tarj('Claude A') || {}).querySelector && (tarj('Claude A').querySelector('.cm-el summary') || {}).textContent) || ''), 'contexto de la sala: el panel de consumo lo dice');
       d().querySelector('[data-cm-cerrar]').click();
     }
     {

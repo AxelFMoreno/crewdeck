@@ -43,7 +43,8 @@ Talk to one or several agents in the same room. Type `@Claude` to address one; t
 
 - **Rooms per project**, each with its folder, rules, agents and repository.
 - **Attachments** (images, documents and 3D models with a viewer), and **live** replies while the agent works.
-- **Long conversations without cuts**: when the context fills up, Crewdeck summarizes it on its own and the agent carries on.
+- **Long conversations without cuts, with steady usage**: when the conversation reaches its **context size**, it summarizes itself and the agent carries on. 150,000 tokens by default (100,000 or 200,000 to choose), so every step doesn't reread the whole history and token usage stays steady.
+- **Context size per agent or per room**: each agent has its own, and a room can set one for all its agents or a different one for each. The usage panel shows how full the conversation is. Codex works the same way, and for your local AI it is the model's memory (8k, 16k or 32k).
 - **Export** a room, a date range or a single message to Markdown, with its attachments.
 
 ![An agent asks for permission to run commands on another machine](diseno/readme/imagenes/crewdeck-aprob-chat-pc-468597057.png)
@@ -649,7 +650,8 @@ Habla con uno o varios agentes en la misma sala. Escribe `@Claude` para dirigirt
 
 - **Salas por proyecto**, cada una con su carpeta, sus reglas, sus agentes y su repositorio.
 - **Adjuntos** (imágenes, documentos y modelos 3D con visor), y respuestas **en vivo** mientras el agente trabaja.
-- **Conversaciones largas sin cortes**: cuando el contexto se llena, Crewdeck lo resume solo y el agente sigue.
+- **Conversaciones largas sin cortes y con consumo estable**: cuando la conversación llega a su **tamaño de contexto**, se resume sola y el agente sigue. Por defecto son 150 000 tokens (o 100 000 o 200 000, a elegir): así no se relee todo el historial en cada paso y el consumo de tokens se mantiene estable.
+- **Tamaño de contexto por agente o por sala**: cada agente tiene el suyo, y una sala puede poner uno para todos sus agentes o uno distinto para cada uno. El panel de consumo muestra cuánto lleva la conversación. Codex funciona igual, y en tu IA local es la memoria del modelo (8k, 16k o 32k).
 - **Exporta** una sala, un rango de fechas o un solo mensaje a Markdown, con sus adjuntos.
 
 ![Un agente pide permiso para ejecutar comandos en otro equipo](diseno/readme/imagenes/crewdeck-aprob-chat-pc-468597057.png)

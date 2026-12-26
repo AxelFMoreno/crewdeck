@@ -6103,8 +6103,8 @@
       const loc = esLocal(a);
       // Un agente local no tiene Carpetas ni Máquinas virtuales: su pestaña es Modelo (y al revés).
       const fp = loc ? ({ carpetas: 'modelo', vms: 'modelo', docker: 'modelo' }[S.ag.ficha[a.id]] || S.ag.ficha[a.id] || 'consumo') : ({ modelo: 'carpetas' }[S.ag.ficha[a.id]] || S.ag.ficha[a.id] || 'consumo');
-      const conEleccion = !loc && Array.isArray(tipoDe(a).modelos);
-      const pest = [['consumo', 'Consumo'], ['reglas', 'Reglas'], ['icono', 'Icono'], ...(conEleccion ? [['eleccion', 'Modelo y esfuerzo']] : []), ...(loc ? [['modelo', 'Modelo']] : [['carpetas', 'Carpetas y repos'], ['vms', 'Máquinas virtuales'], ['docker', 'Docker'], ['internet', 'Internet']])];
+      const conEleccion = (!loc && Array.isArray(tipoDe(a).modelos)) || (tipoDe(a).contextos || []).length > 0;
+      const pest = [['consumo', 'Consumo'], ['reglas', 'Reglas'], ['icono', 'Icono'], ...(conEleccion ? [['eleccion', loc ? 'Contexto' : 'Modelo y esfuerzo']] : []), ...(loc ? [['modelo', 'Modelo']] : [['carpetas', 'Carpetas y repos'], ['vms', 'Máquinas virtuales'], ['docker', 'Docker'], ['internet', 'Internet']])];
       p.innerHTML = `<div class="ag-ficha">
         <h4 class="ag-ficha-t">Ficha de ${nom}</h4>
         <div class="pestanas chicas" role="tablist" aria-label="Ficha de ${nom}">
@@ -6348,7 +6348,8 @@
   // `agy agents`, como su chat UI) se elige de una lista; si no hay, se escribe con sugerencias.
   const LISTAS_REALES = ['claude', 'antigravity'];
   function formEleccion(a, op, donde) {
-    const el = a.eleccion || {}, mods = (op && op.modelos) || [], esf = (op && op.esfuerzos) || [];
+    const el = a.eleccion || {}, mods = (op && op.modelos) || [], esf = (op && op.esfuerzos) || [], ctxs = (op && op.contextos) || [];
+    const conModelo = !!(op && Array.isArray(op.modelos));
     const real = S.opAg && S.opAg[a.id], lista = real && Array.isArray(real.modelos) && real.modelos.length ? real.modelos : null;
     const agentes = a.tipo === 'antigravity' && real && Array.isArray(real.agentes) ? real.agentes : null;
     const cargando = !real && LISTAS_REALES.includes(a.tipo);
@@ -6361,11 +6362,28 @@
     const campoAgente = agentes ? `<label class="campo">Agente<select class="input" name="agente">${opt('', 'Antigravity (predeterminado)', !el.agente)}${agentes.map((x) => opt(x.id, x.nombre || x.id, el.agente === x.id)).join('')}${el.agente && !agentes.some((x) => x.id === el.agente) ? opt(el.agente, el.agente, true) : ''}</select></label>` : '';
     return `<form class="ag-sub el-form${chico ? ' el-chico' : ''}" data-form="eleccion" data-agente="${esc(a.id)}" data-donde="${esc(donde)}" novalidate>
       <div class="error" role="alert" hidden></div>
-      <div class="el-campos">${campoModelo}${campoAgente}
-      ${esf.length ? `<label class="campo">Esfuerzo<select class="input" name="esfuerzo"><option value="">El de la cuenta</option>${esf.map((x) => `<option value="${esc(x)}"${el.esfuerzo === x ? ' selected' : ''}>${esc(ESFUERZO_NOMBRE[x] || x)}</option>`).join('')}</select></label>` : ''}</div>
-      ${chico ? '' : `<p class="nota chica">${lista ? 'Los modelos son los que tiene disponibles su cuenta ahora mismo.' : `Vacío = lo que use la cuenta por defecto.${mods.length ? ` Sugerencias: ${mods.map((m) => `<code>${esc(m)}</code>`).join(', ')} (puedes escribir otro nombre).` : ' Escribe el nombre del modelo tal como lo da su CLI.'}`}${agentes && !agentes.length ? ' Antigravity no tiene agentes propios todavía: usa el predeterminado.' : ''}${esf.length ? ' Más esfuerzo: respuestas más pensadas, pero más lentas y gastan más uso.' : ''} Vale desde su siguiente turno.</p>`}
+      <div class="el-campos">${conModelo ? campoModelo : ''}${campoAgente}
+      ${esf.length ? `<label class="campo">Esfuerzo<select class="input" name="esfuerzo"><option value="">El de la cuenta</option>${esf.map((x) => `<option value="${esc(x)}"${el.esfuerzo === x ? ' selected' : ''}>${esc(ESFUERZO_NOMBRE[x] || x)}</option>`).join('')}</select></label>` : ''}
+      ${ctxs.length ? campoContexto(a, el.contexto || '', ctxs) : ''}</div>
+      ${chico ? '' : !conModelo ? `<p class="nota chica">${esc(notaContexto(a))} Vale desde su siguiente turno.</p>` : `<p class="nota chica">${ctxs.length ? `${esc(notaContexto(a))} ` : ''}${lista ? 'Los modelos son los que tiene disponibles su cuenta ahora mismo.' : `Vacío = lo que use la cuenta por defecto.${mods.length ? ` Sugerencias: ${mods.map((m) => `<code>${esc(m)}</code>`).join(', ')} (puedes escribir otro nombre).` : ' Escribe el nombre del modelo tal como lo da su CLI.'}`}${agentes && !agentes.length ? ' Antigravity no tiene agentes propios todavía: usa el predeterminado.' : ''}${esf.length ? ' Más esfuerzo: respuestas más pensadas, pero más lentas y gastan más uso.' : ''} Vale desde su siguiente turno.</p>`}
       <div class="acciones"><button type="submit" class="boton chico primario">${ic('i-hecho')}Guardar</button></div></form>`;
   }
+  // Tamaño de contexto (pedido del proyecto, 26-dic), como en la Sala de chat: un tope a partir del cual la conversación
+  // se resume sola y sigue. En la IA local es la memoria del modelo. «» = el normal (150k; en la IA local, el de su Ollama).
+  const CTX_NORMAL = '150k';
+  const ctxNombre = (v) => `${String(v).replace(/k$/, '')} 000 tokens`;
+  const normalCtx = (a, ctxs) => (ctxs.includes(CTX_NORMAL) ? `Normal (${ctxNombre(CTX_NORMAL)})` : esLocal(a) ? 'El de su Ollama (8 192 tokens)' : 'El de su cuenta');
+  function campoContexto(a, valor, ctxs, nombre, vacio, etiqueta) {
+    return `<label class="campo">${esc(etiqueta || 'Tamaño de contexto')}<select class="input" name="${esc(nombre || 'contexto')}"><option value="">${esc(vacio || normalCtx(a, ctxs))}</option>${ctxs.filter((x) => vacio || x !== CTX_NORMAL).map((x) => `<option value="${esc(x)}"${valor === x ? ' selected' : ''}>${esc(ctxNombre(x))}</option>`).join('')}</select></label>`;
+  }
+  // El que vale en la sala (como chat::contexto_para): el del agente en la sala, el de la sala para todos, su ficha o el normal.
+  function ctxEnSala(s, a) {
+    const l = ((a.opciones || {}).contextos) || [], cs = (s && s.contexto_sala) || {}, ok = (v) => (l.includes(v) ? v : '');
+    return ok((cs.agentes || {})[a.id]) || ok(cs.todos) || ok((a.eleccion || {}).contexto) || (l.includes(CTX_NORMAL) ? CTX_NORMAL : '');
+  }
+  const notaContexto = (a) => (esLocal(a)
+    ? 'Contexto: cuánto recuerda el modelo de la conversación. Más grande recuerda más, pero usa más memoria de la tarjeta gráfica.'
+    : 'Contexto: al llegar a ese tamaño, la conversación se resume sola y sigue (como en la Sala de chat). Más grande recuerda más, pero cada paso gasta más uso.');
   // Pide las listas reales una vez por agente y vuelve a dibujar sus formularios (ficha y panel de consumo).
   async function cargarOpcionesAg(a, op) {
     if (!LISTAS_REALES.includes(a.tipo)) return;
@@ -6383,14 +6401,15 @@
   }
   async function guardarEleccion(id, f, alGuardar) {
     const d = Object.fromEntries(new FormData(f));
-    const modelo = String(d.modelo || '').trim(), esfuerzo = String(d.esfuerzo || ''), agente = String(d.agente || '');
+    const modelo = String(d.modelo || '').trim(), esfuerzo = String(d.esfuerzo || ''), agente = String(d.agente || ''), contexto = String(d.contexto || '');
     if (modelo && !/^[A-Za-z0-9._:@\/-]{1,100}$/.test(modelo)) return errorEn(f, 'Ese nombre de modelo no es válido: solo letras, números y . _ : / @ -');
     errorEn(f, ''); ocupado(f, true, 'Guardando…');
     try {
-      const r = await api('PUT', `/api/agentes/${id}/eleccion`, { modelo, esfuerzo, agente });
+      const r = await api('PUT', `/api/agentes/${id}/eleccion`, { modelo, esfuerzo, agente, contexto });
       ocupado(f, false);
       if (alGuardar) alGuardar(r);
-      aviso(`Guardado: ${r.modelo || 'modelo de la cuenta'}${r.agente ? ` · agente ${r.agente}` : ''} · ${r.esfuerzo ? ESFUERZO_NOMBRE[r.esfuerzo] || r.esfuerzo : 'esfuerzo de la cuenta'}. Vale desde su siguiente turno.`);
+      aviso(f.querySelector('[name=modelo]') ? `Guardado: ${r.modelo || 'modelo de la cuenta'}${r.agente ? ` · agente ${r.agente}` : ''} · ${r.esfuerzo ? ESFUERZO_NOMBRE[r.esfuerzo] || r.esfuerzo : 'esfuerzo de la cuenta'}${r.contexto ? ` · contexto de ${ctxNombre(r.contexto)}` : ''}. Vale desde su siguiente turno.`
+        : `Guardado: contexto ${r.contexto ? `de ${ctxNombre(r.contexto)}` : 'normal'}. Vale desde su siguiente turno.`);
     } catch (e) {
       ocupado(f, false);
       if (e.estado === 401) return sesionCaducada();
@@ -7981,9 +8000,23 @@
         ${nueva ? '' : `<label class="campo">Turnos seguidos entre agentes<input class="input" name="max_seguidos" type="number" min="1" max="100" inputmode="numeric" value="${esc(s.max_seguidos || 6)}"><small>Al llegar, la sala se pausa hasta que escribas o pulses Reanudar.</small></label>`}
       </div>
       <div data-ch-orden>${editorAgentes(S.ch.orden)}</div>
+      ${nueva ? '' : `<div data-ch-ctx>${editorContexto(s, S.ch.orden)}</div>`}
       ${nueva ? '' : editorMiembros(s)}
       <div class="acciones"><button type="button" class="boton chico fantasma" data-ch="${nueva ? 'nueva' : 'cerrar'}">Cancelar</button>
         <button type="submit" class="boton chico primario">${ic('i-hecho')}${nueva ? 'Crear sala' : 'Guardar'}</button></div>`;
+  }
+  // Tamaño de contexto de la sala (26-dic): uno para todos los agentes o uno por agente; vacío = el de la ficha de cada uno.
+  function editorContexto(s, orden) {
+    const tipos = s.contextos || {}, cs = s.contexto_sala || {}, por = cs.agentes || {};
+    const ags = orden.map((id) => (S.ch.agentes || []).find((x) => x.id === id) || (s.agentes || []).find((x) => x.id === id)).filter((a) => a && (tipos[a.tipo] || []).length);
+    if (!ags.length) return '';
+    const todos = [...new Set(ags.flatMap((a) => tipos[a.tipo]))].sort((x, y) => parseInt(x, 10) - parseInt(y, 10));
+    const nota = ags.some((a) => esLocal(a)) && ags.some((a) => !esLocal(a)) ? ' Si un agente no tiene ese tamaño (la IA local va de 8 000 a 32 000), usa el de su ficha.' : '';
+    return `<fieldset class="ch-ctx"><legend>Tamaño de contexto en esta sala</legend>
+      <div class="ag-form-campos">${campoContexto(null, cs.todos || '', todos, 'ctx_todos', 'El de la ficha de cada agente', 'Para todos los agentes')}</div>
+      <details class="ch-ctx-por"${Object.keys(por).length ? ' open' : ''}><summary>Uno distinto para cada agente</summary>
+        <div class="ag-form-campos">${ags.map((a) => campoContexto(a, por[a.id] || '', tipos[a.tipo], `ctx_${a.id}`, 'Como la sala', a.nombre)).join('')}</div></details>
+      <small class="nota chica">Al llegar a ese tamaño, la conversación se resume sola y sigue, como en la Sala de chat. Lo normal es 150 000: el consumo se mantiene estable.${nota}</small></fieldset>`;
   }
   // Miembros de la sala (S4g): solo usuarios con rol miembro; los administradores ya ven todas.
   function editorMiembros(s) {
@@ -8009,6 +8042,12 @@
   function repintarOrden(f) {
     const caja = $('[data-ch-orden]', f);
     if (caja) caja.innerHTML = editorAgentes(S.ch.orden);
+    const cx = $('[data-ch-ctx]', f), s = S.ch.id ? S.ch.sala : salaPorId((f.closest('[data-id]') || {}).dataset?.id);
+    if (cx && s) {
+      const antes = Object.fromEntries($$('select[name^="ctx_"]', cx).map((x) => [x.name, x.value]));
+      cx.innerHTML = editorContexto(s, S.ch.orden);
+      for (const x of $$('select[name^="ctx_"]', cx)) if (antes[x.name] != null) x.value = antes[x.name];
+    }
   }
   function clicChat(ev) {
     const ap = ev.target.closest('[data-ap]');
@@ -8118,6 +8157,12 @@
       if (!Number.isInteger(m) || m < 1 || m > 100) { errorEn(f, 'Los turnos seguidos deben ser un número de 1 a 100.'); $('input[name=max_seguidos]', f).focus(); return null; }
       d.max_seguidos = m;
       if ($('[data-ch-miembros]', f)) d.miembros = $$('input[name=miembro]:checked', f).map((x) => Number(x.value));
+      const ct = $('[name=ctx_todos]', f);
+      if (ct) {
+        const agentes = {};
+        for (const x of $$('select[name^="ctx_"]', f)) if (x.name !== 'ctx_todos' && x.value && d.agentes.includes(Number(x.name.slice(4)))) agentes[x.name.slice(4)] = x.value;
+        d.contexto = { todos: ct.value, agentes };
+      }
     }
     return d;
   }
@@ -8808,7 +8853,9 @@
       filas.push(cmBarra(CM_VENTANA[k] || k.replace(/_/g, ' '), w.uso, w.reinicia ? cmTiempo(w.reinicia) : ''));
     }
     const cx = c.contexto || {};
-    if (Number(cx.maximo) > 0) filas.push(cmBarra('Conversación', Number(cx.usados) / Number(cx.maximo), `${cmK(cx.usados)} de ${cmK(cx.maximo)}`));
+    // Con tope (como la Sala de chat): «Conversación, X de 150 k»; al llegar se resume sola. Sin tope, la ventana del modelo.
+    if (Number(cx.tope) > 0) filas.push(cmBarra('Conversación', Number(cx.usados) / Number(cx.tope), `${cmK(cx.usados)} de ${cmK(cx.tope)} · se resume sola al llegar`));
+    else if (Number(cx.maximo) > 0) filas.push(cmBarra('Contexto', Number(cx.usados) / Number(cx.maximo), `${cmK(cx.usados)} de ${cmK(cx.maximo)}`));
     // Sin datos de la cuenta: los topes que puso el administrador (si los hay).
     if (!Object.keys(v).length) {
       for (const [tope, usado, tt] of [[t.tope_5h, u.turnos_5h, 'Turnos en 5 h'], [t.tope_dia, u.turnos_dia, 'Turnos hoy'], [t.tope_semana, u.turnos_semana, 'Turnos en 7 días']]) {
@@ -8830,10 +8877,14 @@
       ${filas.join('') || (a.tipo === 'claude' ? '<p class="nota chica">Las ventanas de uso de la cuenta aparecen después del primer turno.</p>' : '<p class="nota chica">Este motor no informa el uso de su cuenta: Crewdeck lleva la cuenta de sus turnos. Ponle topes en Agentes para ver cuánto le queda.</p>')}
       <dl class="cm-datos">${datos.map(([k, x]) => `<dt>${esc(k)}</dt><dd>${esc(x)}</dd>`).join('')}</dl>
       ${subs.length ? `<div class="cm-chips">${subs.map((x) => `<span class="chip mono">${esc(x)}</span>`).join('')}</div>` : ''}
-      ${esAdmin() && a.opciones && Array.isArray(a.opciones.modelos) ? `<details class="cm-el"${S.ch.elAbierto === a.id ? ' open' : ''}><summary>${ic('i-ajustes')}Modelo y esfuerzo<small>${esc(eleccionTxt(a))}</small></summary>${formEleccion(a, a.opciones, 'consumo')}</details>` : ''}
+      ${esAdmin() && a.opciones && (Array.isArray(a.opciones.modelos) || (a.opciones.contextos || []).length) ? `<details class="cm-el"${S.ch.elAbierto === a.id ? ' open' : ''}><summary>${ic('i-ajustes')}${Array.isArray(a.opciones.modelos) ? 'Modelo, esfuerzo y contexto' : 'Contexto'}<small>${esc(eleccionTxt(a))}</small></summary>${formEleccion(a, a.opciones, 'consumo')}</details>` : ''}
       ${c.momento ? `<p class="nota chica cm-act">Actualizado ${esc(hace(c.momento))}</p>` : ''}</article>`;
   }
-  const eleccionTxt = (a) => { const el = a.eleccion || {}; return `${el.modelo || 'de la cuenta'}${el.agente ? ` · ${el.agente}` : ''} · ${el.esfuerzo ? (ESFUERZO_NOMBRE[el.esfuerzo] || el.esfuerzo).toLowerCase() : 'esfuerzo de la cuenta'}`; };
+  const eleccionTxt = (a) => {
+    const el = a.eleccion || {}, ctx = a.contexto ? `contexto ${cmK(Number(String(a.contexto).replace(/k$/, '')) * 1000)}${el.contexto !== a.contexto ? ' (de la sala)' : ''}` : '';
+    if (!(a.opciones && Array.isArray(a.opciones.modelos))) return ctx || 'contexto de su Ollama';
+    return `${el.modelo || 'de la cuenta'}${el.agente ? ` · ${el.agente}` : ''} · ${el.esfuerzo ? (ESFUERZO_NOMBRE[el.esfuerzo] || el.esfuerzo).toLowerCase() : 'esfuerzo de la cuenta'}${ctx ? ` · ${ctx}` : ''}`;
+  };
   function pintarConsumo() {
     const caja = $('#ch-consumo'), s = S.ch && S.ch.sala;
     if (!caja || caja.hidden || !s) return;
@@ -8847,7 +8898,7 @@
       const f = ev.target.closest('form[data-form=eleccion]'); if (!f) return;
       ev.preventDefault(); ev.stopPropagation();
       const id = Number(f.dataset.agente);
-      guardarEleccion(id, f, (r) => { const a = (S.ch.sala.agentes || []).find((x) => x.id === id); if (a) a.eleccion = r; S.ch.elAbierto = null; const ae = document.activeElement; if (ae && ae.closest && ae.closest('form[data-form=eleccion]')) ae.blur(); pintarConsumo(); const s2 = $('[data-cm-cerrar]'); if (s2) s2.focus(); });
+      guardarEleccion(id, f, (r) => { const a = (S.ch.sala.agentes || []).find((x) => x.id === id); if (a) { a.eleccion = r; a.contexto = ctxEnSala(S.ch.sala, a); } S.ch.elAbierto = null; const ae = document.activeElement; if (ae && ae.closest && ae.closest('form[data-form=eleccion]')) ae.blur(); pintarConsumo(); const s2 = $('[data-cm-cerrar]'); if (s2) s2.focus(); });
     };
     caja.ontoggle = null;
     $$('details.cm-el', caja).forEach((d) => d.addEventListener('toggle', () => {
