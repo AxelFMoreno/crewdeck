@@ -55,7 +55,7 @@ fn nombre_de(que: &str) -> &'static str {
 }
 
 /// Complementos que tienen su propia sección (no se instalan desde esta lista): (id, enlace).
-pub(crate) const CON_SECCION: &[(&str, &str)] = &[("ia-local", "#/ajustes/ia-local"), ("dlna", "#/ajustes/dlna")];
+pub(crate) const CON_SECCION: &[(&str, &str)] = &[("ia-local", "#/ajustes/ia-local"), ("git-local", "#/repos"), ("dlna", "#/ajustes/dlna")];
 
 /// El programa que corre dentro de la caja: abre la página y devuelve un JSON en una sola línea. Chromium sale por un
 /// proxy propio que no deja entrar en la red de casa salvo a la dirección pedida (ver el principio de `probar.js`).
@@ -506,6 +506,6 @@ mod pruebas {
         assert!(CATALOGO[0].0 == CAJA && CATALOGO.iter().filter(|c| c.3).count() == 1 + SOLO_AQUI.len());
         assert!(SOLO_AQUI.iter().all(|x| CATALOGO.iter().any(|c| c.0 == *x && c.3) && !detalles(x).0.is_empty()));
         // La IA local (64) tiene su sección: el complemento lleva a ella y no se instala desde aquí.
-        assert!(CON_SECCION.iter().all(|(id, enlace)| CATALOGO.iter().any(|c| c.0 == *id && !c.3) && enlace.starts_with("#/ajustes/")));
+        assert!(CON_SECCION.iter().all(|(id, enlace)| CATALOGO.iter().any(|c| c.0 == *id && !c.3) && (enlace.starts_with("#/ajustes/") || *enlace == "#/repos")));
     }
 }

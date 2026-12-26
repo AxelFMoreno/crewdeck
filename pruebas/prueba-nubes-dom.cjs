@@ -171,7 +171,7 @@ async function nubes() {
     ok(a.href.startsWith('https://cuentas.ejemplo/drive/oauth') && a.target === '_blank' && /noopener/.test(a.rel), 'enlace a la cuenta, en otra pestaña');
     poner(f, 'direccion', 'https://otra.cosa/?code=x');
     clic(w, `${DLG} [data-nu-o=terminar]`);
-    await hasta(() => /empieza por http:\/\/127\.0\.0\.1:53682/.test(texto(w, `${DLG} .error`)), 'dirección que no es: lo explica');
+    await hasta(() => /empieza por http:\/\/localhost:53682\/ o http:\/\/127\.0\.0\.1:53682/.test(texto(w, `${DLG} .error`)), 'dirección que no es: lo explica');
     poner(f, 'direccion', 'http://127.0.0.1:53682/?state=x&code=malo');
     clic(w, `${DLG} [data-nu-o=terminar]`);
     await hasta(() => /no dio permiso/.test(texto(w, `${DLG} .error`)), 'la cuenta no dio permiso');

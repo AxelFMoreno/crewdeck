@@ -126,7 +126,7 @@ struct Nuevo<'a> {
     para: &'a [i64],
     texto: &'a str,
     tipo: &'a str,
-    proceso: Option<&'a [String]>,
+    proceso: Option<Value>,
     coste_usd: Option<f64>,
     duracion_ms: Option<i64>,
 }
@@ -145,7 +145,7 @@ fn publicar(e: &Estado, sala: i64, n: Nuevo, adjuntos: &[String]) -> i64 {
                 json!(n.para).to_string(),
                 n.texto,
                 n.tipo,
-                n.proceso.map(|p| json!(p).to_string()),
+                n.proceso.map(|p| p.to_string()),
                 n.coste_usd,
                 n.duracion_ms
             ],
@@ -207,6 +207,13 @@ fn estado_sala(e: &Estado, sala: i64) -> Value {
                 "detalle": if aqui { p.map(|x| x.1.clone()) } else { None },
                 "cola": pend.contains(&(sala, a.id)),
                 "uso": e.0.datos.uso(a.id), "pausa": e.0.datos.pausa(a.id).map(|(m, r)| json!({ "motivo": m, "reanuda": r })),
+                // Panel de consumo: lo último que dijo su cuenta y los topes que le puso el administrador.
+                "consumo": e.0.datos.ajuste(&format!("consumo:{}", a.id)).and_then(|x| serde_json::from_str::<Value>(&x).ok()),
+                "topes": e.0.datos.topes(a.id),
+                // Modelo y esfuerzo (se cambian desde el panel de consumo).
+                "eleccion": crate::api::eleccion_de(e, a.id),
+                "icono": crate::api::icono_de(e, a.id),
+                "opciones": json!({ "modelos": crate::motores::modelos_de(&a.tipo), "esfuerzos": crate::motores::esfuerzos_de(&a.tipo) }),
             })
         })
         .collect();
@@ -215,6 +222,21 @@ fn estado_sala(e: &Estado, sala: i64) -> Value {
 
 fn emitir_estado(e: &Estado, sala: i64) {
     e.0.chat.emitir(sala, "estado", &estado_sala(e, sala));
+}
+
+/// Cambió algo que se ve en la sala (icono del agente): se vuelve a mandar el estado de las salas (son pocas).
+pub(crate) fn avisar_cambio_agente(e: &Estado, _agente: i64) {
+    let ids: Vec<i64> = {
+        let c = e.0.datos.c();
+        let mut st = match c.prepare("SELECT id FROM salas") {
+            Ok(s) => s,
+            Err(_) => return,
+        };
+        st.query_map([], |r| r.get(0)).map(|it| it.flatten().collect()).unwrap_or_default()
+    };
+    for s in ids {
+        emitir_estado(e, s);
+    }
 }
 
 /// Agentes de la sala mencionados con @Nombre (con o sin espacios), sin repetir.
@@ -497,6 +519,8 @@ async fn turno(e: &Estado, sala: i64, agente: i64) {
                 let _ = e.0.datos.c().execute("UPDATE sala_agente SET sesion=?3 WHERE sala=?1 AND agente=?2", params![sala, agente, s]);
             }
             e.0.datos.anotar_respuesta(agente, t.coste_usd, t.duracion_ms, t.error, t.tokens);
+            guardar_consumo(e, agente, &a.tipo, &t);
+            emitir_estado(e, sala);
             crate::avisos::tras_turno(e, agente, &a.nombre, if t.error { crate::avisos::limite_en_error(&t.texto) } else { None });
             let todos = agentes_de(e, sala);
             let siguientes = if t.error { vec![] } else { mencionados(&t.texto, &todos, Some(agente)) };
@@ -510,7 +534,7 @@ async fn turno(e: &Estado, sala: i64, agente: i64) {
                     para: &siguientes,
                     texto: if t.texto.trim().is_empty() { "(sin texto)" } else { &t.texto },
                     tipo: if t.error { "error" } else { "mensaje" },
-                    proceso: Some(&t.pasos),
+                    proceso: Some(if t.etapas.is_empty() { json!(t.pasos) } else { json!(t.etapas) }),
                     coste_usd: Some(t.coste_usd),
                     duracion_ms: Some(t.duracion_ms as i64),
                 },
@@ -984,7 +1008,13 @@ pub async fn exportar(State(e): State<Estado>, h: HeaderMap, Path(id): Path<i64>
         if let Some(p) = m["proceso"].as_array().filter(|p| !p.is_empty()) {
             s.push_str("\n<details><summary>Proceso</summary>\n\n");
             for x in p {
-                s.push_str(&format!("- {}\n", x.as_str().unwrap_or("")));
+                // Pasos antiguos (texto) o con detalle (objeto: herramienta o texto intermedio).
+                let l = match x.as_str() {
+                    Some(t) => t.to_string(),
+                    None if x["tipo"] == "texto" => format!("*{}*", x["texto"].as_str().unwrap_or("").lines().next().unwrap_or("")),
+                    None => format!("{}: {}", x["nombre"].as_str().unwrap_or("?"), x["texto"].as_str().unwrap_or("")),
+                };
+                s.push_str(&format!("- {l}\n"));
             }
             s.push_str("\n</details>\n");
         }
@@ -1193,4 +1223,49 @@ mod pruebas {
         assert!(id_adjunto("foto.JPG").ends_with(".jpg"));
         assert!(id_adjunto_valido(&id_adjunto("raro.<script>")));
     }
+}
+
+/// Para el panel de consumo del chat: lo último que se supo de la cuenta del agente (Claude da sus ventanas de uso;
+/// los demás, al menos el último turno). Se guarda en ajustes (`consumo:<agente>`); no lleva nada secreto.
+fn guardar_consumo(e: &Estado, agente: i64, tipo: &str, t: &ag::Turno) {
+    if t.error {
+        return;
+    }
+    let mut v = t.consumo.clone().unwrap_or_else(|| json!({ "motor": tipo }));
+    if v["ultimo"].is_null() {
+        v["ultimo"] = json!({ "usd": t.coste_usd, "ms": t.duracion_ms, "pasos": t.pasos.len(), "salida": Value::Null });
+    }
+    v["momento"] = json!(crate::datos::ahora());
+    let _ = e.0.datos.poner_ajuste(&format!("consumo:{agente}"), &v.to_string());
+}
+
+// ---------- Salas fijadas (cada usuario las suyas; pedido del proyecto, 25-dic) ----------
+
+fn fijadas_de(e: &Estado, usuario: i64) -> Vec<i64> {
+    crate::accesos::preferencia(e, usuario, "salas_fijadas").and_then(|v| serde_json::from_value::<Vec<i64>>(v).ok()).unwrap_or_default()
+}
+
+/// `GET /api/yo/fijadas`.
+pub async fn ver_fijadas(State(e): State<Estado>, h: HeaderMap) -> R<Json<Value>> {
+    let u = crate::api::usuario_actual(&e, &h)?;
+    Ok(Json(json!({ "salas": fijadas_de(&e, u.id) })))
+}
+
+#[derive(Deserialize)]
+pub struct Fijar {
+    sala: i64,
+    fijada: bool,
+}
+
+/// `PUT /api/yo/fijadas`: fija o suelta una sala (como mucho 50; la última fijada va primero).
+pub async fn fijar(State(e): State<Estado>, h: HeaderMap, Json(p): Json<Fijar>) -> R<Json<Value>> {
+    let u = crate::api::usuario_actual(&e, &h)?;
+    let mut l = fijadas_de(&e, u.id);
+    l.retain(|x| *x != p.sala);
+    if p.fijada {
+        l.insert(0, p.sala);
+        l.truncate(50);
+    }
+    crate::accesos::poner_preferencia(&e, u.id, "salas_fijadas", &json!(l))?;
+    Ok(Json(json!({ "salas": l })))
 }

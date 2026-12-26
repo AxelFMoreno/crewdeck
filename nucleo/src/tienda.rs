@@ -712,7 +712,7 @@ fn instaladas_con_datos(e: &Estado) -> HashMap<(i64, String), (String, Value)> {
     let mut m = HashMap::new();
     for d in std::fs::read_dir(crate::docker::dir_proyectos(e)).into_iter().flatten().flatten() {
         let Some(x) = std::fs::read_to_string(d.path().join(ARCHIVO_EXTRA)).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()) else { continue };
-        if d.path().join("compose.yaml").is_file() {
+        if d.path().join("compose.yaml").is_file() && !d.path().join(crate::docker::SIN_ARRANCAR).exists() {
             if let (Some(t), Some(a)) = (x["tienda"].as_i64(), x["app"].as_str()) {
                 m.insert((t, a.to_string()), (d.file_name().to_string_lossy().to_string(), x.clone()));
             }
@@ -1311,9 +1311,10 @@ pub(crate) async fn reautenticar(e: &Estado, ip: std::net::IpAddr, yo: &crate::d
         }
         x
     })?;
-    // Segunda auditoría: el portero aprueba solo lo que acaba de rechazar, con su propio código. Sin código, nada que
-    // aprobar aún: al crear, el portero lo rechazará (403 con `portero`) y la web volverá con el código.
-    if crate::ayudante::disponible() && !codigo_portero.trim().is_empty() {
+    // Segunda auditoría: el portero aprueba solo lo que acaba de rechazar, con su propio código. Sin código pero con
+    // algo delicado y la contraseña ya comprobada, se le pregunta igual: si el código del portero aún no está dado de
+    // alta devuelve el QR (si no, el 403 pide el código); antes la web pedía un código que nadie tenía.
+    if crate::ayudante::disponible() && (!codigo_portero.trim().is_empty() || (!especiales.is_empty() && !contrasena.is_empty())) {
         let v = crate::portero::conceder(e, &yo.usuario, contrasena, codigo_portero, &format!("compose:{proyecto}"), motivo).await.map_err(|m| error(StatusCode::FORBIDDEN, &m))?;
         if let Some(x) = crate::portero::falta_codigo(&v, if yo.totp_activo { "contrasena_y_codigo" } else { "contrasena" }, Some(&json!(especiales))) {
             return Err(x);

@@ -252,7 +252,7 @@ async function aparte() {
     console.log('Marco e Inicio');
     await hasta(() => /, lucas$/.test(texto(w, '#titulo')), 'entra al Inicio con saludo');
     await hasta(() => /nvme0n1/.test(texto(w, '#tarjetas-sistema')) && /enp1s0/.test(texto(w, '#tarjetas-sistema')), 'tarjetas con discos y red de /api/sistema');
-    ok(/Aún no hay apps/.test(texto(w, '#contenido')), 'tarjeta vacía «Aún no hay apps»');
+    await hasta(() => /Aún no hay apps/.test(texto(w, '#contenido')) && /0 instaladas/.test(texto(w, '#ini-apps-n')), 'tarjeta vacía «Aún no hay apps» (de la lista real de la tienda)');
     ok(d().querySelector('.barra i.ma') && d().querySelector('.barra i.av'), 'disco casi lleno en rojo y otro en ámbar');
     ok(/sin montar/.test(texto(w, '#tarjetas-sistema')), 'disco sin montar sin barra');
     ok(d().querySelector('a.nav[href="#/inicio"]').getAttribute('aria-current') === 'page', 'Inicio marcado en el menú');
@@ -271,6 +271,24 @@ async function aparte() {
 
     w.location.hash = '#/ajustes';
     await hasta(() => d().querySelector('[data-tema-op=bosque]'), 'Ajustes con selector de temas');
+    {
+      // Pestañas de Ajustes: Cuenta primero; las demás secciones quedan ocultas hasta elegir su pestaña.
+      const sec = (id) => d().querySelector(`section[aria-labelledby="${id}"]`);
+      const tabs = [...d().querySelectorAll('.aj-pest [data-aj-pest]')].map((b) => b.dataset.ajPest);
+      ok(tabs.join() === 'cuenta,seguridad,conexiones,herramientas,sistema', 'Ajustes: pestañas Cuenta, Seguridad, Conexiones, Herramientas y Sistema');
+      clic(w, '[data-aj-pest=seguridad]');
+      const sc = d().querySelector('section[aria-labelledby="aj-cert"]');
+      ok(sc && !sc.hidden && sc.querySelector('a[href="/api/certificado"][download]') && /Windows/.test(sc.textContent) && /iPhone/.test(sc.textContent), 'Ajustes → Seguridad: descargar el certificado HTTPS con los pasos por sistema');
+      clic(w, '[data-aj-pest=cuenta]');
+      ok(d().querySelector('#aj-t-cuenta').getAttribute('aria-selected') === 'true' && !sec('aj-apariencia').hidden && sec('aj-telegram').hidden && sec('aj-usuarios').hidden, 'Ajustes: Cuenta abierta y lo demás oculto');
+      clic(w, '[data-aj-pest=conexiones]');
+      ok(!sec('aj-telegram').hidden && sec('aj-apariencia').hidden && d().querySelector('#aj-panel').getAttribute('aria-labelledby') === 'aj-t-conexiones', 'Ajustes: Conexiones enseña Telegram');
+      d().querySelector('.aj-pest').dispatchEvent(new w.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+      ok(!sec('aj-complementos').hidden && d().activeElement === d().querySelector('#aj-t-herramientas'), 'Ajustes: flecha derecha pasa a Herramientas');
+      d().querySelector('.aj-pest').dispatchEvent(new w.KeyboardEvent('keydown', { key: 'End', bubbles: true }));
+      ok(!sec('aj-usuarios').hidden && !sec('aj-act').hidden, 'Ajustes: Fin va a Sistema (usuarios y actualizaciones)');
+      clic(w, '[data-aj-pest=cuenta]');
+    }
     clic(w, '[data-tema-op=bosque]');
     ok(d().documentElement.dataset.tema === 'bosque', 'aplica el tema bosque');
     await espera(200);
@@ -408,7 +426,22 @@ async function aparte() {
     const enF = (n, sel) => { const f = fichaDe(n); return f && f.querySelector(sel); };
     const sel1 = 'article.ag:nth-child(1)';
     clic(w, `${sel1} [data-acc=ficha]`);
-    ok(fichaDe('Eco 1') && [...fichaDe('Eco 1').querySelectorAll('[role=tab]')].map((b) => b.textContent).join(',') === 'Consumo,Reglas,Carpetas y repos,Máquinas virtuales,Docker,Internet', 'ficha con pestañas Consumo, Reglas, Carpetas y repos, Máquinas virtuales, Docker e Internet');
+    ok(fichaDe('Eco 1') && [...fichaDe('Eco 1').querySelectorAll('[role=tab]')].map((b) => b.textContent).join(',') === 'Consumo,Reglas,Icono,Carpetas y repos,Máquinas virtuales,Docker,Internet', 'ficha con pestañas Consumo, Reglas, Icono, Carpetas y repos, Máquinas virtuales, Docker e Internet');
+    {
+      // Icono propio (25-dic): 20 dibujos y 8 colores; se guarda y se ve en la tarjeta.
+      clic(w, `${sel1} [data-fp=icono]`);
+      const fi = enF('Eco 1', 'form[data-form=icono]');
+      ok(fi && fi.querySelectorAll('input[name=icono]').length === 21 && fi.querySelectorAll('input[name=color]').length === 8, 'icono: 20 propios más el del motor, y 8 colores');
+      fi.querySelector('input[name=icono][value=buho]').checked = true;
+      fi.querySelector('input[name=color][value=morado]').checked = true;
+      fi.querySelector('input[name=color][value=morado]').dispatchEvent(new w.Event('change', { bubbles: true }));
+      ok(fi.querySelector('.av-op .av-bg-morado'), 'icono: el color se ve en la rejilla al elegirlo');
+      fi.querySelector('button[type=submit]').click();
+      await hasta(() => tarjeta('Eco 1').querySelector('use[href="#av-buho"]'), 'icono: guardado, la tarjeta del agente usa el búho');
+      clic(w, `${sel1} [data-acc=ficha]`);
+      if (!fichaDe('Eco 1')) clic(w, `${sel1} [data-acc=ficha]`);
+      clic(w, `${sel1} [data-fp=consumo]`);
+    }
     await hasta(() => /Turnos en 5 horas\s*2\s*· sin tope/.test(enF('Eco 1', '.ag-usos').textContent), 'consumo: turnos en 5 h sin tope');
     escribir(w, `${sel1} [name=tope_5h]`, '0'); clic(w, `${sel1} form[data-form=topes] button[type=submit]`);
     ok(/enteros positivos/.test(texto(w, `${sel1} form[data-form=topes] .error`)), 'tope 0: error sin llamar a la API');
@@ -568,9 +601,7 @@ async function aparte() {
     await hasta(() => rp('pixel-local').querySelector('.rp-ags .chip'), 'dar acceso a un agente');
     rp('pixel-local').querySelector('[data-panel=borrar]').click();
     const fb = () => rp('pixel-local').querySelector('form[data-rp-form=borrar]');
-    ok(/se pierde todo su historial/.test(fb().textContent) && fb().querySelector('button[type=submit]').disabled, 'borrar: explica qué se pierde y pide el nombre');
-    escribir(w, 'form[data-rp-form=borrar] [name=confirmar]', 'pixel-local');
-    ok(!fb().querySelector('button[type=submit]').disabled, 'con el nombre escrito se habilita');
+    ok(/se pierde todo su historial/.test(fb().textContent) && /¿Seguro/.test(fb().textContent) && !fb().querySelector('[name=confirmar]') && !fb().querySelector('button[type=submit]').disabled, 'borrar: explica qué se pierde y solo pregunta si estás seguro (sin escribir el nombre)');
     fb().querySelector('button[type=submit]').click();
     await hasta(() => !rp('pixel-local'), 'borrar repositorio');
     ok(/servidor no se toca/.test((cw().querySelector('[data-panel=borrar]').click(), cw().querySelector('form[data-rp-form=borrar]').textContent)), 'borrar remoto: el del servidor no se toca');
@@ -632,6 +663,59 @@ async function aparte() {
     ok(d().querySelector('.cm-img img') && d().querySelector('.cm-ficha') && /Modelo 3D/.test(texto(w, '#ch-msgs')), 'adjuntos: miniatura, descarga y .glb');
     ok(d().querySelector('details.cm-proc') && /pasos?/.test(texto(w, 'details.cm-proc summary')), 'tarjeta de proceso plegable');
     ok(d().querySelectorAll('.ch-ag').length === 2, 'barra de agentes');
+    // Panel de consumo: Claude con sus ventanas de la cuenta; Eco sin datos de cuenta.
+    clic(w, '[data-ch="consumo"]');
+    await hasta(() => !d().querySelector('#ch-consumo').hidden && d().querySelectorAll('#ch-consumo .cm-tarj').length === 2, 'consumo: abre el panel con una tarjeta por agente');
+    {
+      const cl = [...d().querySelectorAll('#ch-consumo .cm-tarj')].find((x) => /Claude A/.test(x.textContent));
+      ok(cl && /Ventana de 5 h · 54 %/.test(cl.textContent) && /Semanal · 93 %/.test(cl.textContent) && /se reinicia en 2 h (9|10) min/.test(cl.textContent), 'consumo: ventanas de 5 h y semanal con su reinicio');
+      ok(cl && cl.querySelector('.cm-barra.mal') && /Conversación · 52 %/.test(cl.textContent) && /78 k de 150 k/.test(cl.textContent), 'consumo: conversación y barra en rojo pasado el 90 %');
+      ok(cl && /claude-opus-5-5 · Claude Code 2\.1\.358/.test(cl.textContent) && /equivalente API/.test(cl.textContent) && /4 pasos/.test(cl.textContent) && cl.querySelectorAll('.cm-chips .chip').length === 3, 'consumo: modelo, último turno, duración y subagentes');
+      ok(cl && /caduca en 21 d 3 h/.test(cl.textContent) && /Cerca del límite/.test(cl.textContent), 'consumo: caducidad del inicio de sesión y aviso de límite');
+      const ec = [...d().querySelectorAll('#ch-consumo .cm-tarj')].find((x) => /Eco 1/.test(x.textContent));
+      // El eco no informa de su cuenta: enseña sus turnos frente al tope que le puso el administrador.
+      ok(ec && /Turnos en 7 días · 83 %/.test(ec.textContent) && /5 de 6/.test(ec.textContent) && !/Ventana de 5 h/.test(ec.textContent), 'consumo: sin datos de cuenta, los topes del administrador');
+      ok(d().activeElement === d().querySelector('[data-cm-cerrar]'), 'consumo: el foco va a Cerrar');
+      d().querySelector('#ch-consumo').dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      ok(d().querySelector('#ch-consumo').hidden && d().querySelector('[data-ch="consumo"]').getAttribute('aria-expanded') === 'false', 'consumo: Escape lo cierra');
+      // Modelo y esfuerzo desde el panel: solo en Claude (el eco no deja elegir).
+      clic(w, '[data-ch="consumo"]');
+      await hasta(() => d().querySelectorAll('#ch-consumo .cm-tarj').length === 2, 'consumo: vuelve a abrir');
+      const tarj = (n) => [...d().querySelectorAll('#ch-consumo .cm-tarj')].find((x) => x.textContent.includes(n));
+      ok(tarj('Claude A').querySelector('details.cm-el') && !tarj('Eco 1').querySelector('details.cm-el'), 'elección: solo en los agentes que dejan elegir');
+      ok(/de la cuenta/.test(tarj('Claude A').querySelector('.cm-el summary').textContent), 'elección: al principio, lo de la cuenta');
+      let fe = tarj('Claude A').querySelector('form[data-form=eleccion]');
+      ok(fe.querySelector('input[name=modelo]') && fe.querySelectorAll('select[name=esfuerzo] option').length === 6, 'elección: antes de cargar la lista, campo de texto y niveles de esfuerzo');
+      fe.querySelector('[name=modelo]').value = 'opus; reboot';
+      fe.dispatchEvent(new w.Event('submit', { bubbles: true, cancelable: true }));
+      ok(/no es válido/.test(fe.querySelector('.error').textContent), 'elección: modelo con caracteres raros, error');
+      // Al abrir «Modelo y esfuerzo» llegan los modelos reales: una lista para elegir.
+      const det = tarj('Claude A').querySelector('details.cm-el');
+      det.open = true; det.dispatchEvent(new w.Event('toggle'));
+      await hasta(() => { fe = tarj('Claude A').querySelector('form[data-form=eleccion]'); return fe && fe.querySelector('select[name=modelo]'); }, 'elección: con la lista real, el modelo se elige de una lista');
+      ok([...fe.querySelectorAll('select[name=modelo] option')].map((o) => o.value).join() === ',fable,opus,sonnet,haiku' && /Fable \(el más capaz\)/.test(fe.textContent), 'elección: los alias de Claude con su nombre');
+      fe.querySelector('[name=modelo]').value = 'opus';
+      fe.querySelector('[name=esfuerzo]').value = 'high';
+      fe.dispatchEvent(new w.Event('submit', { bubbles: true, cancelable: true }));
+      await hasta(() => /opus · alto/.test((tarj('Claude A').querySelector('.cm-el summary') || {}).textContent || ''), 'elección: guardar opus con esfuerzo alto');
+      const ag = (await (await w.fetch('/api/agentes')).json()).find((x) => x.nombre === 'Claude A');
+      ok(ag.eleccion.modelo === 'opus' && ag.eleccion.esfuerzo === 'high', 'elección: queda guardada en el agente');
+      d().querySelector('[data-cm-cerrar]').click();
+    }
+    {
+      // Comparativa con Sala (25-dic): sin dinero en el chat, «Para» con icono, copiar y editar.
+      ok(!/USD/.test(d().querySelector('#ch-msgs').textContent) && !/USD/.test((d().querySelector('#ch-agentes') || {}).textContent || ''), 'chat: el dinero ya no se ve en el chat (solo en Consumo)');
+      ok([...d().querySelectorAll('#ch-para .ch-chip-para')].every((b) => b.querySelector('.ag-ic')), 'chat: «Para» lleva el icono de cada agente');
+      const ed = d().querySelector('#ch-msgs .cm-yo [data-ch="msg-editar"]');
+      ok(!!ed && !!d().querySelector('#ch-msgs .cm-ag [data-ch="msg-copiar"]'), 'chat: copiar y editar en los mensajes');
+      if (ed) {
+        const m = ed.closest('.cm');
+        ed.click();
+        const txt = d().querySelector('#ch-texto').value;
+        ok(txt.length > 0 && m.querySelector('.cm-burbuja').textContent.trim().startsWith(txt.trim().slice(0, 10)) && d().activeElement.id === 'ch-texto', 'chat: editar copia el mensaje al recuadro (el original no cambia)');
+        d().querySelector('#ch-texto').value = '';
+      }
+    }
     clic(w, '[data-ch="antes"]');
     await hasta(() => d().querySelectorAll('#ch-msgs .cm').length > n0, 'cargar anteriores');
     w.location.hash = '#/chat';
@@ -650,6 +734,17 @@ async function aparte() {
     w.location.hash = '#/inicio'; await hasta(() => d().querySelector('#tarjetas-sistema'), 'ir a Inicio');
     w.location.hash = '#/chat';
     await hasta(() => tarjSala('Pixel adjunto') && /Adjunto/.test(tarjSala('Pixel adjunto').querySelector('.ch-ult').textContent), 'lista: último solo con adjunto dice «Adjunto»');
+    {
+      // Modo terminal arriba de las salas (como el panel de casa) y salas fijadas.
+      const tc = [...d().querySelectorAll('#ch-terminales .ch-term')];
+      ok(tc.length >= 1 && tc.some((b) => /Claude A/.test(b.textContent) && /modo terminal/.test(b.textContent) && b.querySelector('.ag-ic')) && !tc.some((b) => /Eco/.test(b.textContent)), 'chats: modo terminal con icono, nombre y descripción (no para Eco)');
+      const ultima = [...d().querySelectorAll('#ch-lista .ch-tarj')].pop();
+      const nom = ultima.querySelector('.ch-tarj-cab b').textContent;
+      ultima.querySelector('[data-ch="fijar"]').click();
+      await hasta(() => { const p = d().querySelector('#ch-lista .ch-tarj'); return p && p.querySelector('.ch-tarj-cab b').textContent === nom && p.classList.contains('ch-fijada'); }, 'chats: fijar una sala la sube arriba');
+      d().querySelector('#ch-lista .ch-tarj [data-ch="fijar"]').click();
+      await hasta(() => !d().querySelector('#ch-lista .ch-fijada'), 'chats: soltarla');
+    }
 
     // Inicio: tarjeta Agentes con cifras y avisos de tope.
     const lAg = await pide('GET', '/api/agentes');

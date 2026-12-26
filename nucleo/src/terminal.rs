@@ -107,6 +107,32 @@ pub async fn contenedor(State(e): State<Estado>, h: HeaderMap, Path(id): Path<St
     }))
 }
 
+/// `GET /api/agentes/{id}/terminal`: el «modo terminal» del chat, el CLI del agente en su contenedor (con pase, como Docker).
+pub async fn agente(State(e): State<Estado>, h: HeaderMap, Path(id): Path<i64>, Query(q): Query<Abrir>, ws: WebSocketUpgrade) -> R<Response> {
+    let u = admin(&e, &h)?;
+    if !usar_pase(&q.pase, u.id) {
+        return Err(error(StatusCode::FORBIDDEN, "El pase no es válido o caducó: vuelve a confirmar"));
+    }
+    let f = e.0.datos.agente(id).ok_or_else(|| error(StatusCode::NOT_FOUND, "Ese agente no existe"))?;
+    let el = crate::api::eleccion_de(&e, id);
+    let orden = crate::motores::guion_terminal(&f.tipo, el["modelo"].as_str().unwrap_or(""), el["esfuerzo"].as_str().unwrap_or(""), el["agente"].as_str().unwrap_or(""))
+        .ok_or_else(|| error(StatusCode::BAD_REQUEST, "Este agente no tiene modo terminal"))?;
+    if ABIERTAS.load(Ordering::Relaxed) >= MAX_TERMINALES {
+        return Err(error(StatusCode::TOO_MANY_REQUESTS, "Ya hay demasiadas terminales abiertas: cierra alguna"));
+    }
+    eprintln!("{} abre el modo terminal del agente {id}", u.usuario);
+    let (cols, filas) = (q.cols.unwrap_or(100).clamp(10, 500), q.filas.unwrap_or(30).clamp(5, 200));
+    let c = crate::agentes::contenedor(id);
+    Ok(ws.on_upgrade(move |s| async move {
+        ABIERTAS.fetch_add(1, Ordering::Relaxed);
+        let prog = ["docker", "exec", "-it", "-e", "TERM=xterm-256color", "-w", "/home/agente/trabajo", &c, "sh", "-c", &orden].map(String::from).to_vec();
+        if let Err(m) = sesion(s, prog, vec![], cols, filas).await {
+            eprintln!("Terminal: {m}");
+        }
+        ABIERTAS.fetch_sub(1, Ordering::Relaxed);
+    }))
+}
+
 // ---------- PTY sin dependencias extra (glibc) ----------
 
 #[repr(C)]

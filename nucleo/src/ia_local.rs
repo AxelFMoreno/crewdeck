@@ -615,7 +615,7 @@ pub(crate) async fn turno(e: &Estado, agente: i64, nombre: &str, texto: &str, mu
     };
     let texto = quitar_pensamiento(&dicho);
     let duracion = f["total_duration"].as_u64().map(|ns| ns / 1_000_000).unwrap_or(inicio.elapsed().as_millis() as u64);
-    Ok(crate::agentes::Turno { error: texto.is_empty(), texto: if dicho.trim().is_empty() { "(El modelo no dijo nada)".into() } else { texto }, coste_usd: 0.0, duracion_ms: duracion, sesion: None, pasos: vec![paso], tokens: f["prompt_eval_count"].as_u64().unwrap_or(0) + f["eval_count"].as_u64().unwrap_or(0) })
+    Ok(crate::agentes::Turno { error: texto.is_empty(), texto: if dicho.trim().is_empty() { "(El modelo no dijo nada)".into() } else { texto }, coste_usd: 0.0, duracion_ms: duracion, sesion: None, pasos: vec![paso], tokens: f["prompt_eval_count"].as_u64().unwrap_or(0) + f["eval_count"].as_u64().unwrap_or(0), consumo: None, etapas: vec![] })
 }
 
 /// «Probar» desde Agentes: una pregunta suelta.

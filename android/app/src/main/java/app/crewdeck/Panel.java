@@ -22,6 +22,9 @@ public class Panel extends Activity {
     static final int ELEGIR = 7;
     private WebView web;
     private ValueCallback<Uri[]> eligiendo;
+    /** Lo que se ve ahora en pantalla (null si el panel no está delante): Avisos no avisa de la sala que ya tienes abierta. */
+    static volatile String visible;
+    private boolean delante;
 
     @Override
     protected void onCreate(Bundle b) {
@@ -55,6 +58,11 @@ public class Panel extends Activity {
                 hd.cancel();
                 String m = Idioma.t("El servidor presentó un certificado que este teléfono no conoce, así que no se abre el panel. Si reinstalaste Crewdeck en otro equipo, vuelve a conectar el teléfono con el QR de Ajustes → Mis dispositivos. Si no, alguien podría estar en medio de la red.");
                 v.loadDataWithBaseURL(null, "<html><body style='font:16px sans-serif;padding:32px;background:#FFF6EE;color:#3d2a20'><h3>" + Idioma.t("Certificado desconocido") + "</h3><p>" + android.text.Html.escapeHtml(m) + "</p></body></html>", "text/html", "utf-8", null);
+            }
+
+            @Override
+            public void doUpdateVisitedHistory(WebView v, String url, boolean recarga) {
+                if (delante) visible = url;
             }
 
             @Override
@@ -104,6 +112,26 @@ public class Panel extends Activity {
         if (!Servidor.DIRECCION.equals(servidor) || i == null || !i.getBooleanExtra("primer_arranque", false)) return "";
         String c = Servidor.codigoPrimerArranque(this);
         return c.matches("[A-Za-z0-9-]{4,64}") ? "#codigo=" + c : "";
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        delante = true;
+        if (web != null) visible = web.getUrl();
+    }
+
+    @Override
+    protected void onPause() {
+        delante = false;
+        visible = null;
+        super.onPause();
+    }
+
+    /** ¿Está delante el chat de esa sala? (la URL termina en #/chat/<sala>). */
+    static boolean salaAbierta(long sala) {
+        String v = visible;
+        return v != null && sala > 0 && v.endsWith("#/chat/" + sala);
     }
 
     @Override

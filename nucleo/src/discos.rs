@@ -20,8 +20,11 @@ fn booleano(v: &Value) -> bool {
 }
 
 /// Montajes de un dispositivo (lsblk da `mountpoints` como lista, con `null` si no está montado).
+/// Las anclas del portero de Docker (montajes bind de carpetas ya registradas) no se enseñan: repiten el mismo sistema
+/// de archivos una vez por carpeta y llenaban la tarjeta del disco.
 fn montajes(d: &Value) -> Vec<String> {
-    d["mountpoints"].as_array().map(|a| a.iter().filter_map(|m| m.as_str().map(String::from)).collect()).unwrap_or_default()
+    let ancla = format!("{}/", crate::portero::ANCLAS);
+    d["mountpoints"].as_array().map(|a| a.iter().filter_map(|m| m.as_str()).filter(|m| !m.starts_with(&ancla)).map(String::from).collect()).unwrap_or_default()
 }
 
 /// Clase del disco para la interfaz: nvme, ssd, hdd, usb, sd, virtual u otro.

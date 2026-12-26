@@ -22,6 +22,13 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 
 static HUELLA: OnceLock<String> = OnceLock::new();
+/// La autoridad propia de Crewdeck en PEM, para descargarla e instalarla (y quitar el «No seguro» del navegador).
+static CA_PEM: OnceLock<String> = OnceLock::new();
+
+pub fn ca_pem() -> Option<&'static str> {
+    CA_PEM.get().map(|s| s.as_str())
+}
+static DATOS: OnceLock<std::path::PathBuf> = OnceLock::new();
 /// El mismo TLS del panel, para los puertos de «Mis apps» (intermediario.rs).
 static ACEPTADOR: OnceLock<tokio_rustls::TlsAcceptor> = OnceLock::new();
 
@@ -75,12 +82,135 @@ fn nombres() -> BTreeSet<String> {
     v
 }
 
-fn crear(llave: &rcgen::KeyPair, n: &BTreeSet<String>) -> Result<rustls::sign::CertifiedKey, String> {
+// ---------- Autoridad propia (25-dic: instalar el certificado y quitar «No seguro») ----------
+//
+// Una autoridad que no cambia (`datos/tls/ca-llave.pem` y el nombre del equipo en `ca-equipo`) firma el certificado del
+// panel. Se instala una vez en cada equipo o teléfono; el del panel se puede rehacer (direcciones nuevas, caducidad)
+// sin volver a instalar nada. La llave del panel sigue siendo la misma: lo fijado en las apps sigue valiendo.
+// Con restricciones de nombre: solo vale para direcciones de casa (IP privadas, .local, localhost y el nombre del equipo),
+// así que su llave no serviría para hacerse pasar por ningún sitio de internet.
+
+struct Autoridad {
+    cert: rcgen::Certificate,
+    llave: rcgen::KeyPair,
+}
+
+/// Los parámetros fijos de la autoridad: con la misma llave y el mismo equipo salen siempre iguales.
+fn params_ca(llave: &rcgen::KeyPair, equipo: &str) -> Result<rcgen::CertificateParams, String> {
+    use rcgen::{BasicConstraints, CidrSubnet, GeneralSubtree, IsCa, KeyUsagePurpose, NameConstraints};
+    use sha2::{Digest, Sha256};
+    let mut p = rcgen::CertificateParams::new(Vec::<String>::new()).map_err(|e| e.to_string())?;
+    let mut dn = rcgen::DistinguishedName::new();
+    dn.push(rcgen::DnType::CommonName, format!("Crewdeck · {equipo}"));
+    dn.push(rcgen::DnType::OrganizationName, "Crewdeck (autoridad propia de este servidor)");
+    p.distinguished_name = dn;
+    p.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
+    p.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign, KeyUsagePurpose::DigitalSignature];
+    let mut sn = Sha256::digest(llave.public_key_der())[..16].to_vec();
+    sn[0] &= 0x7f;
+    p.serial_number = Some(rcgen::SerialNumber::from_slice(&sn));
+    p.not_before = rcgen::date_time_ymd(2024, 1, 1);
+    p.not_after = rcgen::date_time_ymd(2049, 12, 31);
+    let mut dns: Vec<GeneralSubtree> = vec![GeneralSubtree::DnsName("local".into()), GeneralSubtree::DnsName("localhost".into())];
+    if !equipo.is_empty() && equipo != "localhost" {
+        dns.push(GeneralSubtree::DnsName(equipo.to_string()));
+    }
+    let v4 = |a: [u8; 4], m: [u8; 4]| GeneralSubtree::IpAddress(CidrSubnet::V4(a, m));
+    let mut ips = vec![
+        v4([10, 0, 0, 0], [255, 0, 0, 0]),
+        v4([172, 16, 0, 0], [255, 240, 0, 0]),
+        v4([192, 168, 0, 0], [255, 255, 0, 0]),
+        v4([100, 64, 0, 0], [255, 192, 0, 0]),
+        v4([127, 0, 0, 0], [255, 0, 0, 0]),
+        v4([169, 254, 0, 0], [255, 255, 0, 0]),
+    ];
+    let mut ula = [0u8; 16];
+    ula[0] = 0xfc;
+    let mut ula_m = [0u8; 16];
+    ula_m[0] = 0xfe;
+    ips.push(GeneralSubtree::IpAddress(CidrSubnet::V6(ula, ula_m)));
+    let mut lo = [0u8; 16];
+    lo[15] = 1;
+    ips.push(GeneralSubtree::IpAddress(CidrSubnet::V6(lo, [0xff; 16])));
+    p.name_constraints = Some(NameConstraints { permitted_subtrees: [dns, ips].concat(), excluded_subtrees: vec![] });
+    Ok(p)
+}
+
+/// ¿Vale el nombre o la IP para la autoridad? (lo demás no va en el certificado del panel: el navegador lo rechazaría).
+fn permitido(x: &str, equipo: &str) -> bool {
+    match x.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(ip)) => ip.is_private() || ip.is_loopback() || ip.is_link_local() || (ip.octets()[0] == 100 && (ip.octets()[1] & 0xc0) == 64),
+        Ok(std::net::IpAddr::V6(ip)) => ip.is_loopback() || (ip.segments()[0] & 0xfe00) == 0xfc00,
+        Err(_) => x == "localhost" || x.ends_with(".local") || x == "local" || (!equipo.is_empty() && (x == equipo || x.ends_with(&format!(".{equipo}")))),
+    }
+}
+
+fn autoridad(datos: &Path) -> Result<Autoridad, String> {
+    let d = datos.join("tls");
+    let (r, re) = (d.join("ca-llave.pem"), d.join("ca-equipo"));
+    let (llave, equipo) = match (std::fs::read_to_string(&r), std::fs::read_to_string(&re)) {
+        (Ok(t), Ok(eq)) => (rcgen::KeyPair::from_pem(&t).map_err(|e| format!("La llave de la autoridad está dañada ({}): {e}", r.display()))?, eq.trim().to_string()),
+        _ => {
+            std::fs::create_dir_all(&d).map_err(|e| e.to_string())?;
+            let k = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).map_err(|e| e.to_string())?;
+            let eq = sysinfo::System::host_name().map(|h| h.trim().to_lowercase()).filter(|h| !h.is_empty() && h.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')).unwrap_or_default();
+            escribir_600(&d.join("ca-llave.pem"), k.serialize_pem().as_bytes())?;
+            std::fs::write(&re, &eq).map_err(|e| e.to_string())?;
+            (k, eq)
+        }
+    };
+    let cert = params_ca(&llave, &equipo)?.self_signed(&llave).map_err(|e| e.to_string())?;
+    // El PEM que se descarga es el guardado (la firma ECDSA cambia en cada arranque; la autoridad es la misma).
+    let rp = d.join("ca.crt");
+    let pem = match std::fs::read_to_string(&rp) {
+        Ok(p) if p.contains("BEGIN CERTIFICATE") => p,
+        _ => {
+            let p = cert.pem();
+            std::fs::write(&rp, &p).map_err(|e| e.to_string())?;
+            p
+        }
+    };
+    let _ = CA_PEM.set(pem);
+    Ok(Autoridad { cert, llave })
+}
+
+fn escribir_600(ruta: &Path, b: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let tmp = ruta.with_extension("tmp");
+    let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp).map_err(|e| e.to_string())?;
+    f.write_all(b).map_err(|e| e.to_string())?;
+    f.sync_all().map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, ruta).map_err(|e| e.to_string())
+}
+
+/// Fecha civil de hoy ± días (sin depender de `time`): para la vigencia del certificado del panel.
+fn fecha_desde_hoy(dias: i64) -> (i32, u8, u8) {
+    let hoy = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64 / 86400).unwrap_or(0) + dias;
+    // Howard Hinnant, «civil_from_days».
+    let z = hoy + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u8;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u8;
+    let y = (yoe + era * 400 + if m <= 2 { 1 } else { 0 }) as i32;
+    (y, m, d)
+}
+
+fn crear(llave: &rcgen::KeyPair, n: &BTreeSet<String>, ca: &Autoridad) -> Result<rustls::sign::CertifiedKey, String> {
+    let equipo = std::fs::read_to_string(DATOS.get().map(|d| d.join("tls/ca-equipo")).unwrap_or_default()).unwrap_or_default().trim().to_string();
+    let n: BTreeSet<String> = n.iter().filter(|x| permitido(x, &equipo)).cloned().collect();
     let mut p = rcgen::CertificateParams::new(Vec::<String>::new()).map_err(|e| e.to_string())?;
     let mut dn = rcgen::DistinguishedName::new();
     dn.push(rcgen::DnType::CommonName, "Crewdeck");
     dn.push(rcgen::DnType::OrganizationName, "Crewdeck (certificado propio de este servidor)");
     p.distinguished_name = dn;
+    p.is_ca = rcgen::IsCa::ExplicitNoCa;
+    p.key_usages = vec![rcgen::KeyUsagePurpose::DigitalSignature];
+    p.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
     p.subject_alt_names = n
         .iter()
         .filter_map(|x| match x.parse::<std::net::IpAddr>() {
@@ -88,13 +218,16 @@ fn crear(llave: &rcgen::KeyPair, n: &BTreeSet<String>) -> Result<rustls::sign::C
             Err(_) => x.clone().try_into().ok().map(rcgen::SanType::DnsName),
         })
         .collect();
-    // Fijas: un certificado propio no caduca por sorpresa (el navegador ya avisa de que es propio).
-    p.not_before = rcgen::date_time_ymd(2024, 1, 1);
-    p.not_after = rcgen::date_time_ymd(2099, 12, 31);
-    let cert = p.self_signed(llave).map_err(|e| e.to_string())?;
+    // Firmado por la autoridad: vigencia corta (Apple no acepta más de 825 días aunque la autoridad sea propia); se rehace
+    // solo antes de caducar.
+    let (a, m, d) = fecha_desde_hoy(-1);
+    p.not_before = rcgen::date_time_ymd(a, m, d);
+    let (a, m, d) = fecha_desde_hoy(800);
+    p.not_after = rcgen::date_time_ymd(a, m, d);
+    let cert = p.signed_by(llave, &ca.cert, &ca.llave).map_err(|e| e.to_string())?;
     let der = rustls::pki_types::PrivateKeyDer::Pkcs8(rustls::pki_types::PrivatePkcs8KeyDer::from(llave.serialize_der()));
     let firma = rustls::crypto::ring::sign::any_supported_type(&der).map_err(|e| e.to_string())?;
-    Ok(rustls::sign::CertifiedKey::new(vec![cert.der().clone()], firma))
+    Ok(rustls::sign::CertifiedKey::new(vec![cert.der().clone(), ca.cert.der().clone()], firma))
 }
 
 /// La llave del panel: se crea una vez y no cambia (la huella fijada en las apps depende de ella).
@@ -128,20 +261,25 @@ pub fn preparar(datos: &Path) -> Result<tokio_rustls::TlsAcceptor, String> {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let k = llave(datos)?;
     let _ = HUELLA.set(huella_de(&k));
+    let _ = DATOS.set(datos.to_path_buf());
+    let ca = autoridad(datos)?;
     let mut n = nombres();
-    let certs = Arc::new(Certificados { actual: RwLock::new(Arc::new(crear(&k, &n)?)) });
+    let certs = Arc::new(Certificados { actual: RwLock::new(Arc::new(crear(&k, &n, &ca)?)) });
     let mut conf = rustls::ServerConfig::builder().with_no_client_auth().with_cert_resolver(certs.clone());
     // Solo HTTP/1.1: axum va sin HTTP/2 (con «h2» el navegador negociaría algo que el servidor no habla).
     conf.alpn_protocols = vec![b"http/1.1".to_vec()];
     let c2 = certs.clone();
+    let mut hecho = std::time::Instant::now();
     std::thread::spawn(move || loop {
         std::thread::sleep(Duration::from_secs(600));
         let nuevos = nombres();
-        if nuevos != n {
-            match crear(&k, &nuevos) {
+        // Direcciones nuevas, o cada 30 días (vigencia de 800: nunca caduca con el servidor encendido).
+        if nuevos != n || hecho.elapsed() > Duration::from_secs(30 * 86400) {
+            match crear(&k, &nuevos, &ca) {
                 Ok(c) => {
                     *c2.actual.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(c);
                     n = nuevos;
+                    hecho = std::time::Instant::now();
                 }
                 Err(m) => eprintln!("HTTPS: no se pudo rehacer el certificado: {m}"),
             }
@@ -315,7 +453,9 @@ mod pruebas {
         assert_eq!(std::fs::metadata(d.join("tls/llave.pem")).unwrap().permissions().mode() & 0o777, 0o600);
         let _ = rustls::crypto::ring::default_provider().install_default();
         let n: BTreeSet<String> = ["localhost", "127.0.0.1", "192.168.0.33", "crewdeck.local"].iter().map(|x| x.to_string()).collect();
-        assert_eq!(crear(&a, &n).unwrap().cert.len(), 1);
+        let ca = autoridad(&d).unwrap();
+        assert_eq!(crear(&a, &n, &ca).unwrap().cert.len(), 2);
+        assert_eq!(std::fs::metadata(d.join("tls/ca-llave.pem")).unwrap().permissions().mode() & 0o777, 0o600);
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -323,5 +463,36 @@ mod pruebas {
     fn hosts() {
         assert!(host_valido("192.168.0.33:8080") && host_valido("crewdeck.local") && host_valido("[fd00::1]:8080"));
         assert!(!host_valido("evil.com/@x") && !host_valido("a b") && !host_valido("") && !host_valido("x\r\nSet-Cookie: a"));
+    }
+}
+
+#[cfg(test)]
+mod pruebas_ca {
+    use super::*;
+
+    #[test]
+    fn fechas_y_nombres_permitidos() {
+        let (a, m, d) = fecha_desde_hoy(0);
+        assert!(a >= 2025 && (1..=12).contains(&m) && (1..=31).contains(&d));
+        assert!(permitido("192.168.1.20", "mi-servidor") && permitido("100.64.0.30", "mi-servidor") && permitido("mi-servidor", "mi-servidor"));
+        assert!(permitido("mi-servidor.local", "mi-servidor") && permitido("fd00::1", "x") && permitido("localhost", ""));
+        assert!(!permitido("8.8.8.8", "mi-servidor") && !permitido("google.com", "mi-servidor") && !permitido("2001:db8::1", "x"));
+    }
+
+    #[test]
+    fn la_autoridad_firma_el_del_panel() {
+        let dir = std::env::temp_dir().join(format!("crewdeck-ca-{}", std::process::id()));
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let ca = autoridad(&dir).unwrap();
+        let pem1 = ca_pem().unwrap().to_string();
+        assert!(pem1.contains("BEGIN CERTIFICATE"));
+        let k = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+        let n: BTreeSet<String> = ["localhost", "192.168.0.10", "8.8.8.8"].iter().map(|s| s.to_string()).collect();
+        let c = crear(&k, &n, &ca).unwrap();
+        assert_eq!(c.cert.len(), 2, "el del panel y la autoridad");
+        // La misma autoridad al volver a arrancar (misma llave, mismo nombre).
+        let ca2 = autoridad(&dir).unwrap();
+        assert_eq!(ca.llave.public_key_der(), ca2.llave.public_key_der());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

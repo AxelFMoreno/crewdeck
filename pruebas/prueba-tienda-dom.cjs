@@ -313,14 +313,27 @@ async function ficha(w, app) {
     enviar(w);
     await hasta(() => hay(w, '.id-capa form input[type=password]'), 'el portero pide la contraseña: se abre la ventana', 6000);
     ok(hay(w, '.id-capa [name=codigo_portero]') && !w.document.querySelector('.id-capa [data-id=portero]').hidden, 'y el código del portero de Docker');
+    ok(/Déjalo vacío/.test(texto(w, '.id-capa [data-id=portero]')), 'sin QR todavía: explica que se puede dejar vacío para darlo de alta');
+    // Prueba real del 25-dic: nadie tenía el código todavía. Vacío se manda y el portero devuelve el QR de alta.
     escribir(w, '.id-capa form input[type=password]', 'prueba1234'); clic(w, '.id-capa form [type=submit]');
-    await hasta(() => /Escribe el código del portero/.test(texto(w, '.id-capa .error')), 'sin el código del portero no se manda');
-    escribir(w, '.id-capa [name=codigo_portero]', '111111'); clic(w, '.id-capa form [type=submit]');
-    await hasta(() => hay(w, '.id-capa [data-id=alta] img') && /ABCDEFGHIJKLMNOP/.test(texto(w, '.id-capa [data-id=alta]')), 'la primera vez enseña el QR y la clave del portero', 6000);
+    await hasta(() => hay(w, '.id-capa [data-id=alta] img') && /ABCDEFGHIJKLMNOP/.test(texto(w, '.id-capa [data-id=alta]')), 'la primera vez (sin código) enseña el QR y la clave del portero', 6000);
+    ok(w.document.querySelector('.id-capa [data-id=sin-portero]').hidden, 'con el QR ya no dice que se deje vacío');
+    escribir(w, '.id-capa form input[type=password]', 'prueba1234'); clic(w, '.id-capa form [type=submit]');
+    await hasta(() => /Escribe el código del portero/.test(texto(w, '.id-capa .error')), 'con el QR a la vista, sin código no se manda');
     escribir(w, '.id-capa form input[type=password]', 'prueba1234'); escribir(w, '.id-capa [name=codigo_portero]', '246810'); clic(w, '.id-capa form [type=submit]');
     await hasta(() => hay(w, '.td-capa .td-hecho'), 'con la contraseña y el código del portero se actualiza (sin bucle) con las imágenes confirmadas', 8000);
     clic(w, '.td-capa [data-td-dlg=cerrar]');
     await hasta(() => !hay(w, '.td-capa') && hay(w, '.td-ficha [data-td=volver]') && !/Actualización disponible/.test(texto(w, '.td-ficha')), 'la ficha ofrece volver y ya no hay actualización');
+
+    console.log('Desde compose.yml (25-dic)');
+    await ir(w, 'tienda');
+    await hasta(() => hay(w, '[data-td-compose]'), 'la tienda ofrece «Desde compose.yml»');
+    clic(w, '[data-td-compose]'); w.location.hash = '#/docker/proyectos';
+    await hasta(() => hay(w, '#dk-f-nuevo') && !w.document.querySelector('#dk-f-nuevo').hidden && hay(w, '#dk-f-nuevo input[type=file][name=yml]') && w.document.querySelector('#dk-f-nuevo [name=arrancar]').checked, 'abre el proyecto nuevo de Docker con «Abrir un archivo .yml» y «Ponerlo en marcha»');
+
+    console.log('Apps instaladas en Inicio (prueba real del 25-dic)');
+    await ir(w, 'inicio');
+    await hasta(() => hay(w, '#ini-apps .ini-app') && /Jellyfin/.test(texto(w, '#ini-apps')) && /[1-9]\d* instaladas?/.test(texto(w, '#ini-apps-n')), 'Inicio enseña las apps instaladas de la tienda, con su número');
 
     console.log('Instalar en otro equipo (§5.35)');
     try { w.localStorage.removeItem('crewdeck.td.donde'); } catch (er) { /* */ }

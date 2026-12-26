@@ -143,14 +143,14 @@ async function lista() {
     ok(/Encendiendo/.test(texto(w, t(2, 'botones'))) && botones(w, 2) === 'espera', 'mientras tanto, «Encendiendo…» y ningún otro botón');
     await hasta(() => /Encendida/.test(texto(w, t(2, 'cab'))), 'se enciende sola en la pantalla');
     await hasta(() => w.__avisos.some((x) => /«Pruebas», encendida/.test(x)), 'y avisa (lista)'); if (!w.__avisos.some((x) => /«Pruebas», encendida/.test(x))) console.log('    avisos:', JSON.stringify(w.__avisos));
-    await hasta(() => /192\.168\.122\.77/.test(texto(w, t(2, 'datos'))), 'la IP sale después, sin recargar', 9000);
+    await hasta(() => /192\.168\.100\.77/.test(texto(w, t(2, 'datos'))), 'la IP sale después, sin recargar', 9000);
     clic(w, b(2, 'pausar')); await hasta(() => /Pausada/.test(texto(w, t(2, 'cab'))) && botones(w, 2) === 'pantalla,seguir,forzar', 'pausar');
     clic(w, b(2, 'seguir')); await hasta(() => /Encendida/.test(texto(w, t(2, 'cab'))) && botones(w, 2).startsWith('pantalla,apagar'), 'seguir');
     clic(w, b(2, 'reiniciar')); await hasta(() => /Reiniciando «Pruebas»/.test(texto(w, '#aviso')), 'reiniciar');
     await hasta(() => botones(w, 2).startsWith('pantalla,apagar'), 'y recupera sus botones');
     clic(w, b(2, 'apagar')); await hasta(() => /Apagando/.test(texto(w, t(2, 'cab'))) && botones(w, 2) === 'forzar', 'al apagar, «Apagando» y la opción de forzar');
     await hasta(() => /Apagada/.test(texto(w, t(2, 'cab'))), 'hasta que se apaga');
-    ok(/«Pruebas», apagada/.test(texto(w, '#aviso')) && !/122\.77/.test(texto(w, t(2, 'datos'))), 'avisa y quita la IP');
+    ok(/«Pruebas», apagada/.test(texto(w, '#aviso')) && !/100\.77/.test(texto(w, t(2, 'datos'))), 'avisa y quita la IP');
 
     console.log('Forzar');
     clic(w, b(3, 'seguir')); await hasta(() => botones(w, 3).startsWith('pantalla,apagar'), 'Windows en marcha');
@@ -354,7 +354,7 @@ async function instantaneas() {
     $(w, '.rp-dlg [name=de_pruebas], [role=dialog] [name=de_pruebas]').checked = true;
     $(w, '[role=dialog] form').requestSubmit();
     await hasta(() => !hay(w, '[data-mv-ag]') && /Claude A, Eco/.test(texto(w, t(2, 'datos'))), 'guarda y la tarjeta dice quién la usa');
-    ok(w.document.activeElement && w.document.activeElement.dataset.bk === 'agentes', 'el foco vuelve a «Cambiar»');
+    await hasta(() => w.document.activeElement && w.document.activeElement.dataset.bk === 'agentes', 'el foco vuelve a «Cambiar»', 3000);
     console.log('Pantalla');
     ok(hay(w, b(1, 'pantalla')) && !hay(w, b(2, 'pantalla')) && !hay(w, b(4, 'pantalla')), 'V3: «Pantalla» en la encendida, no en la apagada ni en la de fuera');
     clic(w, b(1, 'pantalla'));

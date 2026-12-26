@@ -355,7 +355,7 @@
           <label class="campo" data-id="clave">Tu contraseña<input class="input" name="mi_contrasena" type="password" autocomplete="current-password"></label>
           <label class="campo" data-id="codigo">Código de tu app de autenticación<input class="input mono" name="codigo" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]*" maxlength="8"></label>
           <div class="id-alta" data-id="alta" hidden></div>
-          <label class="campo" data-id="portero">Código del portero de Docker<input class="input mono" name="codigo_portero" inputmode="numeric" autocomplete="off" pattern="[0-9]*" maxlength="8"></label>
+          <label class="campo" data-id="portero">Código del portero de Docker<input class="input mono" name="codigo_portero" inputmode="numeric" autocomplete="off" pattern="[0-9]*" maxlength="8"><small class="nota chica" data-id="sin-portero">¿Aún no lo tienes? Déjalo vacío y confirma: te enseñamos el QR para darlo de alta.</small></label>
           <div class="error" role="alert" hidden></div>
           <div class="acciones"><button type="button" class="boton fantasma" data-id-dlg="cerrar">Cancelar</button><button type="submit" class="boton primario">${ic('i-hecho')}Confirmar</button></div></form></div></div>`);
       const capa = document.body.lastElementChild, f = $('form', capa);
@@ -366,6 +366,7 @@
         $('[data-id=portero]', f).hidden = !portero;
         const a = $('[data-id=alta]', f);
         a.hidden = !(portero && alta);
+        $('[data-id=sin-portero]', f).hidden = !!alta;
         a.innerHTML = portero && alta ? `<p class="nota chica">El portero de Docker usa su propio código (aparte del de tu cuenta). Escanea este QR con tu app de autenticación (o escribe la clave) y pon abajo el código que te dé. Lo más seguro es darlo de alta en la consola del servidor con <code>sudo crewdeck portero-codigo</code>.</p>
           <div class="vp-qr"><img src="data:image/svg+xml;charset=utf-8,${encodeURIComponent(String(alta.qr_svg || ''))}" alt="Código QR del portero de Docker" width="200" height="200"></div>
           <p class="nota chica">Clave: <code class="mono">${esc(String(alta.secreto || ''))}</code></p>` : '';
@@ -389,7 +390,8 @@
         const vPortero = portero ? f.elements.codigo_portero.value.trim() : '';
         if (!vClave) { errorEn(f, 'Escribe tu contraseña para confirmar.'); return campos(); }
         if (conCodigo && !vCodigo) { errorEn(f, 'Escribe el código de tu app de autenticación.'); return f.elements.codigo.focus(); }
-        if (portero && !vPortero) { errorEn(f, 'Escribe el código del portero de Docker.'); return f.elements.codigo_portero.focus(); }
+        // Sin código y sin QR todavía: se manda vacío y, si el portero aún no tiene código, el servidor devuelve el QR.
+        if (portero && !vPortero && alta) { errorEn(f, 'Escribe el código del portero de Docker.'); return f.elements.codigo_portero.focus(); }
         errorEn(f, ''); ocupado(f, true, 'Comprobando…');
         try {
           const extra = vCodigo ? { mi_contrasena: vClave, codigo: vCodigo } : { mi_contrasena: vClave };
@@ -512,7 +514,7 @@
         <p class="desc">Con esta cuenta entrarás a Crewdeck. El segundo factor (TOTP) lo puedes activar después en Ajustes.</p>${err}
         <label class="campo">Idioma<select class="input" id="a-idioma" name="idioma">
           <option value="es"${A.idioma === 'es' ? ' selected' : ''}>Español</option>
-          <option value="en" disabled>English (pronto)</option></select></label>
+          <option value="en"${A.idioma === 'en' ? ' selected' : ''}>English</option></select></label>
         <label class="campo">Usuario<input class="input" id="a-usuario" name="usuario" autocomplete="username" autocapitalize="none" spellcheck="false" required minlength="3" maxlength="32" pattern="[A-Za-z0-9._\-]{3,32}" value="${esc(A.usuario)}"><small>De 3 a 32 caracteres: letras, números, punto, guion o guion bajo.</small></label>
         <label class="campo">Contraseña<input class="input" id="a-contrasena" name="contrasena" type="password" autocomplete="new-password" required minlength="10" value="${esc(A.contrasena)}"><small>Mínimo 10 caracteres. Mejor una frase larga que una palabra rara.</small></label>
         <label class="campo">Repite la contraseña<input class="input" id="a-repetir" name="repetir" type="password" autocomplete="new-password" required value="${esc(A.repetir)}"></label>
@@ -533,6 +535,7 @@
       cuerpo = `<div class="listo"><div class="ok">${ic('i-hecho')}</div>
         <h2 tabindex="-1">Todo listo, ${esc(A.usuario)}</h2>
         <p class="desc">Tu cuenta de administrador está creada y ya iniciaste sesión.${A.eq ? ` La terminal de este servidor entra como <b>${esc(A.eq.entra_como || A.eq.usuario)}</b>.` : ''}</p></div>${err}
+        ${!tel ? `<div class="asis-cert"><h3>${ic('i-candado')}Quitar el aviso «No seguro»</h3>${certHtml(true)}</div>` : ''}
         ${!tel && A.modo !== 'servidor' ? `<p class="nota asis-comp">${ic('a-caja')}<span><b>Sugerencia para tus agentes:</b> la caja de pruebas les deja abrir tus webs, sacar capturas y ver los errores sin tocar tu equipo. Se instala con un botón en Ajustes → Complementos.</span></p>` : ''}
         <div class="acciones">${!tel && A.modo !== 'servidor' ? '<button class="boton fantasma" type="button" data-asis-comp>Ver los complementos</button>' : ''}<button class="boton primario solo-der" type="submit">Ir al inicio ${ic('i-flecha')}</button></div>`;
     }
@@ -551,6 +554,9 @@
     if (cb) cb.addEventListener('click', () => { history.replaceState(null, '', '#/ajustes/complementos'); S.asis = null; arrancar(); });
     const tb = $('[data-traspaso]', f);
     if (tb) tb.addEventListener('click', () => { leerAsistente(f); A.error = ''; A.traspaso = true; pintarAsistente(); });
+    // El idioma se nota desde ya: el resto del asistente sale en el elegido.
+    const si = $('#a-idioma', f);
+    if (si) si.addEventListener('change', async () => { leerAsistente(f); await ponerIdioma(A.idioma); pintarAsistente(); const s2 = $('#a-idioma'); if (s2) s2.focus(); });
     const primero = A.error ? $('input:not([type=radio]), select', f) : $('h2', f);
     (primero || $('h2', f)).focus();
   }
@@ -2387,14 +2393,11 @@
   function paginaInicio(c) {
     c.innerHTML = `<h2 class="oculto">Estado del servidor</h2>
       ${esAdmin() ? '<div id="ini-aprob"></div><div id="ini-tienda-act"></div><div id="ini-router"></div>' : ''}<div class="rejilla r-inicio" id="tarjetas-sistema">${tarjetasSistema()}</div>
-      ${esAdmin() && hayRuta('tienda') ? `<div class="etq"><h2 style="font:inherit;margin:0">Apps</h2><small>0 instaladas</small>
+      ${esAdmin() && hayRuta('tienda') ? `<div class="etq"><h2 style="font:inherit;margin:0">Apps</h2><small id="ini-apps-n"></small>
         <span class="der"><a class="boton chico" href="#/tienda">${ic('i-tienda')}Tienda</a></span></div>
-      <div class="tarjeta"><div class="vacia">
-        <span class="ico-v">${ic('i-mas')}</span><b>Aún no hay apps</b>
-        <p>Cuando instales apps desde la Tienda aparecerán aquí como iconos grandes, con un punto que indica si están funcionando.</p>
-      </div></div>` : ''}`;
+      <div id="ini-apps"><p class="esqueleto">Cargando apps…</p></div>` : ''}`;
     cargarSistema();
-    if (esAdmin()) { if (hayRuta('tienda')) cargarActualizacionesInicio(); pintarAprobPend(); contarPendientes(); cargarRouterInicio(); }
+    if (esAdmin()) { if (hayRuta('tienda')) { cargarActualizacionesInicio(); cargarAppsInicio(); } pintarAprobPend(); contarPendientes(); cargarRouterInicio(); }
     S.tSistema = setInterval(() => { if (!document.hidden) cargarSistema(); }, 5000);
   }
   // «Mi router» (encargo 60): si la puerta de enlace tiene página web y aún no está en Mis apps, se ofrece una vez.
@@ -2437,6 +2440,28 @@
     }
   }
   // Aviso de apps de la Tienda con versión nueva (S5c): cada una lleva a su ficha, donde está «Actualizar».
+  // Apps instaladas de la tienda en Inicio (prueba real del 25-dic: antes era un texto fijo y siempre decía «0 instaladas»).
+  async function cargarAppsInicio() {
+    let cat, pro;
+    try { [cat, pro] = await Promise.all([api('GET', '/api/tienda/apps'), api('GET', '/api/docker/proyectos').catch(() => [])]); } catch (e) { cat = { apps: [] }; pro = []; }
+    const caja = $('#ini-apps'), n = $('#ini-apps-n');
+    if (!caja || rutaActual() !== 'inicio') return;
+    const apps = ((cat && cat.apps) || []).filter((a) => a.instalada);
+    const estado = (a) => { const p = (Array.isArray(pro) ? pro : []).find((x) => x.nombre === a.instalada); const t = String((p && p.estado) || ''); return /running/i.test(t) ? 'bien' : /exited|dead/i.test(t) ? 'mal' : 'medio'; };
+    if (n) n.textContent = apps.length === 1 ? '1 instalada' : `${apps.length} instaladas`;
+    if (!apps.length) {
+      caja.innerHTML = `<div class="tarjeta"><div class="vacia"><span class="ico-v">${ic('i-mas')}</span><b>Aún no hay apps</b>
+        <p>Cuando instales apps desde la Tienda aparecerán aquí como iconos grandes, con un punto que indica si están funcionando.</p></div></div>`;
+      return;
+    }
+    const txt = { bien: 'funcionando', mal: 'detenida', medio: 'arrancando o sin datos' };
+    caja.innerHTML = `<div class="tarjeta ini-apps">${apps.map((a) => {
+      const e = estado(a), url = tdUrlWeb(a), nom = a.titulo || a.app;
+      const dentro = `<span class="ini-app-ic">${tdIcono(a)}<span class="ini-app-p p-${e}"></span></span><span class="ini-app-n">${esc(nom)}</span>`;
+      return url ? `<a class="ini-app" href="${esc(url)}" target="_blank" rel="noopener" title="Abrir ${esc(nom)} (${txt[e]})">${dentro}</a>`
+        : `<a class="ini-app" href="${tdHash(a)}" title="${esc(nom)} (${txt[e]})">${dentro}</a>`;
+    }).join('')}</div>`;
+  }
   async function cargarActualizacionesInicio() {
     let r;
     try { r = await api('GET', '/api/tienda/actualizaciones'); } catch (e) { return; } // sin tienda o sin permiso: sin aviso
@@ -2563,6 +2588,57 @@
   }
 
   // ---------- Ajustes ----------
+  // Pestañas (pedido del proyecto, 25-dic): las secciones se montan todas como siempre y la barra solo enseña las de la
+  // pestaña elegida, así nada de lo que ya funcionaba cambia. Una sección que no esté en la lista va a «Sistema».
+  // Certificado HTTPS (25-dic): instalar la autoridad de Crewdeck para quitar «No seguro» (asistente y Ajustes).
+  function certHtml(corto) {
+    const pasos = [
+      ['Windows', 'Abre el archivo → Instalar certificado → Equipo local → «Colocar todos los certificados en el siguiente almacén» → <b>Entidades de certificación raíz de confianza</b>. Cierra y abre el navegador.'],
+      ['Mac', 'Abre el archivo (se abre Acceso a Llaveros) → llavero <b>Sistema</b> → doble clic en «Crewdeck · …» → Confiar → <b>Confiar siempre</b>.'],
+      ['Android', 'Ajustes → Seguridad → Más ajustes → Cifrado y credenciales → Instalar un certificado → <b>Certificado de CA</b> → elige el archivo.'],
+      ['iPhone / iPad', 'Ábrelo en Safari y permite el perfil → Ajustes → Perfil descargado → Instalar. Luego General → Información → Confianza de certificados → activa «Crewdeck».'],
+      ['Linux / Firefox', 'Firefox usa su propia lista: Ajustes → Privacidad y seguridad → Ver certificados → Autoridades → <b>Importar</b> → marca «Confiar para identificar sitios web». En Linux para Chrome: <code>sudo cp crewdeck-autoridad.crt /usr/local/share/ca-certificates/ && sudo update-ca-certificates</code>.'],
+    ];
+    return `<p class="desc">${corto ? 'Para que el navegador deje de decir «No seguro», instala una vez el certificado de Crewdeck en cada equipo o teléfono desde el que entres.' : 'Crewdeck cifra la conexión con un certificado propio. Para que el navegador deje de decir «No seguro», instala una vez su autoridad en cada equipo o teléfono desde el que entres. Solo vale para direcciones de tu casa (IP privadas, <code>.local</code> y el nombre del equipo), así que no da acceso a nada más.'}</p>
+      <div class="acciones" style="justify-content:flex-start"><a class="boton" href="/api/certificado" download="crewdeck-autoridad.crt">${ic('i-descargar')}Descargar certificado</a></div>
+      <details class="cert-pasos"><summary>Cómo instalarlo</summary><dl>${pasos.map(([so, t]) => `<dt>${so}</dt><dd>${t}</dd>`).join('')}</dl>
+      <p class="nota chica">Después, recarga esta página. Si entras por el acceso desde fuera (tu dominio), no hace falta: ahí el certificado es de Cloudflare.</p></details>`;
+  }
+  const seccionCert = () => (esAdmin() && !esTelefono() ? `<section class="tarjeta" aria-labelledby="aj-cert"><div class="tit">${ic('i-candado')}<h3 id="aj-cert">Certificado HTTPS</h3>${location.protocol === 'https:' ? '' : '<span class="chip">Entras sin HTTPS</span>'}</div>${certHtml(false)}</section>` : '');
+  const AJ_PESTANAS = [
+    ['cuenta', 'i-usuario', 'Cuenta', ['aj-apariencia', 'aj-cuenta', 'aj-contrasena', 'aj-totp', 'aj-pin', 'aj-sesiones']],
+    ['seguridad', 'i-escudo', 'Seguridad', ['aj-sshd', 'aj-seg', 'aj-cert']],
+    ['conexiones', 'i-red', 'Conexiones', ['aj-apps', 'aj-avisos', 'aj-dispositivos', 'aj-telegram', 'aj-fuera']],
+    ['herramientas', 'a-caja', 'Herramientas', ['aj-complementos', 'aj-ia', 'aj-dlna', 'aj-equipos']],
+    ['sistema', 'i-ajustes', 'Sistema', []],
+  ];
+  function ajPestanas(c, sub) {
+    const caja = $('.ajustes', c);
+    const de = (sec) => { const id = sec.getAttribute('aria-labelledby') || ''; const t = AJ_PESTANAS.find((p) => p[3].includes(id)); return t ? t[0] : 'sistema'; };
+    const secs = Array.from(caja.children).filter((x) => x.tagName === 'SECTION');
+    const hay = AJ_PESTANAS.filter((p) => secs.some((x) => de(x) === p[0]));
+    if (hay.length < 2) return () => {};
+    caja.insertAdjacentHTML('beforebegin', `<div class="aj-pest" role="tablist" aria-label="${esc(tr('Secciones de Ajustes'))}">${hay.map((p) => `<button type="button" role="tab" id="aj-t-${p[0]}" data-aj-pest="${p[0]}" aria-controls="aj-panel" aria-selected="false" tabindex="-1">${ic(p[1])}<span>${esc(tr(p[2]))}</span></button>`).join('')}</div>`);
+    caja.id = 'aj-panel'; caja.setAttribute('role', 'tabpanel');
+    const barra = caja.previousElementSibling;
+    const ver = (k, foco) => {
+      if (!hay.some((p) => p[0] === k)) k = hay[0][0];
+      S.ajPest = k;
+      for (const x of secs) x.hidden = de(x) !== k;
+      for (const b of $$('[data-aj-pest]', barra)) { const si = b.dataset.ajPest === k; b.setAttribute('aria-selected', String(si)); b.tabIndex = si ? 0 : -1; if (si && foco) b.focus(); if (si && b.scrollIntoView) b.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }
+      caja.setAttribute('aria-labelledby', 'aj-t-' + k);
+    };
+    barra.addEventListener('click', (ev) => { const b = ev.target.closest('[data-aj-pest]'); if (b) ver(b.dataset.ajPest); });
+    barra.addEventListener('keydown', (ev) => {
+      const l = hay.map((p) => p[0]), i = l.indexOf(S.ajPest);
+      const j = ev.key === 'ArrowRight' ? i + 1 : ev.key === 'ArrowLeft' ? i - 1 : ev.key === 'Home' ? 0 : ev.key === 'End' ? l.length - 1 : null;
+      if (j === null) return;
+      ev.preventDefault(); ver(l[(j + l.length) % l.length], true);
+    });
+    // Con #/ajustes/<pestaña> se abre esa; si no, la última que se usó.
+    ver(hay.some((p) => p[0] === sub) ? sub : S.ajPest || hay[0][0]);
+    return (sec) => { if (sec) ver(de(sec)); };
+  }
   function paginaAjustes(c) {
     const yo = S.yo;
     S.aj = { totp: 'inicio', prep: null, error: '', enviando: false };
@@ -2592,6 +2668,7 @@
       ${esAdmin() && puede('cortafuegos') ? `<section class="tarjeta" aria-labelledby="aj-sshd"><div class="tit">${ic('i-escudo')}<h3 id="aj-sshd">Seguridad del servidor</h3><span id="sshd-chip" class="der"></span></div>
         <div id="aj-sshd-c" aria-live="polite"><p class="esqueleto">Consultando…</p></div></section>` : ''}
       ${seccionSeguridad()}
+      ${seccionCert()}
       <section class="tarjeta" aria-labelledby="aj-sesiones"><div class="tit">${ic('i-monitor')}<h3 id="aj-sesiones">Sesiones abiertas</h3>
         <button type="button" class="boton chico peligro der" id="cerrar-otras" hidden>Cerrar las demás</button></div>
         <div id="lista-sesiones" aria-live="polite"><p class="esqueleto">Cargando sesiones…</p></div>
@@ -2614,6 +2691,7 @@
         <div class="acciones"><a class="boton" href="#/equipos">${ic('i-equipos')}Ir a Equipos</a></div></section>` : ''}
       ${esAdmin() ? (esTelefono() ? seccionTraspaso() : '') + seccionesRespaldo() + (esTelefono() ? '' : seccionDesinstalar()) : ''}
     </div>`;
+    const pest = ajPestanas(c, location.hash.split('/')[2]);
     $('#aj-perso').addEventListener('click', ajPersoClic);
     $('#aj-perso').addEventListener('change', ajPersoCambio);
     $('#aj-salir').addEventListener('click', cerrarSesion);
@@ -2624,7 +2702,8 @@
     $('#cerrar-otras').addEventListener('click', cerrarOtrasSesiones);
     pintarTotp(false);
     const ancla = { apps: '#aj-apps', avisos: '#aj-avisos', telegram: '#aj-telegram', fuera: '#aj-fuera', actualizaciones: '#aj-act', pasar: '#aj-pasar', complementos: '#aj-complementos', dispositivos: '#aj-dispositivos', 'ia-local': '#aj-ia', dlna: '#aj-dlna', seguridad: '#aj-seg' }[location.hash.split('/')[2]], sesiones = cargarSesiones();
-    const irAncla = () => { const h = ancla && c.contains($(ancla)) && $(ancla); if (h) h.closest('section').scrollIntoView({ block: 'start' }); };
+    const irAncla = () => { const h = ancla && c.contains($(ancla)) && $(ancla); if (h) { pest(h.closest('section')); h.closest('section').scrollIntoView({ block: 'start' }); } };
+    if (ancla && c.contains($(ancla))) pest($(ancla).closest('section'));
     Promise.allSettled([sesiones, montarApps(), montarAvisos(), esAdmin() && montarTelegram(), esAdmin() && puede('tunel') && montarFuera(), $('#aj-comp') && montarComplementos(), $('#aj-disp') && montarDispositivos(), $('#aj-pc') && montarComputadoras(), $('#aj-ia-c') && montarIaLocal(), $('#aj-dlna-c') && montarDlna(), $('#aj-seg-c') && montarSeguridad()]).then(irAncla);
     if ($('#aj-pc')) { $('#aj-pc').addEventListener('click', pcClic); $('#aj-pc').addEventListener('submit', pcEnviar); $('#aj-pc').addEventListener('change', pcCambio); }
     if ($('#aj-disp')) { $('#aj-disp').addEventListener('click', dispClic); $('#aj-disp').addEventListener('submit', dispEnviar); }
@@ -5627,7 +5706,50 @@
     error: ['p-mal', 'mal', 'Error'],
     sin_conexion: ['p-mal', 'mal', 'Sin conexión'],
   };
-  const icAgente = (a) => a.tipo === 'claude' ? `<span class="ag-ic bg-claude">${ic('claude', 'c-claude')}</span>` : a.tipo === 'ollama' ? `<span class="ag-ic bg-local">${ic('local')}</span>` : `<span class="ag-ic">${ic('i-terminal')}</span>`;
+  // Un icono propio por motor (trazos sencillos nuestros, no los logotipos de cada marca).
+  const IC_AGENTE = { claude: ['claude', 'bg-claude', 'c-claude'], ollama: ['local', 'bg-local', ''], gemini: ['gemini', 'bg-gemini', 'c-gemini'], codex: ['codex', 'bg-codex', 'c-codex'], antigravity: ['antigravity', 'bg-agy', 'c-agy'], opencode: ['opencode', 'bg-opencode', 'c-opencode'], eco: ['eco', '', ''] };
+  // Icono propio elegido en la ficha (25-dic): uno de los 20 dibujos `av-*` con su color; si no, el del motor.
+  const AV_ICONOS = { robot: 'Robot', cohete: 'Cohete', buho: 'Búho', zorro: 'Zorro', gato: 'Gato', rayo: 'Rayo', hoja: 'Hoja', estrella: 'Estrella', corazon: 'Corazón', llama: 'Llama', ola: 'Ola', montana: 'Montaña', planeta: 'Planeta', cerebro: 'Cerebro', codigo: 'Código', escudo: 'Escudo', libro: 'Libro', pincel: 'Pincel', brujula: 'Brújula', taza: 'Taza' };
+  const AV_COLORES = { naranja: 'Naranja', azul: 'Azul', verde: 'Verde', morado: 'Morado', rosa: 'Rosa', amarillo: 'Amarillo', turquesa: 'Turquesa', gris: 'Gris' };
+  const icAgente = (a) => {
+    const p = a && a.icono;
+    if (p && AV_ICONOS[p.icono]) { const c = AV_COLORES[p.color] ? p.color : 'naranja'; return `<span class="ag-ic av-bg-${c}">${ic(`av-${p.icono}`, `av-c-${c}`)}</span>`; }
+    const x = IC_AGENTE[a.tipo] || ['i-terminal', '', '']; return `<span class="ag-ic ${x[1]}">${ic(x[0], x[2])}</span>`;
+  };
+  function formIcono(a) {
+    const p = a.icono || {}, col = AV_COLORES[p.color] ? p.color : 'naranja';
+    return `<form class="ag-sub" data-form="icono" novalidate><div class="error" role="alert" hidden></div>
+      <fieldset class="av-grupo"><legend>Icono</legend><div class="av-rejilla">
+        <label class="av-op" title="El de su motor"><input type="radio" name="icono" value=""${p.icono ? '' : ' checked'}><span>${icAgente({ tipo: a.tipo })}</span><small>Motor</small></label>
+        ${Object.entries(AV_ICONOS).map(([k, n]) => `<label class="av-op" title="${esc(tr(n))}"><input type="radio" name="icono" value="${k}"${p.icono === k ? ' checked' : ''}><span class="ag-ic av-bg-${col}">${ic(`av-${k}`, `av-c-${col}`)}</span><small>${esc(tr(n))}</small></label>`).join('')}
+      </div></fieldset>
+      <fieldset class="av-grupo"><legend>Color</legend><div class="av-colores">
+        ${Object.entries(AV_COLORES).map(([k, n]) => `<label class="av-col" title="${esc(tr(n))}"><input type="radio" name="color" value="${k}"${col === k ? ' checked' : ''}><span class="av-punto av-p-${k}"></span><span class="oculto">${esc(tr(n))}</span></label>`).join('')}
+      </div></fieldset>
+      <p class="nota chica">Se ve en el chat, en Agentes y en los avisos de este panel.</p>
+      <div class="acciones"><button type="submit" class="boton chico primario">${ic('i-hecho')}Guardar</button></div></form>`;
+  }
+  // Al elegir color, los iconos de la rejilla lo toman (vista previa).
+  document.addEventListener('change', (ev) => {
+    const f = ev.target.closest && ev.target.closest('form[data-form=icono]');
+    if (!f || ev.target.name !== 'color') return;
+    const c = ev.target.value;
+    for (const s of $$('.av-op .ag-ic[class*="av-bg-"]', f)) { s.className = `ag-ic av-bg-${c}`; const v = $('svg', s); if (v) v.setAttribute('class', `i av-c-${c}`); }
+  });
+  async function guardarIcono(a, f) {
+    const d = Object.fromEntries(new FormData(f));
+    errorEn(f, ''); ocupado(f, true, 'Guardando…');
+    try {
+      a.icono = await api('PUT', `/api/agentes/${a.id}/icono`, { icono: d.icono || '', color: d.icono ? d.color || 'naranja' : '' });
+      ocupado(f, false);
+      aviso(a.icono ? 'Icono guardado.' : 'Vuelve a usar el icono de su motor.');
+      pintarAgentes();
+    } catch (e) {
+      ocupado(f, false);
+      if (e.estado === 401) return sesionCaducada();
+      errorEn(f, e.message);
+    }
+  }
   // La IA local (encargo 64) no tiene contenedor ni cuenta.
   const esLocal = (a) => a.tipo === 'ollama';
   const tipoDe = (a) => (S.ag.tipos || []).find((t) => t.tipo === a.tipo) || { vincular: a.tipo !== 'eco' && !esLocal(a) };
@@ -5703,7 +5825,10 @@
     }
     const sel = $('#ag-tipo');
     if (!sel) return;
-    sel.innerHTML = S.ag.tipos.length ? S.ag.tipos.map((t) => `<option value="${esc(t.tipo)}">${esc(t.nombre)}</option>`).join('') : '<option value="">No se pudieron cargar los tipos</option>';
+    // El agente eco solo sirve para comprobar Crewdeck: va al final, aparte, para que no parezca un agente más.
+    const opt = (t) => `<option value="${esc(t.tipo)}">${esc(t.nombre)}</option>`;
+    const reales = S.ag.tipos.filter((t) => t.tipo !== 'eco'), eco = S.ag.tipos.filter((t) => t.tipo === 'eco');
+    sel.innerHTML = S.ag.tipos.length ? reales.map(opt).join('') + (eco.length ? `<optgroup label="Solo para probar Crewdeck">${eco.map(opt).join('')}</optgroup>` : '') : '<option value="">No se pudieron cargar los tipos</option>';
     notaTipo();
     if (S.ag.lista) pintarAgentes();
   }
@@ -5978,13 +6103,16 @@
       const loc = esLocal(a);
       // Un agente local no tiene Carpetas ni Máquinas virtuales: su pestaña es Modelo (y al revés).
       const fp = loc ? ({ carpetas: 'modelo', vms: 'modelo', docker: 'modelo' }[S.ag.ficha[a.id]] || S.ag.ficha[a.id] || 'consumo') : ({ modelo: 'carpetas' }[S.ag.ficha[a.id]] || S.ag.ficha[a.id] || 'consumo');
-      const pest = [['consumo', 'Consumo'], ['reglas', 'Reglas'], ...(loc ? [['modelo', 'Modelo']] : [['carpetas', 'Carpetas y repos'], ['vms', 'Máquinas virtuales'], ['docker', 'Docker'], ['internet', 'Internet']])];
+      const conEleccion = !loc && Array.isArray(tipoDe(a).modelos);
+      const pest = [['consumo', 'Consumo'], ['reglas', 'Reglas'], ['icono', 'Icono'], ...(conEleccion ? [['eleccion', 'Modelo y esfuerzo']] : []), ...(loc ? [['modelo', 'Modelo']] : [['carpetas', 'Carpetas y repos'], ['vms', 'Máquinas virtuales'], ['docker', 'Docker'], ['internet', 'Internet']])];
       p.innerHTML = `<div class="ag-ficha">
         <h4 class="ag-ficha-t">Ficha de ${nom}</h4>
         <div class="pestanas chicas" role="tablist" aria-label="Ficha de ${nom}">
           ${pest.map(([k, n]) => `<button type="button" role="tab" id="fp-${a.id}-${k}" aria-controls="fp-${a.id}-${k}-p" aria-selected="false" data-acc="fp" data-fp="${k}">${n}</button>`).join('')}</div>
         <div role="tabpanel" id="fp-${a.id}-consumo-p" aria-labelledby="fp-${a.id}-consumo" data-fp-panel="consumo">${formTopes(a)}</div>
         <div role="tabpanel" id="fp-${a.id}-reglas-p" aria-labelledby="fp-${a.id}-reglas" data-fp-panel="reglas">${formReglasAg(a)}</div>
+        <div role="tabpanel" id="fp-${a.id}-icono-p" aria-labelledby="fp-${a.id}-icono" data-fp-panel="icono">${formIcono(a)}</div>
+        ${conEleccion ? `<div role="tabpanel" id="fp-${a.id}-eleccion-p" aria-labelledby="fp-${a.id}-eleccion" data-fp-panel="eleccion">${formEleccion(a, tipoDe(a), 'ficha')}</div>` : ''}
         ${loc ? `<div role="tabpanel" id="fp-${a.id}-modelo-p" aria-labelledby="fp-${a.id}-modelo" data-fp-panel="modelo"><form class="ag-sub" data-form="modelo-ia" novalidate><p class="esqueleto">Cargando modelos…</p></form></div>`
           : `<div role="tabpanel" id="fp-${a.id}-carpetas-p" aria-labelledby="fp-${a.id}-carpetas" data-fp-panel="carpetas"><form class="ag-sub" data-form="carpetas" novalidate><p class="esqueleto">Cargando carpetas…</p></form><div class="ag-repos">${reposAg(a)}</div></div>
         <div role="tabpanel" id="fp-${a.id}-vms-p" aria-labelledby="fp-${a.id}-vms" data-fp-panel="vms"><form class="ag-sub" data-form="vms" novalidate><p class="esqueleto">Cargando…</p></form></div>
@@ -6047,6 +6175,8 @@
     const a = t && agentePorId(t.dataset.id);
     if (!a) return;
     if (f.dataset.form === 'topes') return guardarTopes(a, f);
+    if (f.dataset.form === 'eleccion') return guardarEleccion(a.id, f, (r) => { a.eleccion = r; });
+    if (f.dataset.form === 'icono') return guardarIcono(a, f);
     if (f.dataset.form === 'internet') return guardarInternetAg(a, f);
     if (f.dataset.form === 'vms') return guardarVmsAg(a, f);
     if (f.dataset.form === 'docker-ag') return guardarDockerAg(a, f);
@@ -6212,6 +6342,61 @@
         <div class="barra uso-b" role="img" aria-label="${nombre}: ${esc(fv)} de ${esc(esUsd ? dinero(tope) : num.format(tope))}"><i class="${cls}" style="width:${(v / escala * 100).toFixed(1)}%"></i><span class="marca" style="left:${(tope / escala * 100).toFixed(1)}%" title="Tope"></span></div></div>`;
     }).join('');
   }
+  // Modelo y esfuerzo del agente (pedido del proyecto, 25-dic). `op`: {modelos, esfuerzos} del tipo; `donde`: ficha o consumo.
+  const ESFUERZO_NOMBRE = { none: 'Sin razonar', minimal: 'Mínimo', low: 'Bajo', medium: 'Medio', high: 'Alto', xhigh: 'Muy alto', max: 'Máximo' };
+  // Con las listas reales del contenedor (GET /api/agentes/{id}/opciones: Claude, sus alias; Antigravity, `agy models` y
+  // `agy agents`, como su chat UI) se elige de una lista; si no hay, se escribe con sugerencias.
+  const LISTAS_REALES = ['claude', 'antigravity'];
+  function formEleccion(a, op, donde) {
+    const el = a.eleccion || {}, mods = (op && op.modelos) || [], esf = (op && op.esfuerzos) || [];
+    const real = S.opAg && S.opAg[a.id], lista = real && Array.isArray(real.modelos) && real.modelos.length ? real.modelos : null;
+    const agentes = a.tipo === 'antigravity' && real && Array.isArray(real.agentes) ? real.agentes : null;
+    const cargando = !real && LISTAS_REALES.includes(a.tipo);
+    const id = `el-${donde}-${a.id}`, chico = donde === 'consumo';
+    const opt = (v, n, sel) => `<option value="${esc(v)}"${sel ? ' selected' : ''}>${esc(n)}</option>`;
+    const campoModelo = lista
+      ? `<label class="campo">Modelo<select class="input" name="modelo">${opt('', 'El de la cuenta', !el.modelo)}${lista.map((m) => opt(m.id, m.nombre || m.id, el.modelo === m.id)).join('')}${el.modelo && !lista.some((m) => m.id === el.modelo) ? opt(el.modelo, `${el.modelo} (ya no está en la lista)`, true) : ''}</select></label>`
+      : `<label class="campo">Modelo<input class="input mono" name="modelo" list="${id}-l" value="${esc(el.modelo || '')}" placeholder="${cargando ? 'Cargando modelos…' : 'El de la cuenta'}" autocomplete="off" spellcheck="false" autocapitalize="none" maxlength="100">
+        <datalist id="${id}-l">${mods.map((m) => `<option value="${esc(m)}"></option>`).join('')}</datalist></label>`;
+    const campoAgente = agentes ? `<label class="campo">Agente<select class="input" name="agente">${opt('', 'Antigravity (predeterminado)', !el.agente)}${agentes.map((x) => opt(x.id, x.nombre || x.id, el.agente === x.id)).join('')}${el.agente && !agentes.some((x) => x.id === el.agente) ? opt(el.agente, el.agente, true) : ''}</select></label>` : '';
+    return `<form class="ag-sub el-form${chico ? ' el-chico' : ''}" data-form="eleccion" data-agente="${esc(a.id)}" data-donde="${esc(donde)}" novalidate>
+      <div class="error" role="alert" hidden></div>
+      <div class="el-campos">${campoModelo}${campoAgente}
+      ${esf.length ? `<label class="campo">Esfuerzo<select class="input" name="esfuerzo"><option value="">El de la cuenta</option>${esf.map((x) => `<option value="${esc(x)}"${el.esfuerzo === x ? ' selected' : ''}>${esc(ESFUERZO_NOMBRE[x] || x)}</option>`).join('')}</select></label>` : ''}</div>
+      ${chico ? '' : `<p class="nota chica">${lista ? 'Los modelos son los que tiene disponibles su cuenta ahora mismo.' : `Vacío = lo que use la cuenta por defecto.${mods.length ? ` Sugerencias: ${mods.map((m) => `<code>${esc(m)}</code>`).join(', ')} (puedes escribir otro nombre).` : ' Escribe el nombre del modelo tal como lo da su CLI.'}`}${agentes && !agentes.length ? ' Antigravity no tiene agentes propios todavía: usa el predeterminado.' : ''}${esf.length ? ' Más esfuerzo: respuestas más pensadas, pero más lentas y gastan más uso.' : ''} Vale desde su siguiente turno.</p>`}
+      <div class="acciones"><button type="submit" class="boton chico primario">${ic('i-hecho')}Guardar</button></div></form>`;
+  }
+  // Pide las listas reales una vez por agente y vuelve a dibujar sus formularios (ficha y panel de consumo).
+  async function cargarOpcionesAg(a, op) {
+    if (!LISTAS_REALES.includes(a.tipo)) return;
+    S.opAg = S.opAg || {}; S.opAgPide = S.opAgPide || {};
+    if (S.opAg[a.id] || S.opAgPide[a.id]) return;
+    S.opAgPide[a.id] = true;
+    S.opAg[a.id] = await api('GET', `/api/agentes/${a.id}/opciones`).catch(() => ({ modelos: [], agentes: [] }));
+    delete S.opAgPide[a.id];
+    for (const f of $$(`form[data-form=eleccion][data-agente="${a.id}"]`)) {
+      const foco = f.contains(document.activeElement);
+      f.outerHTML = formEleccion(a, op, f.dataset.donde);
+      const n = foco && $(`form[data-form=eleccion][data-agente="${a.id}"] [name=modelo]`);
+      if (n) n.focus();
+    }
+  }
+  async function guardarEleccion(id, f, alGuardar) {
+    const d = Object.fromEntries(new FormData(f));
+    const modelo = String(d.modelo || '').trim(), esfuerzo = String(d.esfuerzo || ''), agente = String(d.agente || '');
+    if (modelo && !/^[A-Za-z0-9._:@\/-]{1,100}$/.test(modelo)) return errorEn(f, 'Ese nombre de modelo no es válido: solo letras, números y . _ : / @ -');
+    errorEn(f, ''); ocupado(f, true, 'Guardando…');
+    try {
+      const r = await api('PUT', `/api/agentes/${id}/eleccion`, { modelo, esfuerzo, agente });
+      ocupado(f, false);
+      if (alGuardar) alGuardar(r);
+      aviso(`Guardado: ${r.modelo || 'modelo de la cuenta'}${r.agente ? ` · agente ${r.agente}` : ''} · ${r.esfuerzo ? ESFUERZO_NOMBRE[r.esfuerzo] || r.esfuerzo : 'esfuerzo de la cuenta'}. Vale desde su siguiente turno.`);
+    } catch (e) {
+      ocupado(f, false);
+      if (e.estado === 401) return sesionCaducada();
+      errorEn(f, e.message);
+    }
+  }
   function formTopes(a) {
     const t = a.topes || {};
     const v = (x) => (x == null ? '' : esc(String(x)));
@@ -6308,6 +6493,7 @@
     if (k === 'vms') cargarVmsAg(a);
     if (k === 'docker') cargarDockerAg(a);
     if (k === 'modelo') cargarModeloIa(a);
+    if (k === 'eleccion') cargarOpcionesAg(a, tipoDe(a));
     if (foco) tab.focus();
   }
   function leerTopes(f) {
@@ -7359,10 +7545,6 @@
       else if (g.dataset.rpForm === 'agentes') guardarAgentesRepo(r, g);
       else if (g.dataset.rpForm === 'borrar') borrarRepo(r, g);
     });
-    c.addEventListener('input', (ev) => {
-      const g = ev.target.closest('form[data-rp-form="borrar"]');
-      if (g) { const r = repoPorId(g.closest('[data-id]').dataset.id); $('button[type=submit]', g).disabled = !r || ev.target.value.trim() !== r.nombre; }
-    });
     cargarRepos();
   }
   const repoPorId = (id) => (S.rp.lista || []).find((r) => String(r.id) === String(id));
@@ -7461,8 +7643,8 @@
     return `<form class="ag-sub rp-borrar-f" data-rp-form="borrar" novalidate><h4>Borrar ${nom}</h4>
       <div class="error" role="alert" hidden></div>
       <p>Se borra la copia de Crewdeck y <b>el trabajo de los agentes que no se haya subido</b>${n ? ` (${n} ${n === 1 ? 'rama' : 'ramas'} sin subir)` : ''}. ${r.remoto ? 'El repositorio del servidor no se toca.' : 'Como es solo local, se pierde todo su historial.'}</p>
-      <label class="campo"><span>Escribe <b>${nom}</b> para confirmar</span><input class="input" name="confirmar" autocomplete="off" spellcheck="false" autocapitalize="off"></label>
-      <div class="acciones"><button type="button" class="boton chico fantasma" data-rp="cerrar">Cancelar</button><button type="submit" class="boton chico primario rp-borrar-si" disabled>${ic('i-basura')}Borrar repositorio</button></div></form>`;
+      <p><b>¿Seguro que quieres borrarlo?</b></p>
+      <div class="acciones"><button type="button" class="boton chico fantasma" data-rp="cerrar">Cancelar</button><button type="submit" class="boton chico primario rp-borrar-si">${ic('i-basura')}Sí, borrar repositorio</button></div></form>`;
   }
   function clicRepos(ev) {
     const b = ev.target.closest('[data-rp], #rp-nuevo');
@@ -7619,7 +7801,6 @@
     }
   }
   async function borrarRepo(r, f) {
-    if ($('input[name=confirmar]', f).value.trim() !== r.nombre) return errorEn(f, `Escribe ${r.nombre} para confirmar.`);
     errorEn(f, '');
     ocupado(f, true, 'Borrando…');
     try {
@@ -7655,7 +7836,7 @@
   }
   const salaIdRuta = () => { const p = location.hash.replace(/^#\/?/, '').split(/[/?]/); return p[0] === 'chat' && /^\d+$/.test(p[1] || '') ? Number(p[1]) : null; };
   const breve = (t, n = 110) => { const s = String(t || '').replace(/```[\s\S]*?```/g, ' [código] ').replace(/[`*_#>|~]/g, '').replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
-  const icAgCh = (a) => icAgente({ tipo: a && a.tipo });
+  const icAgCh = (a) => icAgente({ tipo: a && a.tipo, icono: a && a.icono });
   const nombreAgCh = (id) => { const a = ((S.ch && S.ch.agentes) || []).find((x) => x.id === id); return a ? a.nombre : `Agente ${id}`; };
 
   function cerrarChat() {
@@ -7689,6 +7870,7 @@
         <p class="nota ch-imp-res" role="status" hidden></p>
         <div class="acciones"><button type="button" class="boton fantasma" data-ch="cerrar-imp">Cerrar</button><button type="submit" class="boton primario">${ic('i-descargar')}Importar</button></div>
       </form>` : ''}
+      <div id="ch-terminales" class="ch-terminales" aria-label="Agentes en modo terminal" hidden></div>
       <div id="ch-lista" class="ch-lista" aria-live="polite"><p class="esqueleto">Cargando salas…</p></div>`;
     c.addEventListener('click', clicChat);
     c.addEventListener('submit', enviarFormChat);
@@ -7701,11 +7883,13 @@
   }
   async function cargarSalas() {
     try {
-      const [l, ags, us] = await Promise.all([api('GET', '/api/salas'), esAdmin() ? api('GET', '/api/agentes').catch(() => []) : [], usuariosSala()]);
+      const [l, ags, us, fj] = await Promise.all([api('GET', '/api/salas'), esAdmin() ? api('GET', '/api/agentes').catch(() => []) : [], usuariosSala(), api('GET', '/api/yo/fijadas').catch(() => ({ salas: [] }))]);
       if (!S.ch || S.ch.cerrada) return;
+      S.ch.fijadas = (fj && Array.isArray(fj.salas)) ? fj.salas.map(String) : [];
       S.ch.usuarios = us;
       S.ch.salas = Array.isArray(l) ? l : [];
       S.ch.agentes = Array.isArray(ags) ? ags : [];
+      pintarTerminalesCh();
       pintarSalas();
     } catch (e) {
       if (e.estado === 401) return sesionCaducada();
@@ -7730,7 +7914,23 @@
         <p>Pídele a un administrador que te dé acceso a una.</p></div></div>`;
       return;
     }
-    l.innerHTML = S.ch.salas.map(tarjetaSala).join('');
+    // Las fijadas arriba, en el orden en que se fijaron; las demás como llegan (la última conversación primero).
+    const fj = S.ch.fijadas || [], pos = (s) => fj.indexOf(String(s.id));
+    const orden = [...S.ch.salas].sort((a, b) => { const x = pos(a), y = pos(b); return (x < 0 ? 1e9 : x) - (y < 0 ? 1e9 : y); });
+    l.innerHTML = orden.map(tarjetaSala).join('');
+  }
+  // «Modo terminal» (como en el panel de casa): el CLI de cada agente en su contenedor, arriba de las salas.
+  const TIPOS_TERMINAL = { claude: 'Claude Code', gemini: 'Gemini CLI', codex: 'Codex', antigravity: 'Antigravity', opencode: 'OpenCode' };
+  function pintarTerminalesCh() {
+    const caja = $('#ch-terminales');
+    if (!caja) return;
+    const l = esAdmin() ? (S.ch.agentes || []).filter((a) => TIPOS_TERMINAL[a.tipo]) : [];
+    caja.hidden = !l.length;
+    caja.innerHTML = l.map((a) => {
+      const listo = a.estado === 'funcionando';
+      return `<button type="button" class="tarjeta ch-term" data-ch="terminal" data-ag="${esc(a.id)}"${listo ? '' : ' disabled'} title="${esc(listo ? `Abrir ${TIPOS_TERMINAL[a.tipo]} de ${a.nombre} en modo terminal` : `${a.nombre} no está funcionando`)}">
+        ${icAgente(a)}<span class="ch-term-t"><b>${esc(a.nombre)}</b><small>${esc(listo ? `Chat en modo terminal · ${TIPOS_TERMINAL[a.tipo]}` : 'Detenido: arráncalo en Agentes')}</small></span></button>`;
+    }).join('');
   }
   function tarjetaSala(s) {
     const u = s.ultimo, panel = S.ch.panel[s.id] || '';
@@ -7741,7 +7941,9 @@
     const chips = [];
     if (s.pausada) chips.push(`<span class="chip aviso">${ic('i-pausa')}En pausa</span>`);
     if (ocupados.length) chips.push(`<span class="chip acento">${ic('i-reloj')}${esc(ocupados.map((a) => a.nombre).join(', '))} ${ocupados.length === 1 ? 'trabajando' : 'trabajando'}</span>`);
-    return `<article class="tarjeta ch-tarj" data-id="${esc(s.id)}" aria-labelledby="ch-n-${esc(s.id)}">
+    const fijada = (S.ch.fijadas || []).includes(String(s.id));
+    return `<article class="tarjeta ch-tarj${fijada ? ' ch-fijada' : ''}" data-id="${esc(s.id)}" aria-labelledby="ch-n-${esc(s.id)}">
+      <button type="button" class="ib ch-fijar" data-ch="fijar" data-sala="${esc(s.id)}" aria-pressed="${fijada}" aria-label="${fijada ? 'Soltar' : 'Fijar'} ${esc(s.nombre)}" title="${fijada ? 'Soltar (deja de ir arriba)' : 'Fijar arriba'}">${ic('i-fijar')}</button>
       <a class="ch-abrir" href="#/chat/${encodeURIComponent(s.id)}">
         <span class="ch-ic">${ic('i-chat')}</span>
         <span class="ch-tarj-t"><span class="ch-tarj-cab"><b id="ch-n-${esc(s.id)}">${esc(s.nombre)}</b>${chips.join('')}${u ? `<time class="ch-cuando" title="${esc(fechaMs(u.momento))}">${esc(cuandoMs(u.momento))}</time>` : ''}</span>
@@ -7767,7 +7969,7 @@
     }).join('');
     return `<fieldset class="ch-ags"><legend>Agentes, en orden</legend>
       ${orden.length ? `<ol class="ch-orden">${sel}</ol>` : '<p class="nota chica" style="margin:0 0 8px">Elige al menos un agente.</p>'}
-      ${fuera.length ? `<div class="ch-poner"><span class="nota chica">Agregar:</span>${fuera.map((a) => `<button type="button" class="chip ch-chip-ag" data-ch="ag-poner" data-ag="${esc(a.id)}">${ic('i-mas')}${esc(a.nombre)}</button>`).join('')}</div>`
+      ${fuera.length ? `<div class="ch-poner"><span class="nota chica">Agregar:</span>${fuera.map((a) => `<button type="button" class="chip ch-chip-ag" data-ch="ag-poner" data-ag="${esc(a.id)}">${icAgCh(a)}${esc(a.nombre)}${ic('i-mas', 'ch-chip-mas')}</button>`).join('')}</div>`
         : todos.length ? '' : '<p class="nota chica">Aún no tienes agentes. Créalos en la sección Agentes.</p>'}</fieldset>`;
   }
   function formSalaHtml(s) {
@@ -7814,6 +8016,32 @@
     const b = ev.target.closest('[data-ch]');
     if (!b) return;
     const a = b.dataset.ch;
+    if (a === 'terminal') {
+      const ag = (S.ch.agentes || []).find((x) => String(x.id) === b.dataset.ag);
+      if (ag) abrirTerminal({ titulo: `${ag.nombre} · modo terminal`, nombre: ag.nombre, ruta: `/api/agentes/${ag.id}/terminal`, vuelta: b });
+      return;
+    }
+    if (a === 'fijar') {
+      const id = b.dataset.sala, si = b.getAttribute('aria-pressed') !== 'true';
+      b.disabled = true;
+      api('PUT', '/api/yo/fijadas', { sala: Number(id), fijada: si }).then((r) => {
+        S.ch.fijadas = (r.salas || []).map(String);
+        pintarSalas();
+        const nb = $(`[data-ch="fijar"][data-sala="${id}"]`); if (nb) nb.focus();
+        aviso(si ? 'Sala fijada arriba.' : 'Sala soltada.');
+      }).catch((e) => { b.disabled = false; if (e.estado === 401) return sesionCaducada(); aviso(e.message, true); });
+      return;
+    }
+    if (a === 'msg-copiar' || a === 'msg-editar') {
+      const m = (S.ch.msgs || []).find((x) => String(x.id) === b.dataset.msg);
+      if (!m) return;
+      if (a === 'msg-copiar') return copiarTexto(m.texto || '').then((ok) => aviso(ok ? 'Mensaje copiado.' : 'No se pudo copiar: selecciónalo y cópialo a mano.', !ok));
+      const ta = $('#ch-texto');
+      if (!ta) return;
+      ta.value = m.texto || '';
+      altoTa(); botonEnviar(); ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length);
+      return;
+    }
     const f = b.closest('form');
     if (a === 'ag-poner' || a === 'ag-subir' || a === 'ag-bajar' || a === 'ag-quitar') {
       const id = Number(b.dataset.ag), o = S.ch.orden, i = o.indexOf(id);
@@ -7845,6 +8073,7 @@
     if (a === 'reintentar') { $('#ch-lista').innerHTML = '<p class="esqueleto">Cargando salas…</p>'; return cargarSalas(); }
     if (a === 'reanudar') return reanudarSala(b);
     if (a === 'antes') return cargarAnteriores(b);
+    if (a === 'consumo') return alternarConsumo();
     if (a === 'bajar') return bajarChat(true);
     const card = b.closest('[data-id]');
     const s = S.ch.id ? S.ch.sala : card && salaPorId(card.dataset.id);
@@ -7995,10 +8224,12 @@
     c.innerHTML = `<div class="ch-sala">
       <div class="ch-cab"><a class="boton chico fantasma ch-volver" href="#/chat" aria-label="Volver a las salas">${ic('i-atras')}<span>Salas</span></a>
         <div class="ch-cab-t"><h2 id="ch-nombre">Sala</h2><small id="ch-sub"></small></div>
-        <div class="ch-cab-acc"><a class="boton chico" id="ch-exportar" href="/api/salas/${id}/exportar" download>${ic('i-exportar')}<span>Exportar .md</span></a>
+        <div class="ch-cab-acc"><button type="button" class="boton chico fantasma" data-ch="consumo" aria-expanded="false" aria-controls="ch-consumo">${ic('i-pulso')}<span>Consumo</span></button>
+          <a class="boton chico" id="ch-exportar" href="/api/salas/${id}/exportar" download>${ic('i-exportar')}<span>Exportar .md</span></a>
           ${esAdmin() ? `<button type="button" class="boton chico fantasma" data-ch="panel" data-panel="editar" aria-expanded="false" aria-controls="ch-panel" aria-label="Editar la sala">${ic('i-ajustes')}<span>Editar</span></button>
           <button type="button" class="boton chico fantasma peligro" data-ch="panel" data-panel="borrar" aria-expanded="false" aria-controls="ch-panel" aria-label="Borrar la sala">${ic('i-basura')}</button>` : ''}</div></div>
       <div id="ch-panel" class="ch-panel" hidden></div>
+      <aside id="ch-consumo" class="cm-cajon" role="dialog" aria-labelledby="cm-t" hidden></aside>
       <div class="ch-agentes" id="ch-agentes" aria-label="Agentes de la sala"></div>
       <div class="ch-hilo" id="ch-hilo">
         <div class="ch-antes" id="ch-antes" hidden><button type="button" class="boton chico" data-ch="antes">${ic('i-historial')}Cargar anteriores</button></div>
@@ -8196,12 +8427,125 @@
     const ico = /^video\//.test(tipo) ? 'i-video' : /zip|tar|gzip|7z|rar/.test(tipo) ? 'i-zip' : /^image\//.test(tipo) ? 'i-imagen' : 'i-archivos';
     return `<a class="cm-ficha" href="${url}" download="${nom}" title="Descargar ${nom}">${ic(ico)}<span class="cm-ficha-t"><b>${nom}</b><small>${esc(bytes(a.tam))}${modelo ? ' · Modelo 3D' : ''}</small></span>${ic('i-descargar', 'cm-ficha-b')}</a>`;
   }
+  // Proceso del turno como en la Sala (25-dic): resumen «Trabajó 7 min · 113 pasos» con chips (leyó, buscó, editó, ejecutó),
+  // y al abrirlo las etapas (los textos intermedios del agente) con cada acción en lenguaje normal; el comando real solo
+  // se ve al abrir la acción. Sirve también con pasos antiguos (una línea «Bash: Ver memoria libre»).
+  const txP = (x, v) => (v ? String(x).replace('{x}', v.x) : String(x));
+  const ICONO_ACC = { leer: 'i-archivos', buscar: 'i-buscar', editar: 'i-lapiz', crear: 'i-lapiz', git: 'i-rama', web: 'i-red', enviar: 'i-chat', agente: 'i-agentes', terminal: 'i-terminal' };
+  const cortoRuta = (r) => { const t = String(r || '').replace(/^['"]|['"]$/g, '').replace(/^~\//, ''); const p = t.split('/').filter(Boolean); return p.length > 2 ? p.slice(-2).join('/') : t; };
+  const pareceRuta = (t) => /^[~\w.\-/]+$/.test(t) && (/\//.test(t) || /\.[A-Za-z0-9]{1,5}$/.test(t)) && !/^-/.test(t) && !/^\d+(,\d+)?p?$/.test(t) && !/^\.+$/.test(t);
+  const pareceComando = (t) => /(&&|\|\s|^cd\s|^(git|cat|sed|grep|ls|python3?|node|curl|mkdir|find|head|tail)\s)/.test(String(t || ''));
+  function partirComando(c) {
+    const trozos = String(c).split(/\s*(?:&&|\|\||;|\n)\s*/).map((t) => t.trim()).filter(Boolean);
+    return trozos.find((t) => !/^(cd|set|export|source|\.)\b/.test(t) && !/^[A-Za-z_]+=\S*$/.test(t)) || trozos[0] || '';
+  }
+  function traducirComando(cmd) {
+    const c = partirComando(cmd), pal = c.split(/\s+/), bin = (pal[0] || '').split('/').pop();
+    const rutas = pal.slice(1).filter(pareceRuta).map(cortoRuta);
+    const redir = (c.match(/>>?\s*(\S+)/) || [])[1];
+    const cita = (c.match(/(?:grep|rg)\s+(?:-\S+\s+)*["']([^"']{1,40})["']/) || c.match(/(?:grep|rg)\s+(?:-\S+\s+)*(\S{1,40})/) || [])[1];
+    if (bin === 'git') {
+      const sub = pal.find((x, k) => k > 0 && !x.startsWith('-')) || '';
+      if (/^(status|diff|log|show)$/.test(sub)) return { clase: 'git', texto: txP('Revisó los cambios (git)') };
+      if (/^(add|commit)$/.test(sub) || /commit/.test(cmd)) return { clase: 'git', texto: /push/.test(cmd) ? txP('Guardó y subió los cambios (commit)') : txP('Guardó los cambios (commit)'), commit: true };
+      if (sub === 'push') return { clase: 'git', texto: txP('Subió los cambios') };
+      if (/^(checkout|switch|branch)$/.test(sub)) return { clase: 'git', texto: txP('Cambió de rama') };
+      return { clase: 'git', texto: `git ${sub}`.trim() };
+    }
+    if ((bin === 'cat' || bin === 'tee') && redir) return { clase: 'crear', texto: txP('Escribió'), archivos: [cortoRuta(redir)] };
+    if (bin === 'sed' && /\s-i/.test(c)) return { clase: 'editar', texto: txP('Editó'), archivos: rutas };
+    if (/^(cat|head|tail|less|sed|awk|wc|jq|file|stat|cmp|diff)$/.test(bin)) return { clase: 'leer', texto: txP('Leyó'), archivos: rutas };
+    if (/^(grep|rg|egrep)$/.test(bin)) return { clase: 'buscar', texto: cita ? txP('Buscó «{x}»', { x: cita }) : txP('Buscó en los archivos'), patron: cita };
+    if (/^(ls|find|tree|du)$/.test(bin)) return { clase: 'buscar', texto: txP('Revisó carpetas') };
+    if (/^python3?$/.test(bin)) return { clase: 'terminal', texto: rutas[0] && !/<</.test(c) ? txP('Ejecutó {x}', { x: rutas[0] }) : txP('Ejecutó un script de Python') };
+    if (bin === 'node') return { clase: 'terminal', texto: /--check/.test(c) ? txP('Revisó la sintaxis') : rutas[0] ? txP('Ejecutó {x}', { x: rutas[0] }) : txP('Ejecutó un script de Node') };
+    if (/^(curl|wget)$/.test(bin)) { const h = (c.match(/https?:\/\/([^/\s'"]+)/) || [])[1]; return { clase: 'web', texto: h ? txP('Consultó {x}', { x: h }) : txP('Hizo una consulta web') }; }
+    if (/^(mkdir|cp|mv|rm|ln|chmod)$/.test(bin)) return { clase: 'terminal', texto: txP({ mkdir: 'Creó carpetas', cp: 'Copió archivos', mv: 'Movió archivos', rm: 'Borró archivos', ln: 'Enlazó archivos', chmod: 'Cambió permisos' }[bin]) };
+    if (/^(systemctl|docker|npm|npx|pgrep|ps|ssh|journalctl)$/.test(bin)) return { clase: 'terminal', texto: txP('Usó {x}', { x: bin }) };
+    return { clase: 'terminal', texto: bin ? txP('Ejecutó {x}', { x: bin }) : txP('Ejecutó un comando') };
+  }
+  function pasoProceso(x) {   // línea antigua «Nombre: detalle» → objeto
+    if (x && typeof x === 'object') return x;
+    const l = String(x || ''), k = l.indexOf(': ');
+    return k > 0 && k < 40 && !/\s/.test(l.slice(0, k)) ? { tipo: 'herramienta', nombre: l.slice(0, k), texto: l.slice(k + 2) } : { tipo: 'herramienta', nombre: '', texto: l };
+  }
+  function accionProceso(p) {
+    const n = p.nombre || '', d = String(p.texto || ''), arch = p.archivo ? [cortoRuta(p.archivo)] : [];
+    if (/^(Read|read_file|view)$/.test(n)) return { clase: 'leer', texto: txP('Leyó'), archivos: arch.length ? arch : [cortoRuta(d)] };
+    if (/^(Write|write_file)$/.test(n)) return { clase: 'crear', texto: txP('Escribió'), archivos: arch.length ? arch : [cortoRuta(d)] };
+    if (/^(Edit|MultiEdit|NotebookEdit|replace|Editar|edit)$/.test(n)) return { clase: 'editar', texto: txP('Editó'), archivos: arch.length ? arch : [cortoRuta(d)] };
+    if (/^(Grep|Glob|grep|glob|search_file_content)$/.test(n)) { const pt = p.patron || d; return { clase: 'buscar', texto: txP('Buscó «{x}»', { x: pt.slice(0, 40) }), patron: pt }; }
+    if (n === 'WebSearch' || n === 'google_web_search') return { clase: 'web', texto: txP('Buscó en internet «{x}»', { x: d.slice(0, 60) }) };
+    if (/^(WebFetch|web_fetch)$/.test(n)) return { clase: 'web', texto: txP('Leyó {x}', { x: d.replace(/^https?:\/\//, '').slice(0, 60) }) };
+    if (/^(Agent|Task)$/.test(n)) return { clase: 'agente', texto: txP('Le encargó a un ayudante: {x}', { x: d }) };
+    if (/^(TodoWrite)$/.test(n)) return { clase: 'terminal', texto: txP('Apuntó sus tareas') };
+    if (/^(Bash|Shell|bash|run_shell_command|run_command|shell)$/.test(n) || p.cmd || pareceComando(d)) {
+      const cmd = p.cmd || (pareceComando(d) ? d : ''), r = cmd ? traducirComando(cmd) : { clase: 'terminal', texto: d || txP('Ejecutó un comando') };
+      if (d && !pareceComando(d) && d !== cmd) { r.texto = d.charAt(0).toUpperCase() + d.slice(1); r.archivos = []; }
+      return { ...r, cmd };
+    }
+    return { clase: 'terminal', texto: d ? (n ? `${n}: ${d}` : d) : n || txP('Paso') };
+  }
+  const htmlRutasProc = (l, max = 2) => (l || []).filter(Boolean).slice(0, max).map((a) => ` <code class="pr-ruta">${esc(a)}</code>`).join('') + ((l || []).length > max ? ` <span class="pr-mas">+${l.length - max}</span>` : '');
+  function agruparAcciones(pasos) {   // leer/buscar seguidos se juntan en una línea
+    const out = [];
+    for (const p of pasos) {
+      const a = accionProceso(p), u = out[out.length - 1];
+      if (u && u.clase === a.clase && (a.clase === 'leer' || a.clase === 'buscar')) {
+        if (a.clase === 'leer') { for (const f of a.archivos || []) if (!u.archivos.includes(f)) u.archivos.push(f); }
+        else if (a.patron && u.patrones) u.patrones.push(a.patron); else u.extra = (u.extra || 0) + 1;
+        if (a.cmd) u.cmds.push(a.cmd);
+        continue;
+      }
+      out.push({ ...a, archivos: [...(a.archivos || [])], patrones: a.patron ? [a.patron] : null, cmds: a.cmd ? [a.cmd] : [] });
+    }
+    return out;
+  }
+  function textoAccion(a) {
+    if (a.clase === 'buscar' && a.patrones && a.patrones.length > 1) return `${esc(txP('Buscó'))} ${a.patrones.slice(0, 3).map((x) => `«${esc(x.slice(0, 30))}»`).join(', ')}${a.patrones.length > 3 ? ` <span class="pr-mas">+${a.patrones.length - 3}</span>` : ''}`;
+    return esc(a.texto) + htmlRutasProc(a.archivos) + (a.extra ? ` <span class="pr-mas">+${a.extra}</span>` : '');
+  }
+  function htmlAccion(a) {
+    const cab = `${ic(ICONO_ACC[a.clase] || 'i-terminal')}<span class="pr-acc-t">${textoAccion(a)}</span>`;
+    if (!a.cmds.length) return `<li class="pr-acc">${cab}</li>`;
+    return `<li class="pr-acc"><details><summary>${cab}${ic('i-flecha', 'pr-acc-f')}</summary><pre class="pr-cmd">${esc(a.cmds.join('\n\n'))}</pre></details></li>`;
+  }
+  const limpiarTituloProc = (x) => String(x || '').replace(/[*_`#>]/g, '').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/\s+/g, ' ').trim();
+  const lapsoProc = (ms) => (ms < 60e3 ? `${Math.max(1, Math.round(ms / 1000))} s` : `${Math.round(ms / 60e3)} min`);
+  function etapasProc(pasos, fin) {
+    const l = []; let e = null;
+    for (const p of pasos) {
+      if (p.tipo === 'texto') { e = { titulo: limpiarTituloProc(p.texto), ts: p.ts, pasos: [] }; l.push(e); continue; }
+      if (!e) { e = { titulo: '', ts: p.ts, pasos: [] }; l.push(e); }
+      e.pasos.push(p);
+    }
+    l.forEach((x, k) => { const sig = l[k + 1] ? l[k + 1].ts : fin; x.dura = x.ts && sig ? sig - x.ts : 0; });
+    return l;
+  }
   function htmlProcesoCh(m) {
-    const p = Array.isArray(m.proceso) ? m.proceso : [];
-    const extra = [m.duracion_ms ? msLegible(m.duracion_ms) : '', m.coste_usd ? dinero(m.coste_usd) : ''].filter(Boolean).join(' · ');
-    if (!p.length) return extra ? `<div class="cm-coste">${ic('i-reloj')}<span>${esc(extra)}</span></div>` : '';
-    return `<details class="cm-proc"><summary>${ic('i-reloj')}<span><b>${p.length} ${p.length === 1 ? 'paso' : 'pasos'}</b>${extra ? ` · ${esc(extra)}` : ''}</span>${ic('i-flecha', 'cm-proc-f')}</summary>
-      <ol>${p.map((x) => `<li>${esc(x)}</li>`).join('')}</ol></details>`;
+    // El dinero solo se ve en el panel de Consumo (pedido del proyecto, 25-dic).
+    let pasos = (Array.isArray(m.proceso) ? m.proceso : []).map(pasoProceso);
+    const dur = Number(m.duracion_ms) || 0;
+    // El último texto intermedio suele ser la respuesta: no se repite.
+    const u = pasos[pasos.length - 1], resp = limpiarTituloProc(m.texto).toLowerCase();
+    if (u && u.tipo === 'texto') { const a = limpiarTituloProc(u.texto).toLowerCase(); if (a && resp && (resp.includes(a.slice(0, 120)) || a.includes(resp.slice(0, 120)))) pasos = pasos.slice(0, -1); }
+    const herr = pasos.filter((p) => p.tipo !== 'texto');
+    if (!pasos.length) return dur ? `<div class="cm-coste">${ic('i-reloj')}<span>${esc(msLegible(dur))}</span></div>` : '';
+    const cuenta = {}; let commits = 0;
+    for (const p of herr) { const a = accionProceso(p), k = a.clase === 'crear' ? 'editar' : a.clase; cuenta[k] = (cuenta[k] || 0) + 1; if (a.commit) commits++; }
+    const chips = [['leer', 'leyó'], ['buscar', 'buscó'], ['editar', 'editó'], ['terminal', 'ejecutó'], ['web', 'web'], ['agente', 'ayudantes']]
+      .filter(([k]) => cuenta[k]).map(([k, x]) => `<span class="pr-chip">${ic(ICONO_ACC[k])}${esc(txP(x))} ${cuenta[k]}</span>`);
+    if (commits) chips.push(`<span class="pr-chip">${ic('i-rama')}${commits} commit${commits > 1 ? 's' : ''}</span>`);
+    const ini = Number(m.momento) - dur, fin = Number(m.momento);
+    const nP = herr.length ? ` · ${herr.length} ${herr.length === 1 ? txP('paso') : txP('pasos')}` : '';
+    const cab = `<b>${dur ? esc(txP('Trabajó {x}', { x: lapsoProc(dur) })) : esc(txP('Proceso'))}</b>${nP}`;
+    if (pasos[0] && !pasos[0].ts) pasos[0] = { ...pasos[0], ts: ini };
+    const cuerpo = etapasProc(pasos, fin).map((e) => {
+      const acc = agruparAcciones(e.pasos), dura = e.dura >= 1000 ? `<small>${lapsoProc(e.dura)}</small>` : '';
+      const titulo = e.titulo ? `<div class="pr-etapa-t" title="${esc(e.titulo)}">${esc(e.titulo)}${dura}</div>` : `<div class="pr-etapa-t sin">${esc(txP('Primeros pasos'))}${dura}</div>`;
+      return `<li class="pr-etapa"><span class="pr-punto"></span>${titulo}${acc.length ? `<ul class="pr-accs">${acc.map(htmlAccion).join('')}</ul>` : ''}</li>`;
+    }).join('');
+    return `<details class="cm-proc"><summary>${ic('i-reloj')}<span class="pr-info"><span>${cab}</span>${chips.length ? `<span class="pr-chips">${chips.join('')}</span>` : ''}</span>${ic('i-flecha', 'cm-proc-f')}</summary><ol class="pr-etapas">${cuerpo}</ol></details>`;
   }
   function htmlMensaje(m) {
     const de = m.de || { tipo: 'sistema', nombre: '' }, ms = Number(m.momento) || Date.now();
@@ -8214,7 +8558,7 @@
     if (de.tipo === 'usuario') {
       const para = (m.para || []).map(nombreParaCh).filter(Boolean);
       return `<article class="cm cm-yo" ${base}>${m.texto ? `<div class="cm-burbuja md">${md(m.texto)}</div>` : ''}${adj}
-        <div class="cm-pie">${de.nombre && S.yo && de.nombre !== S.yo.usuario ? `${esc(de.nombre)} · ` : ''}${para.length ? `Para ${esc(para.join(' y '))} · ` : ''}${hora}</div></article>`;
+        <div class="cm-pie">${accMsgCh(m)}${de.nombre && S.yo && de.nombre !== S.yo.usuario ? `${esc(de.nombre)} · ` : ''}${para.length ? `Para ${esc(para.join(' y '))} · ` : ''}${hora}</div></article>`;
     }
     const a = ((S.ch && S.ch.sala && S.ch.sala.agentes) || []).find((x) => x.id === de.id) || (S.ch.agentes || []).find((x) => x.id === de.id) || {};
     const error = m.tipo === 'error';
@@ -8226,7 +8570,12 @@
     return `<article class="cm cm-ag${error ? ' cm-error' : ''}" ${base}>
       <div class="cm-cab">${icAgCh(a)}<b class="cm-nombre">${esc(de.nombre || a.nombre || 'Agente')}</b>${hora}${m.importado ? '<span class="chip">Importado</span>' : ''}</div>
       ${htmlProcesoCh(m)}
-      <div class="cm-cuerpo md">${error ? `<p>${ic('i-aviso')}${mdLinea(m.texto || '')}</p>` : md(m.texto || '')}</div>${adj}</article>`;
+      <div class="cm-cuerpo md">${error ? `<p>${ic('i-aviso')}${mdLinea(m.texto || '')}</p>` : md(m.texto || '')}</div>${adj}${error ? '' : `<div class="cm-pie cm-pie-ag">${accMsgCh(m)}</div>`}</article>`;
+  }
+  // Copiar el mensaje, o ponerlo en el recuadro de escribir para cambiarlo y mandarlo otra vez (el original no cambia).
+  function accMsgCh(m) {
+    if (!m.texto) return '';
+    return `<span class="cm-acc"><button type="button" class="ib chico" data-ch="msg-copiar" data-msg="${esc(m.id)}" aria-label="Copiar el mensaje" title="Copiar">${ic('i-copiar')}</button><button type="button" class="ib chico" data-ch="msg-editar" data-msg="${esc(m.id)}" aria-label="Escribir de nuevo a partir de este mensaje" title="Editar y volver a mandar">${ic('i-lapiz')}</button></span>`;
   }
 
   // ---- Aprobaciones SSH en el chat (fase 3: E1, E2 y E3) ----
@@ -8409,6 +8758,7 @@
     const ids = new Set((s.agentes || []).map((a) => a.id));
     for (const id of [...ch.para]) if (!ids.has(id)) ch.para.delete(id);
     pintarAgentesSala();
+    pintarConsumo();
     if (!antes || JSON.stringify((antes.agentes || []).map((a) => [a.id, a.nombre])) !== JSON.stringify((s.agentes || []).map((a) => [a.id, a.nombre]))) pintarPara();
     const p = $('#ch-pausa');
     p.hidden = !s.pausada;
@@ -8422,15 +8772,104 @@
     if (a.estado === 'ocupado') return { cls: 'ocupado', t: a.detalle ? `Ocupado · ${a.detalle}` : 'Ocupado en otra sala' };
     return { cls: 'libre', t: a.cola ? `Libre · ${a.cola} en cola` : 'Libre' };
   }
+  // ---------- Panel de consumo de la sala ----------
+  // Lo último que dijo la cuenta de cada agente (Claude Code manda el uso de sus ventanas de 5 h y 7 días en cada
+  // turno) y, para los demás, lo que cuenta Crewdeck frente a los topes que puso el administrador.
+  function alternarConsumo(abrir) {
+    const caja = $('#ch-consumo'), b = $('[data-ch="consumo"]');
+    if (!caja) return;
+    const ver = typeof abrir === 'boolean' ? abrir : caja.hidden;
+    caja.hidden = !ver;
+    if (b) b.setAttribute('aria-expanded', String(ver));
+    if (ver) { pintarConsumo(); const x = $('[data-cm-cerrar]', caja); if (x) x.focus(); } else if (b) b.focus();
+  }
+  const cmTiempo = (seg) => {
+    const d = Math.round(seg - Date.now() / 1000);
+    if (!(d > 0)) return 'se reinicia ya';
+    const h = Math.floor(d / 3600), m = Math.floor((d % 3600) / 60), dd = Math.floor(h / 24);
+    return `se reinicia en ${dd >= 1 ? `${dd} d ${h % 24} h` : h >= 1 ? `${h} h ${m} min` : `${Math.max(1, m)} min`}`;
+  };
+  const cmK = (n) => (Number(n) >= 1000 ? `${num.format(Math.round(Number(n) / 100) / 10)} k` : num.format(Number(n) || 0));
+  function cmBarra(titulo, frac, der) {
+    const p = Math.max(0, Math.min(100, Math.round((Number(frac) || 0) * 100)));
+    const nivel = p >= 90 ? ' mal' : p >= 75 ? ' ojo' : '';
+    return `<div class="cm-fila"><div class="cm-fila-t"><span><b>${esc(titulo)}</b> · ${p} %</span><small>${esc(der || '')}</small></div>
+      <div class="cm-barra${nivel}" role="progressbar" aria-label="${esc(titulo)}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${p}"><span style="width:${p}%"></span></div></div>`;
+  }
+  const CM_VENTANA = { five_hour: 'Ventana de 5 h', seven_day: 'Semanal', seven_day_opus: 'Semanal (Opus)', seven_day_sonnet: 'Semanal (Sonnet)' };
+  function tarjetaConsumo(a) {
+    const c = a.consumo || {}, u = a.uso || {}, t = a.topes || {}, ul = c.ultimo || {};
+    const sub = c.modelo ? `${c.modelo}${c.version ? ` · ${a.tipo === 'claude' ? 'Claude Code ' : ''}${c.version}` : ''}` : (a.tipo === 'eco' ? 'Agente de prueba' : '');
+    const filas = [];
+    const v = c.ventanas && typeof c.ventanas === 'object' ? c.ventanas : {};
+    for (const k of Object.keys(v)) {
+      const w = v[k] || {};
+      if (typeof w.uso !== 'number') continue;
+      filas.push(cmBarra(CM_VENTANA[k] || k.replace(/_/g, ' '), w.uso, w.reinicia ? cmTiempo(w.reinicia) : ''));
+    }
+    const cx = c.contexto || {};
+    if (Number(cx.maximo) > 0) filas.push(cmBarra('Conversación', Number(cx.usados) / Number(cx.maximo), `${cmK(cx.usados)} de ${cmK(cx.maximo)}`));
+    // Sin datos de la cuenta: los topes que puso el administrador (si los hay).
+    if (!Object.keys(v).length) {
+      for (const [tope, usado, tt] of [[t.tope_5h, u.turnos_5h, 'Turnos en 5 h'], [t.tope_dia, u.turnos_dia, 'Turnos hoy'], [t.tope_semana, u.turnos_semana, 'Turnos en 7 días']]) {
+        if (Number(tope) > 0) filas.push(cmBarra(tt, (Number(usado) || 0) / Number(tope), `${num.format(usado || 0)} de ${num.format(tope)}`));
+      }
+      if (Number(t.tope_usd_mes) > 0) filas.push(cmBarra('Gasto del mes', (Number(u.usd_mes) || 0) / Number(t.tope_usd_mes), `${dinero(u.usd_mes)} de ${dinero(t.tope_usd_mes)}`));
+    }
+    const dur = [ul.ms ? `${num.format(Math.round(Number(ul.ms) / 100) / 10)} s` : '', ul.pasos ? `${num.format(ul.pasos)} ${Number(ul.pasos) === 1 ? 'paso' : 'pasos'}` : '', ul.salida != null && ul.salida !== '' ? `${cmK(ul.salida)} tokens de salida` : ''].filter(Boolean).join(' · ');
+    const datos = [
+      ['Último turno', c.momento ? `${dinero(ul.usd)}${a.tipo === 'claude' ? ' (equivalente API)' : ''}` : 'Todavía ninguno'],
+      dur ? ['Duración', dur] : null,
+      ['Uso en Crewdeck', `${num.format(u.turnos_5h || 0)} en 5 h · ${num.format(u.turnos_dia || 0)} hoy · ${num.format(u.turnos_semana || 0)} en 7 días`],
+      ['Este mes', dinero(u.usd_mes)],
+      c.token_caduca ? ['Inicio de sesión', cmTiempo(c.token_caduca).replace('se reinicia', 'caduca').replace('caduca ya', 'caducado: vuelve a vincular la cuenta')] : null,
+    ].filter(Boolean);
+    const subs = Array.isArray(c.subagentes) ? c.subagentes : [];
+    const extra = c.uso_extra ? '<span class="chip ojo">Usando uso extra</span>' : c.limite && c.limite !== 'allowed' && c.limite !== 'allowed_warning' ? '<span class="chip mal">En el límite</span>' : c.limite === 'allowed_warning' ? '<span class="chip ojo">Cerca del límite</span>' : '';
+    return `<article class="cm-tarj tarjeta"><div class="cm-cab">${icAgente(a)}<div><h4>${esc(a.nombre)}</h4>${sub ? `<small>${esc(sub)}</small>` : ''}</div>${extra ? `<div class="der">${extra}</div>` : ''}</div>
+      ${filas.join('') || (a.tipo === 'claude' ? '<p class="nota chica">Las ventanas de uso de la cuenta aparecen después del primer turno.</p>' : '<p class="nota chica">Este motor no informa el uso de su cuenta: Crewdeck lleva la cuenta de sus turnos. Ponle topes en Agentes para ver cuánto le queda.</p>')}
+      <dl class="cm-datos">${datos.map(([k, x]) => `<dt>${esc(k)}</dt><dd>${esc(x)}</dd>`).join('')}</dl>
+      ${subs.length ? `<div class="cm-chips">${subs.map((x) => `<span class="chip mono">${esc(x)}</span>`).join('')}</div>` : ''}
+      ${esAdmin() && a.opciones && Array.isArray(a.opciones.modelos) ? `<details class="cm-el"${S.ch.elAbierto === a.id ? ' open' : ''}><summary>${ic('i-ajustes')}Modelo y esfuerzo<small>${esc(eleccionTxt(a))}</small></summary>${formEleccion(a, a.opciones, 'consumo')}</details>` : ''}
+      ${c.momento ? `<p class="nota chica cm-act">Actualizado ${esc(hace(c.momento))}</p>` : ''}</article>`;
+  }
+  const eleccionTxt = (a) => { const el = a.eleccion || {}; return `${el.modelo || 'de la cuenta'}${el.agente ? ` · ${el.agente}` : ''} · ${el.esfuerzo ? (ESFUERZO_NOMBRE[el.esfuerzo] || el.esfuerzo).toLowerCase() : 'esfuerzo de la cuenta'}`; };
+  function pintarConsumo() {
+    const caja = $('#ch-consumo'), s = S.ch && S.ch.sala;
+    if (!caja || caja.hidden || !s) return;
+    if (caja.contains(document.activeElement) && document.activeElement.closest('form[data-form=eleccion]')) return;
+    const enfoque = document.activeElement && caja.contains(document.activeElement);
+    caja.innerHTML = `<div class="cm-cab-cajon"><h3 id="cm-t">Consumo</h3><button type="button" class="ib" data-cm-cerrar aria-label="Cerrar el consumo">${ic('i-cerrar')}</button></div>
+      <div class="cm-lista">${(s.agentes || []).map(tarjetaConsumo).join('') || '<p class="nota">Esta sala no tiene agentes.</p>'}</div>`;
+    $('[data-cm-cerrar]', caja).addEventListener('click', () => alternarConsumo(false));
+    // Mientras se edita no se repinta (llegan estados de la sala a cada rato); lo abierto se recuerda.
+    caja.onsubmit = (ev) => {
+      const f = ev.target.closest('form[data-form=eleccion]'); if (!f) return;
+      ev.preventDefault(); ev.stopPropagation();
+      const id = Number(f.dataset.agente);
+      guardarEleccion(id, f, (r) => { const a = (S.ch.sala.agentes || []).find((x) => x.id === id); if (a) a.eleccion = r; S.ch.elAbierto = null; const ae = document.activeElement; if (ae && ae.closest && ae.closest('form[data-form=eleccion]')) ae.blur(); pintarConsumo(); const s2 = $('[data-cm-cerrar]'); if (s2) s2.focus(); });
+    };
+    caja.ontoggle = null;
+    $$('details.cm-el', caja).forEach((d) => d.addEventListener('toggle', () => {
+      const id = Number($('form', d).dataset.agente);
+      S.ch.elAbierto = d.open ? id : S.ch.elAbierto === id ? null : S.ch.elAbierto;
+      const a = (s.agentes || []).find((x) => x.id === id);
+      if (d.open && a) cargarOpcionesAg(a, a.opciones);
+    }));
+    caja.onkeydown = (ev) => { if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); alternarConsumo(false); } };
+    if (enfoque) $('[data-cm-cerrar]', caja).focus();
+  }
   function pintarAgentesSala() {
     const s = S.ch.sala, caja = $('#ch-agentes');
     if (!caja) return;
     caja.innerHTML = (s.agentes || []).map((a, i) => {
       const e = textoEstadoAg(a), u = a.uso || {};
-      const uso = `${num.format(u.turnos_5h || 0)} turnos en 5 h · ${num.format(u.turnos_dia || 0)} hoy · ${num.format(u.turnos_semana || 0)} en 7 días · ${dinero(u.usd_mes)} este mes`;
+      const uso = `${num.format(u.turnos_5h || 0)} turnos en 5 h · ${num.format(u.turnos_dia || 0)} hoy · ${num.format(u.turnos_semana || 0)} en 7 días`;
+      const vn = (a.consumo && a.consumo.ventanas) || {}, pc = (k) => (vn[k] && vn[k].uso != null ? `${Math.round(Number(vn[k].uso) * 100)} %` : '');
+      const corto = pc('five_hour') ? `5 h ${pc('five_hour')}${pc('seven_day') ? ` · sem. ${pc('seven_day')}` : ''}` : `${num.format(u.turnos_5h || 0)} en 5 h`;
       return `<div class="ch-ag est-${e.cls}" title="${esc(`${a.nombre}: ${e.largo || e.t}\n${uso}${i === 0 ? '\nResponde cuando no hay destinatario' : ''}`)}">
         <span class="ch-ag-ic">${icAgCh(a)}<span class="ch-ag-punto"></span></span>
-        <span class="ch-ag-t"><b>${esc(a.nombre)}</b><small class="ch-ag-e">${esc(e.t)}</small><small class="ch-ag-u">${num.format(u.turnos_5h || 0)} en 5 h · ${dinero(u.usd_mes)}</small></span></div>`;
+        <span class="ch-ag-t"><b>${esc(a.nombre)}</b><span class="ch-ag-e"> · ${esc(e.t)}</span><span class="ch-ag-u"> · ${esc(corto)}</span></span></div>`;
     }).join('') || '<p class="nota chica" style="margin:0">Esta sala no tiene agentes. Agrégalos en Editar.</p>';
   }
   function pintarVivo() {
@@ -8452,7 +8891,7 @@
     const ch = S.ch, s = ch.sala, caja = $('#ch-para');
     if (!caja || !s) return;
     const ags = s.agentes || [];
-    caja.innerHTML = ags.length ? `<span class="ch-para-t">Para</span>${ags.map((a) => `<button type="button" class="ch-chip-para" data-para="${esc(a.id)}" aria-pressed="${ch.para.has(a.id)}">${ch.para.has(a.id) ? ic('i-hecho') : ''}${esc(a.nombre)}</button>`).join('')}` : '';
+    caja.innerHTML = ags.length ? `<span class="ch-para-t">Para</span><span class="ch-para-g">${ags.map((a) => `<button type="button" class="ch-chip-para" data-para="${esc(a.id)}" aria-pressed="${ch.para.has(a.id)}">${icAgCh(a)}${esc(a.nombre)}</button>`).join('')}</span>` : '';
     const ta = $('#ch-texto'), nombres = ags.filter((a) => ch.para.has(a.id)).map((a) => a.nombre);
     ta.placeholder = nombres.length ? `Escribe a ${nombres.join(' y ')}…` : ags.length ? `Escribe a la sala (responde ${ags[0].nombre})…` : 'Escribe a la sala…';
   }
@@ -9936,6 +10375,18 @@
     return l.join('');
   }
   // Dirección para abrir la app: esquema://ip:puerto+ruta (el puerto, el que eligió la persona si lo cambió).
+  // Mientras se instala: barra animada y el tiempo que lleva (prueba real del 25-dic: parecía que no hacía nada).
+  function tdEspera(f, si) {
+    const n = $('.td-espera', f);
+    if (!n) return;
+    n.hidden = !si;
+    clearInterval(n._t);
+    const t = $('.td-t', n);
+    if (!si || !t) return;
+    const ini = Date.now();
+    const pinta = () => { const sg = Math.round((Date.now() - ini) / 1000); t.textContent = `Lleva ${sg < 60 ? `${sg} s` : `${Math.floor(sg / 60)} min ${sg % 60} s`}${sg > 20 ? ' · bajando y arrancando los contenedores' : ''}`; };
+    pinta(); n._t = setInterval(() => { if (!n.isConnected) return clearInterval(n._t); pinta(); }, 1000);
+  }
   function tdUrlWeb(d, elegidos, host) {
     const w = d && d.web;
     if (!w || !w.puerto) return '';
@@ -10339,11 +10790,12 @@
   // ---- Catálogo ----
   async function tdCatalogo(foco) {
     const caja = TD.caja;
+    if (caja && !caja._compose) { caja._compose = true; caja.addEventListener('click', (ev) => { if (ev.target.closest('[data-td-compose]')) S.dkAbrirNuevo = true; }); }
     if (!$('#td-cat-lista', caja)) {
       caja.innerHTML = `<div class="ag-barra td-barra">
           <label class="dk-buscar td-buscar">${ic('i-buscar')}<span class="oculto">Buscar apps</span><input class="input" type="search" id="td-q" placeholder="Buscar apps" autocomplete="off" value="${esc(TD.q)}"></label>
           <span class="td-barra-bot"><a class="boton chico" href="#/tienda/tiendas">${ic('i-capas')}Tiendas <span class="td-num">${TD.tiendas.length}</span></a>
-          ${esAdmin() ? `<a class="boton chico" href="#/tienda/codigo">${ic('i-rama')}Desde GitHub o Forgejo</a><a class="boton chico" href="#/tienda/equipos" data-td-eq-enlace hidden>${ic('i-equipos')}${tr('Apps en otros equipos')}</a>` : ''}
+          ${esAdmin() ? `<a class="boton chico" href="#/tienda/codigo">${ic('i-rama')}Desde GitHub o Forgejo</a><a class="boton chico" href="#/docker/proyectos" data-td-compose>${ic('i-archivos')}Desde compose.yml</a><a class="boton chico" href="#/tienda/equipos" data-td-eq-enlace hidden>${ic('i-equipos')}${tr('Apps en otros equipos')}</a>` : ''}
           <button type="button" class="boton chico primario" data-td="agregar">${ic('i-mas')}Agregar tienda</button></span></div>
         ${tdIaLocal()}<div id="td-cat-lista" aria-live="polite"><p class="esqueleto">Cargando apps…</p></div>${tdNotaPie()}`;
       // «Apps en otros equipos» solo si las hay.
@@ -10597,7 +11049,7 @@
       if (!/^https:\/\/[^\s/@]+\/\S*$|^https:\/\/[^\s/@]+$/i.test(url)) return errorEn(f, 'La dirección debe empezar por https:// (sin usuario ni contraseña).');
       if (!$('[name=entiendo]', f).checked) { errorEn(f, 'Marca «Entiendo» para agregarla.'); $('[name=entiendo]', f).focus(); return; }
       errorEn(f, ''); ocupado(f, true, 'Agregando…'); tdOcupada(capa, true);
-      $('.td-espera', f).hidden = false;
+      tdEspera(f, true);
       try {
         const r = await api('POST', '/api/tienda/tiendas', { url, entiendo: true });
         tdCerrar();
@@ -10612,7 +11064,7 @@
         if (tdSub()[0] === 'tiendas') tdCargar('[data-td=agregar]'); else if (location.hash !== '#/tienda') location.hash = '#/tienda'; else tdCargar('#td-q');
       } catch (er) {
         if (er.estado === 401) return sesionCaducada();
-        tdOcupada(capa, false); ocupado(f, false); $('.td-espera', f).hidden = true;
+        tdOcupada(capa, false); ocupado(f, false); tdEspera(f, false);
         errorEn(f, er.message);
         if (er.estado === 428) $('[name=entiendo]', f).focus();
       }
@@ -10633,7 +11085,7 @@
       <fieldset class="td-grupo td-bases"><legend>Carpeta de datos</legend><p class="nota chica">Ahí guarda la app su configuración y lo que crees con ella.</p><div class="td-bases-ops">${basesHtml}</div></fieldset>
       ${ps.length ? `<fieldset class="td-grupo"><legend>Puertos</legend><p class="nota chica">El número del equipo por el que abrirás la app. Puedes cambiarlo.</p>${puertosHtml}</fieldset>` : ''}
       <div class="td-r428">${tdR428(rs)}</div>
-      <p class="dc-nota td-espera" role="status" hidden>${ic('i-descargar')}<span>Instalando: puede tardar unos minutos mientras se baja la imagen. No cierres esta ventana.</span></p>
+      <div class="dc-nota td-espera td-prog" role="status" hidden>${ic('i-descargar')}<div><span>Instalando: puede tardar unos minutos mientras se baja la imagen. No cierres esta ventana.</span><div class="td-progreso" aria-hidden="true"><i></i></div><small class="td-t"></small></div></div>
       <p class="error" role="alert" hidden></p>
       <div class="acciones"><button type="button" class="boton fantasma" data-td-dlg="cerrar">Cancelar</button><button type="submit" class="boton primario">${ic('i-descargar')}Instalar</button></div></form>`, volver, true);
     const f = $('form', capa);
@@ -10714,7 +11166,7 @@
       const acepto = $('[name=acepto]', f) ? $('[name=acepto]', f).checked : false;
       if ($('[name=acepto]', f) && !acepto) { errorEn(f, 'Marca «Acepto estos permisos» para instalarla.'); $('[name=acepto]', f).focus(); return; }
       errorEn(f, ''); ocupado(f, true, 'Instalando…'); tdOcupada(capa, true);
-      $('.td-espera', f).hidden = false;
+      tdEspera(f, true);
       try {
         const cuerpo = { base_datos: base, puertos, acepto_riesgos: acepto };
         if (donde) cuerpo.equipo = donde;
@@ -10725,7 +11177,7 @@
         tdResultado(capa, d, r, 'instalada');
       } catch (er) {
         if (er.estado === 401) return sesionCaducada();
-        tdOcupada(capa, false); ocupado(f, false); $('.td-espera', f).hidden = true;
+        tdOcupada(capa, false); ocupado(f, false); tdEspera(f, false);
         if (er.estado === 428 && !$('[name=acepto]', f)) {
           $('.td-r428', f).innerHTML = tdR428((er.datos && er.datos.riesgos) || []);
         }
@@ -10799,7 +11251,7 @@
       <p class="nota">Si algo no va bien, después puedes volver a la versión anterior.</p>
       <div class="td-r428"></div>
       <div class="td-imagenes"></div>
-      <p class="dc-nota td-espera" role="status" hidden>${ic('i-descargar')}<span>Actualizando: puede tardar unos minutos mientras se baja la imagen.</span></p>
+      <div class="dc-nota td-espera td-prog" role="status" hidden>${ic('i-descargar')}<div><span>Actualizando: puede tardar unos minutos mientras se baja la imagen.</span><div class="td-progreso" aria-hidden="true"><i></i></div><small class="td-t"></small></div></div>
       <p class="error" role="alert" hidden></p>
       <div class="acciones"><button type="button" class="boton fantasma" data-td-dlg="cerrar">Cancelar</button><button type="submit" class="boton primario">${ic('i-descargar')}Actualizar</button></div></form>`, volver);
     const f = $('form', capa);
@@ -10811,7 +11263,7 @@
       const acepto = $('[name=acepto]', f) ? $('[name=acepto]', f).checked : false;
       if ($('[name=acepto]', f) && !acepto) { errorEn(f, 'Marca «Acepto estos permisos» para actualizar.'); $('[name=acepto]', f).focus(); return; }
       errorEn(f, ''); ocupado(f, true, 'Actualizando…'); tdOcupada(capa, true);
-      $('.td-espera', f).hidden = false;
+      tdEspera(f, true);
       try {
         const cuerpo = { acepto_riesgos: acepto };
         if (imagenes) cuerpo.imagenes = imagenes;
@@ -10820,7 +11272,7 @@
         tdResultado(capa, d, r, 'actualizada');
       } catch (er) {
         if (er.estado === 401) return sesionCaducada();
-        tdOcupada(capa, false); ocupado(f, false); $('.td-espera', f).hidden = true;
+        tdOcupada(capa, false); ocupado(f, false); tdEspera(f, false);
         if (tdMostrarBloqueos(f, er)) return;
         if (er.estado === 428 && er.datos && Array.isArray(er.datos.imagenes_nuevas)) {
           imagenes = er.datos.imagenes || {};
@@ -13969,8 +14421,10 @@
           <div class="tit">${ic('i-archivos')}<h3>Nuevo proyecto compose</h3></div>
           <label class="campo">Nombre<input class="input mono" name="nombre" autocomplete="off" spellcheck="false" maxlength="63" required placeholder="mi-servicio">
             <small>Minúsculas, números, - y _. No puede empezar por «crewdeck».</small></label>
+          <div class="dk-yml"><label class="boton chico">${ic('i-subir')}Abrir un archivo .yml<input type="file" name="yml" accept=".yml,.yaml,text/yaml,application/x-yaml" class="oculto"></label><small class="dk-tenue" data-dk-yml-n>O pega el contenido abajo.</small></div>
           <label class="campo">compose.yaml<textarea class="input dk-editor" name="archivo" rows="10" spellcheck="false" autocomplete="off">${esc(DK_EJEMPLO)}</textarea>
             <small>Se comprueba con «docker compose config» antes de guardarlo. No se aplica hasta que pulses «Aplicar».</small></label>
+          <label class="rp-ag"><input type="checkbox" name="arrancar" checked><span>Ponerlo en marcha al crearlo</span></label>
           <div class="error" role="alert" hidden></div>
           <div class="acciones"><button type="button" class="boton fantasma" id="dk-nuevo-cancelar">Cancelar</button><button type="submit" class="boton primario solo-der">${ic('i-hecho')}Crear</button></div>
         </form>
@@ -13987,6 +14441,22 @@
       const f = $('#dk-f-nuevo'), bNuevo = $('#dk-nuevo');
       const abrir = (si) => { f.hidden = !si; bNuevo.setAttribute('aria-expanded', String(si)); if (si) f.elements.nombre.focus(); else bNuevo.focus(); };
       bNuevo.addEventListener('click', () => abrir(f.hidden));
+      // Abrir un compose.yml del equipo (25-dic): llena el editor y propone el nombre del archivo o de su carpeta.
+      f.elements.yml.addEventListener('change', async () => {
+        const a = f.elements.yml.files[0];
+        if (!a) return;
+        if (a.size > 256 * 1024) { f.elements.yml.value = ''; return errorEn(f, 'Ese archivo es demasiado grande para un compose (más de 256 KB).'); }
+        f.elements.archivo.value = await a.text();
+        $('[data-dk-yml-n]', f).textContent = a.name;
+        if (!f.elements.nombre.value.trim()) {
+          const base = a.name.replace(/\.(ya?ml)$/i, '').toLowerCase();
+          const n = (/^(docker-)?compose$/.test(base) ? '' : base).replace(/[^a-z0-9_-]+/g, '-').replace(/^[-_]+|[-_]+$/g, '').slice(0, 63);
+          if (n && !n.startsWith('crewdeck')) f.elements.nombre.value = n;
+        }
+        errorEn(f, '');
+        (f.elements.nombre.value ? f.elements.archivo : f.elements.nombre).focus();
+      });
+      if (S.dkAbrirNuevo) { S.dkAbrirNuevo = false; abrir(true); }
       $('#dk-nuevo-cancelar').addEventListener('click', () => abrir(false));
       f.elements.archivo.addEventListener('keydown', dkTab);
       f.addEventListener('submit', async (ev) => {
@@ -13998,7 +14468,8 @@
         ocupado(f, true, 'Comprobando…');
         try {
           await api('POST', '/api/docker/proyectos', { nombre, archivo });
-          aviso(`Proyecto «${nombre}» creado. Revísalo y pulsa «Aplicar» para ponerlo en marcha.`);
+          if (f.elements.arrancar.checked) { S.dkAplicar = nombre; aviso(`Proyecto «${nombre}» creado. Poniéndolo en marcha…`); }
+          else aviso(`Proyecto «${nombre}» creado. Revísalo y pulsa «Aplicar» para ponerlo en marcha.`);
           location.hash = dkHash('proyectos', nombre);
         } catch (e) {
           if (e.estado === 401) return sesionCaducada();
@@ -14099,6 +14570,8 @@
     $('#dk-p-versiones').addEventListener('click', (ev) => { const b = ev.target.closest('[data-dk-v]'); if (b) dkVersion(D, b); });
     $('#dk-p-comp').addEventListener('click', (ev) => { if (ev.target.closest('[data-dk-comp-cerrar]')) { $('#dk-p-comp').hidden = true; $('#dk-p-comp').innerHTML = ''; } });
     dkRefrescarProyecto(D);
+    // Recién creado con «Ponerlo en marcha»: se pulsa «Aplicar» (con sus avisos y el portero, como a mano).
+    if (S.dkAplicar && S.dkAplicar === D.proy) { S.dkAplicar = null; const ap = $('#dk-p-acc [data-dk-p="aplicar"]'); if (ap) dkAccionProyecto(D, ap); }
   }
   function dkRefrescarProyecto(D) {
     const p = D.p, cs = p.contenedores || [];
@@ -17028,8 +17501,8 @@
     const [nombre] = NU_TIPOS[tipo];
     return `${carpeta}<fieldset class="bk-grupo nu-oauth" data-nu-oauth="${tipo}"><legend>${ic('i-candado')}${cambio ? `Volver a conectar tu cuenta (opcional)` : `Tu cuenta de ${nombre}`}</legend>
         <ol class="tg-pasos"><li><button type="button" class="boton chico" data-nu-o="empezar">${ic('i-flecha')}Abrir el enlace para entrar</button> <span class="nu-o-enlace"></span></li>
-          <li>Entra con tu cuenta y da permiso. Al final, el navegador va a una página que <b>no abre</b> (<span class="mono">127.0.0.1:53682</span>): es normal.</li>
-          <li><label class="campo">Copia la dirección de esa página y pégala aquí<input class="input mono" name="direccion" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="http://127.0.0.1:53682/?state=…&code=…"></label>
+          <li>Entra con tu cuenta y da permiso. Al final, el navegador va a una página que <b>no abre</b> (<span class="mono">localhost:53682</span> o <span class="mono">127.0.0.1:53682</span>): es normal, no hay nada que arreglar. La conexión se termina con el paso siguiente.</li>
+          <li><label class="campo">Copia la dirección de esa página y pégala aquí<input class="input mono" name="direccion" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="http://localhost:53682/?state=…&code=…"><small>Toca la barra de direcciones de esa página, cópiala entera y pégala aquí.</small></label>
             <button type="button" class="boton chico primario" data-nu-o="terminar">Conectar</button></li></ol>
         <p class="nu-o-listo" role="status" hidden>${ic('i-hecho')} Cuenta conectada.</p></fieldset>`;
   }
@@ -17072,6 +17545,12 @@
         if (!cambio && (!claves.access_key || !claves.secret)) return mal('Faltan la clave de acceso y la secreta.', claves.access_key ? E.secret : E.access_key);
       }
       if (t === 'webdav' && !/^https?:\/\/\S+$/.test(ajustes.url)) return mal('Escribe la dirección del WebDAV, empezando por https://', E.url);
+      // Prueba real del 25-dic: pegó la dirección y pulsó este «Conectar» y no el del paso 3. Se hacen los dos.
+      if (NU_OAUTH.includes(t) && !cambio && !(NU.oauth && NU.oauth.listo) && NU.oauth && f.elements.direccion && f.elements.direccion.value.trim()) {
+        const bt = $('[data-nu-o=terminar]', f);
+        if (bt && !bt.disabled) nuOauth(f, bt, t).then(() => { if (NU.oauth && NU.oauth.listo) f.requestSubmit(); });
+        return;
+      }
       if (NU_OAUTH.includes(t) && !cambio && !(NU.oauth && NU.oauth.listo)) return mal('Primero conecta tu cuenta: abre el enlace, entra y pega la dirección.', $('[data-nu-o=empezar]', f));
       rpEnviarDlg(f, cambio ? 'Guardando…' : 'Conectando…', async (mi) => {
         const cuerpo = { nombre, ajustes, claves, mi_contrasena: mi, ...(cambio ? {} : { tipo: t }) };
@@ -17103,7 +17582,7 @@
         $('a', enl).focus();
       } else {
         const d = f.elements.direccion.value.trim();
-        if (!/^http:\/\/(127\.0\.0\.1|localhost):53682\/?\?/.test(d)) { b.disabled = false; errorEn(f, 'Pega la dirección completa de la página que no abrió: empieza por http://127.0.0.1:53682/'); return f.elements.direccion.focus(); }
+        if (!/^http:\/\/(127\.0\.0\.1|localhost):53682\/?\?/.test(d)) { b.disabled = false; errorEn(f, 'Pega la dirección completa de la página que no abrió: empieza por http://localhost:53682/ o http://127.0.0.1:53682/'); return f.elements.direccion.focus(); }
         b.textContent = 'Conectando…';
         await api('POST', '/api/nubes/oauth/terminar', { direccion: d });
         NU.oauth = { tipo, listo: true };

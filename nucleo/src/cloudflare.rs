@@ -42,7 +42,7 @@ fn explicar(v: &Value) -> String {
     let e = &v["errors"][0];
     match e["code"].as_i64() {
         Some(10000) | Some(9109) => "El token no tiene permiso para esto: necesita Cuenta → Cloudflare Tunnel: Editar y Zona → DNS: Editar".into(),
-        Some(1000) | Some(6003) | Some(6111) => "Cloudflare no acepta ese token: revisa que lo copiaste entero".into(),
+        Some(1000) | Some(6003) | Some(6111) => "Cloudflare no acepta ese token: revisa que copiaste el token de API entero (no el ID ni el token del túnel)".into(),
         _ => format!("Cloudflare dijo: {}", e["message"].as_str().unwrap_or("error sin detalle")),
     }
 }
@@ -145,13 +145,17 @@ pub async fn automatico(State(e): State<Estado>, ConnectInfo(dir): ConnectInfo<S
     crate::api::exigir_contrasena(&e, dir.ip(), yo.id, &p.mi_contrasena)?;
     let t = p.api_token.trim();
     if !api_token_valido(t) {
-        return Err(error(StatusCode::BAD_REQUEST, "Eso no parece un token de API de Cloudflare: créalo en Mi perfil → Tokens de API y cópialo entero"));
+        return Err(error(StatusCode::BAD_REQUEST, "Eso no parece un token de API de Cloudflare: créalo en Mi perfil → Tokens de API (o Administrar cuenta → Tokens de API) y cópialo entero"));
     }
     let (dominio, apps, chat) = crate::tunel::dominios(&p.dominio, p.dominio_apps.as_deref(), p.dominio_chat.as_deref()).map_err(|m| error(StatusCode::BAD_REQUEST, &m))?;
     let mal = |m: String| error(StatusCode::BAD_GATEWAY, &m);
-    let v = cf(t, "GET", "/user/tokens/verify", None).await.map_err(mal)?;
-    if v["status"] != "active" {
-        return Err(error(StatusCode::BAD_REQUEST, "Ese token de Cloudflare no está activo"));
+    // Tokens de usuario (Mi perfil → Tokens de API) o de cuenta (Administrar cuenta → Tokens de API): los de cuenta no
+    // pasan por /user/tokens/verify (prueba real del 25-dic: «no acepta ese token» con uno bueno); se comprueban con su cuenta.
+    let de_usuario = cf(t, "GET", "/user/tokens/verify", None).await;
+    if let Ok(v) = &de_usuario {
+        if v["status"] != "active" {
+            return Err(error(StatusCode::BAD_REQUEST, "Ese token de Cloudflare no está activo"));
+        }
     }
     let panel = format!("http://localhost:{}", e.0.config.puerto);
     let mut hosts: Vec<(String, String)> = vec![];
@@ -167,9 +171,19 @@ pub async fn automatico(State(e): State<Estado>, ConnectInfo(dir): ConnectInfo<S
     // Todos los dominios en zonas de la misma cuenta (el túnel es de una cuenta).
     let mut zonas = vec![];
     for (hst, _) in &hosts {
-        zonas.push(zona(t, hst).await.map_err(mal)?);
+        match zona(t, hst).await {
+            Ok(z) => zonas.push(z),
+            // Si tampoco ve las zonas, el problema es el token: se da el error de la comprobación.
+            Err(m) => return Err(mal(de_usuario.as_ref().err().cloned().unwrap_or(m))),
+        }
     }
     let cuenta = zonas[0].1.clone();
+    if de_usuario.is_err() {
+        let v = cf(t, "GET", &format!("/accounts/{cuenta}/tokens/verify"), None).await.map_err(mal)?;
+        if v["status"] != "active" {
+            return Err(error(StatusCode::BAD_REQUEST, "Ese token de Cloudflare no está activo"));
+        }
+    }
     if zonas.iter().any(|z| z.1 != cuenta) {
         return Err(error(StatusCode::BAD_REQUEST, "Los dominios están en cuentas de Cloudflare distintas: usa dominios de una sola cuenta"));
     }

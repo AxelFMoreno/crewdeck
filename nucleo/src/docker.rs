@@ -968,6 +968,9 @@ fn versiones(dir: &std::path::Path) -> Vec<String> {
 
 /// Para la tienda: crea un proyecto nuevo con este compose (y un archivo de datos extra), lo valida y lo arranca.
 /// Si no arranca, el proyecto queda creado (detenido) para que se vea el error y se pueda corregir o quitar.
+/// Marca de un proyecto de la tienda que se creó pero aún no arrancó.
+pub(crate) const SIN_ARRANCAR: &str = ".sin-arrancar";
+
 pub(crate) async fn instalar_proyecto(e: &Estado, nombre: &str, texto: &str, extra: (&str, &str)) -> R<String> {
     hay_compose().await?;
     if !nombre_proyecto_valido(nombre) {
@@ -996,7 +999,15 @@ pub(crate) async fn instalar_proyecto(e: &Estado, nombre: &str, texto: &str, ext
     }
     guardar_compose(&d, texto).map_err(|m| error(StatusCode::INTERNAL_SERVER_ERROR, &m))?;
     let _ = std::fs::write(d.join(extra.0), extra.1);
-    compose(&d, nombre, "compose.yaml", &["up", "--detach", "--remove-orphans", "--quiet-pull"], 20 * 60).await.map_err(|m| match fallo_compose(m, StatusCode::BAD_GATEWAY) {
+    // Hasta que arranque, la tienda no la da por instalada (ver `tienda::instaladas_con_datos`): si el portero la
+    // rechaza, el botón sigue siendo «Instalar» y al volver se sigue donde se quedó.
+    let marca = d.join(SIN_ARRANCAR);
+    let _ = std::fs::write(&marca, "");
+    let r = compose(&d, nombre, "compose.yaml", &["up", "--detach", "--remove-orphans", "--quiet-pull"], 20 * 60).await;
+    if r.is_ok() {
+        let _ = std::fs::remove_file(&marca);
+    }
+    r.map_err(|m| match fallo_compose(m, StatusCode::BAD_GATEWAY) {
         Error(StatusCode::BAD_GATEWAY, m, x) => Error(StatusCode::BAD_GATEWAY, format!("Se creó el proyecto pero no arrancó: {m}"), x),
         Error(c, m, x) => Error(c, format!("Se creó el proyecto pero no arrancó. {m} (Docker → Proyectos → Aplicar)"), x),
     })
@@ -1166,6 +1177,9 @@ pub async fn accion_proyecto(State(e): State<Estado>, ConnectInfo(dir): ConnectI
         _ => return Err(error(StatusCode::NOT_FOUND, "Acción no válida")),
     };
     let salida = compose(&d, &nombre, "compose.yaml", args, segundos).await.map_err(|m| fallo_compose(m, StatusCode::CONFLICT))?;
+    if que == "aplicar" {
+        let _ = std::fs::remove_file(d.join(SIN_ARRANCAR));
+    }
     Ok(Json(json!({ "ok": true, "salida": salida })))
 }
 

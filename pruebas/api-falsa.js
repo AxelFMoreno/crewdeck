@@ -82,6 +82,9 @@ function crearUsuario(usuario, contrasena, extra) {
   return u;
 }
 // ---- Agentes (hito 4) ----
+// Modelo y esfuerzo por motor (como motores.rs: MODELOS y ESFUERZOS).
+const ELECCION_OP = { claude: [['fable', 'opus', 'sonnet', 'haiku'], ['low', 'medium', 'high', 'xhigh', 'max']], gemini: [['auto', 'pro', 'flash', 'flash-lite'], []], codex: [[], ['minimal', 'low', 'medium', 'high', 'xhigh']], antigravity: [[], ['none', 'low', 'medium', 'high', 'xhigh', 'max']] };
+const opcionesDe = (tipo) => (ELECCION_OP[tipo] ? { modelos: ELECCION_OP[tipo][0], esfuerzos: ELECCION_OP[tipo][1] } : { modelos: null, esfuerzos: [] });
 const TIPOS_AGENTE = [{ tipo: 'claude', nombre: 'Claude Code', vincular: true, maneras: ['cuenta'], cuenta: 'cuenta de Claude', donde_clave: null, pegar_codigo: true },
   { tipo: 'eco', nombre: 'Agente de prueba (eco)', vincular: false, maneras: [], cuenta: 'cuenta de Claude', donde_clave: null, pegar_codigo: true },
   // 63: Gemini CLI y Codex, con su cuenta o una clave de API.
@@ -233,7 +236,7 @@ function vistaAgente(a) {
   const v = { id: a.id, nombre: a.nombre, tipo: a.tipo, tipo_nombre: (TIPOS_AGENTE.find((t) => t.tipo === a.tipo) || {}).nombre || '', estado: a.estado,
     vinculado: a.estado === 'funcionando' && (a.tipo === 'eco' || !!a.local || !!a.token || !!a.ia_local), ia_local: a.ia_local || null, respondiendo: a.respondiendo, creado: a.creado,
     ultima_respuesta: a.ultima_respuesta, preguntas: a.preguntas, coste_usd: Math.round(a.coste_usd * 1e6) / 1e6, tokens: a.tokens || 0,
-    reglas: a.reglas, topes: { ...a.topes }, uso: usoDe(a), repos: REPOS.lista.filter((r) => r.agentes.has(a.id)).sort((x, y) => x.nombre.localeCompare(y.nombre)).map((r) => ({ nombre: r.nombre, destino: '/repos/' + r.nombre })), carpetas: montajesDe(a).map((c) => ({ nombre: c.nombre, destino: '/carpetas/' + c.nombre, solo_lectura: c.agentes.get(a.id) === 'ro' })) };
+    reglas: a.reglas, topes: { ...a.topes }, eleccion: { ...(a.eleccion || { modelo: '', esfuerzo: '' }) }, icono: a.icono || null, uso: usoDe(a), repos: REPOS.lista.filter((r) => r.agentes.has(a.id)).sort((x, y) => x.nombre.localeCompare(y.nombre)).map((r) => ({ nombre: r.nombre, destino: '/repos/' + r.nombre })), carpetas: montajesDe(a).map((c) => ({ nombre: c.nombre, destino: '/carpetas/' + c.nombre, solo_lectura: c.agentes.get(a.id) === 'ro' })) };
   const p = pausaDe(a);
   v.pausa = p ? { motivo: p[0], reanuda: p[1], accion: a.topes.al_tope } : null;
   if (a.estado === 'preparando' || a.estado === 'error') v.preparacion = a.prep || { construyendo: false, error: null, ultimas_lineas: [] };
@@ -276,7 +279,10 @@ if (opcion('listo')) {
   AG.lista.push(agenteNuevo('Eco 1', 'eco', { estado: 'funcionando', creado: t - 2 * 86400, ultima_respuesta: t - 3 * 3600, preguntas: 4,
     turnos: [t - 30 * 3600, t - 26 * 3600, t - 4 * 3600, t - 3 * 3600].map((x) => ({ t: x, usd: 0, error: false })) }));
   CARP.lista.push({ id: CARP.sig++, nombre: 'documentos', ruta: '/srv/datos/documentos', agentes: new Map() });
-  AG.lista.push(agenteNuevo('Claude A', 'claude', { estado: 'funcionando', creado: t - 86400 }));
+  AG.lista.push(agenteNuevo('Claude A', 'claude', { estado: 'funcionando', creado: t - 86400,
+    // Panel de consumo: lo que guarda chat.rs del último turno de Claude (ventanas de la cuenta, contexto…).
+    consumo: { motor: 'claude', modelo: 'claude-opus-5-5', version: '2.1.358', ventanas: { five_hour: { uso: 0.54, reinicia: t + 7800, estado: 'allowed' }, seven_day: { uso: 0.93, reinicia: t + 3 * 86400, estado: 'allowed' } },
+      contexto: { usados: 78000, maximo: 150000 }, subagentes: ['claude', 'Explore', 'Plan'], ultimo: { usd: 41.28, ms: 46600, pasos: 4, salida: 1900 }, momento: t - 600, token_caduca: t + 21 * 86400 + 3 * 3600 + 120, limite: 'allowed_warning', uso_extra: false } }));
   abrirSesion('admin', '192.168.0.57', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) Gecko/20100101 Firefox/133.0', t - 9 * 86400, t - 4 * 86400);
   REPOS.lista.push({ id: REPOS.sig++, nombre: 'crewdeck', url: 'http://192.168.0.33:3000/equipo/crewdeck.git', token: true, agentes: new Set([AG.lista[0].id]), sin_subir: ['ana/memoria-ui', 'main'], commits: commitsFalsos(8, t - 1800) });
   REPOS.lista.push({ id: REPOS.sig++, nombre: 'notas', url: null, token: false, agentes: new Set(), sin_subir: [], commits: commitsFalsos(2, t - 5 * 86400) });
@@ -322,7 +328,7 @@ function estadoSala(s) {
     agentes: agentesSala(s).map(({ a }) => {
       const p = CH.pensando.get(a.id), aqui = p && p.sala === s.id, pausa = pausaDe(a);
       return { id: a.id, nombre: a.nombre, tipo: a.tipo, estado: aqui ? 'pensando' : (p || a.respondiendo) ? 'ocupado' : 'libre', detalle: aqui ? p.detalle : null,
-        cola: CH.pend.has(s.id + ':' + a.id), uso: usoDe(a), pausa: pausa ? { motivo: pausa[0], reanuda: pausa[1] } : null };
+        cola: CH.pend.has(s.id + ':' + a.id), uso: usoDe(a), pausa: pausa ? { motivo: pausa[0], reanuda: pausa[1] } : null, consumo: a.consumo || null, topes: a.topes, eleccion: { ...(a.eleccion || { modelo: '', esfuerzo: '' }) }, icono: a.icono || null, opciones: opcionesDe(a.tipo) };
     }) };
 }
 function emitir(sala, ev, datos) {
@@ -443,7 +449,7 @@ function exportarSala(s) {
   let t = `# ${s.nombre}\n\nExportado de Crewdeck · ${v.length} mensajes\n\n`;
   for (const m of v) {
     t += `## ${m.de.nombre} · ${f(m.momento)}\n\n${m.texto}\n`;
-    if (m.proceso && m.proceso.length) t += '\n<details><summary>Proceso</summary>\n\n' + m.proceso.map((p) => `- ${p}\n`).join('') + '\n</details>\n';
+    if (m.proceso && m.proceso.length) t += '\n<details><summary>Proceso</summary>\n\n' + m.proceso.map((p) => `- ${typeof p === 'string' ? p : (p.tipo === 'texto' ? `*${p.texto}*` : `${p.nombre}: ${p.texto}`)}\n`).join('') + '\n</details>\n';
     for (const id of m.adjuntos) { const x = CH.adj.get(id); if (x) t += `\n- Adjunto: [${x.nombre}](/api/adjuntos/${x.id})\n`; }
     t += '\n';
   }
@@ -466,7 +472,14 @@ if (opcion('listo')) {
   const hoy = Date.now() - 40 * 60000;
   publicar(s, { momento: hoy, de: { tipo: 'usuario', id: 1, nombre: 'admin' }, para: [cla.id], texto: '@Claude A revisa la **memoria libre** del servidor y dime si hace falta algo.\n\nTe dejo la foto del rack y las notas.', callado: true }, [img.id, doc.id]);
   publicar(s, { momento: hoy + 95000, de: { tipo: 'agente', id: cla.id, nombre: cla.nombre }, para: [], texto: 'Revisé el servidor:\n\n| Recurso | Uso |\n|---|---|\n| Memoria | 3,1 / 8 GB |\n| Disco | 41 % |\n\nTodo bien. Si quieres, *mañana* reviso los respaldos.\n\n```sh\nfree -h\n```',
-    proceso: ['Read: Leer memoria/equipos.md', 'Bash: Ver memoria libre', 'Bash: Ver espacio en disco'], coste_usd: 0.0342, duracion_ms: 18400, callado: true });
+    proceso: [
+      { tipo: 'herramienta', nombre: 'Read', texto: '/memoria/equipos.md', archivo: '/memoria/equipos.md', ts: hoy + 78000 },
+      { tipo: 'herramienta', nombre: 'Grep', texto: 'memoria', patron: 'memoria', ts: hoy + 79000 },
+      { tipo: 'texto', texto: 'Ahora miro la memoria y el disco del servidor.', ts: hoy + 81000 },
+      { tipo: 'herramienta', nombre: 'Bash', texto: 'Ver memoria libre', cmd: 'free -h', ts: hoy + 82000 },
+      { tipo: 'herramienta', nombre: 'Bash', texto: '', cmd: 'df -h / | tail -1', ts: hoy + 86000 },
+      { tipo: 'herramienta', nombre: 'Edit', texto: '/memoria/notas.md', archivo: '/memoria/notas.md', ts: hoy + 90000 },
+    ], coste_usd: 0.0342, duracion_ms: 18400, callado: true });
   publicar(s, { momento: hoy + 300000, de: { tipo: 'sistema', id: null, nombre: 'Crewdeck' }, texto: 'Sala reanudada.', tipo: 'sistema', callado: true });
   publicar(s, { momento: hoy + 360000, de: { tipo: 'usuario', id: 1, nombre: 'admin' }, para: [eco.id], texto: 'Aquí va la pieza para imprimir.', callado: true }, [pieza.id]);
   publicar(s, { momento: hoy + 362000, de: { tipo: 'agente', id: eco.id, nombre: eco.nombre }, para: [], texto: 'Eco: Aquí va la pieza para imprimir.', proceso: ['Eco: repetir el mensaje'], coste_usd: 0, duracion_ms: 1200, callado: true });
@@ -841,7 +854,7 @@ async function api(req, res, ruta) {
   }
   if (ruta === '/api/agentes' || ruta.startsWith('/api/agentes/')) {
     if (yo.rol !== 'administrador') return error(res, 403, 'Esto solo lo puede hacer un administrador');
-    if (ruta_m === 'GET /api/agentes/tipos') return json(res, 200, TIPOS_AGENTE);
+    if (ruta_m === 'GET /api/agentes/tipos') return json(res, 200, TIPOS_AGENTE.map((t) => ({ ...t, ...opcionesDe(t.tipo) })));
     if (ruta_m === 'GET /api/agentes') return json(res, 200, AG.lista.map(vistaAgente));
     if (ruta_m === 'POST /api/agentes') {
       const nombre = typeof cuerpo.nombre === 'string' ? cuerpo.nombre.trim() : '';
@@ -853,7 +866,7 @@ async function api(req, res, ruta) {
       preparar(a);
       return json(res, 200, vistaAgente(a));
     }
-    const ma = /^\/api\/agentes\/(\d+)(?:\/(reintentar|encender|apagar|vincular|acceso|acceso\/codigo|preguntar|topes|reglas))?$/.exec(ruta);
+    const ma = /^\/api\/agentes\/(\d+)(?:\/(reintentar|encender|apagar|vincular|acceso|acceso\/codigo|preguntar|topes|reglas|eleccion|opciones|icono))?$/.exec(ruta);
     // 63: la «página de OpenAI» de mentira: la prueba marca que la persona ya escribió el código.
     if (ruta_m === 'POST /api/agentes/prueba-dispositivo-hecho') { for (const x of AG.lista) if (x.acceso === 'dispositivo') { x.token = '{auth}'; x.acceso = false; } return json(res, 200, { ok: true }); }
     if (!ma) return error(res, 404, 'No existe esa ruta de la API.');
@@ -862,6 +875,29 @@ async function api(req, res, ruta) {
     const accion = `${m} ${ma[2] || ''}`;
     if (accion === 'GET ') return json(res, 200, vistaAgente(a));
     if (accion === 'DELETE ') { AG.lista.splice(AG.lista.indexOf(a), 1); CARP.lista.forEach((c) => c.agentes.delete(a.id)); return json(res, 200, { ok: true }); }
+    if (accion === 'PUT icono') {
+      const ok = ['robot', 'cohete', 'buho', 'zorro', 'gato', 'rayo', 'hoja', 'estrella', 'corazon', 'llama', 'ola', 'montana', 'planeta', 'cerebro', 'codigo', 'escudo', 'libro', 'pincel', 'brujula', 'taza'];
+      if (cuerpo.icono && !ok.includes(cuerpo.icono)) return error(res, 400, 'Ese icono o ese color no existe');
+      a.icono = cuerpo.icono ? { icono: cuerpo.icono, color: cuerpo.color || 'naranja' } : null;
+      for (const s of CH.salas || []) if (s.agentes.some((x) => x.id === a.id)) emitir(s.id, 'estado', estadoSala(s));
+      return json(res, 200, a.icono);
+    }
+    if (accion === 'GET opciones') {
+      const lista = a.tipo === 'claude' ? [['fable', 'Fable (el más capaz)'], ['opus', 'Opus'], ['sonnet', 'Sonnet'], ['haiku', 'Haiku (el más rápido)']]
+        : a.tipo === 'antigravity' ? [['gemini-helium-high', 'Gemini Helium (High)'], ['gemini-4-hydrogen-low', 'Gemini Hydrogen (Low)']] : [];
+      return json(res, 200, { modelos: lista.map(([id, nombre]) => ({ id, nombre })), agentes: a.tipo === 'antigravity' ? [{ id: 'revisor', nombre: 'Revisa código' }] : [], esfuerzos: opcionesDe(a.tipo).esfuerzos, sugerencias: opcionesDe(a.tipo).modelos });
+    }
+    if (accion === 'PUT eleccion') {
+      const op = opcionesDe(a.tipo);
+      if (!op.modelos) return error(res, 400, 'Este agente no deja elegir modelo aquí');
+      const modelo = String(cuerpo.modelo || '').trim(), esfuerzo = String(cuerpo.esfuerzo || '').trim();
+      if (modelo && !/^[A-Za-z0-9._:@/-]{1,100}$/.test(modelo)) return error(res, 400, 'Ese nombre de modelo no es válido: solo letras, números y . _ : / @ -');
+      if (esfuerzo && !op.esfuerzos.includes(esfuerzo)) return error(res, 400, 'Ese nivel de esfuerzo no existe para este agente');
+      const agente = a.tipo === 'antigravity' ? String(cuerpo.agente || '').trim() : '';
+      a.eleccion = { modelo, esfuerzo, agente };
+      for (const s of CH.salas || []) if (s.agentes.some((x) => x.id === a.id)) emitir(s.id, 'estado', estadoSala(s));
+      return json(res, 200, a.eleccion);
+    }
     if (accion === 'PUT topes') {
       const t = {};
       for (const k of ['tope_5h', 'tope_semana', 'tope_dia']) {
@@ -1183,6 +1219,12 @@ async function api(req, res, ruta) {
   if (await AR.apiArchivos(req, res, ruta, m, cuerpo, yo)) return;
   if (await SMB.apiSmb(req, res, ruta, m, cuerpo, yo)) return;
 
+  if (ruta === '/api/yo/fijadas') {
+    if (!yo) return error(res, 401, 'Inicia sesión');
+    const F = (global.FIJADAS = global.FIJADAS || {}), l = F[yo.id] || [];
+    if (m === 'PUT') { const n = l.filter((x) => x !== cuerpo.sala); if (cuerpo.fijada) n.unshift(cuerpo.sala); F[yo.id] = n; }
+    return json(res, 200, { salas: F[yo.id] || [] });
+  }
   if (ruta === '/api/salas' || ruta.startsWith('/api/salas/') || ruta === '/api/adjuntos' || ruta.startsWith('/api/adjuntos/')) {
     if (yo.rol === 'invitado') return error(res, 403, 'Los invitados no usan las salas');
     if (yo.rol !== 'administrador' && yo.rol !== 'miembro') return error(res, 403, 'Solo un administrador puede usar el chat');

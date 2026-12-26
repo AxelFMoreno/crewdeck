@@ -57,6 +57,8 @@ pub fn rutas(e: Estado) -> Router {
         .route("/api/yo/totp/activar", post(activar_totp))
         .route("/api/yo/sesiones", get(sesiones).delete(cerrar_otras))
         .route("/api/yo/avisos", get(crate::avisos::ver).put(crate::avisos::cambiar))
+        .route("/api/yo/fijadas", get(crate::chat::ver_fijadas).put(crate::chat::fijar))
+        .route("/api/certificado", get(certificado))
         .route("/api/yo/pin", get(crate::chat_app::ver_pin).put(crate::chat_app::poner_pin).delete(crate::chat_app::quitar_pin))
         .route("/api/chat/app", get(crate::chat_app::app))
         .route("/api/nubes", get(crate::nubes::lista).post(crate::nubes::crear))
@@ -108,6 +110,9 @@ pub fn rutas(e: Estado) -> Router {
         .route("/api/agentes/{id}/preguntar", post(preguntar_agente))
         .route("/api/agentes/{id}/reglas", axum::routing::put(reglas_agente))
         .route("/api/agentes/{id}/topes", axum::routing::put(topes_agente))
+        .route("/api/agentes/{id}/eleccion", axum::routing::put(eleccion_agente))
+        .route("/api/agentes/{id}/opciones", get(opciones_agente))
+        .route("/api/agentes/{id}/icono", put(icono_agente))
         .route("/api/agentes/{id}/internet", axum::routing::put(internet_agente))
         .route("/api/agentes-salida", get(ver_salida).put(poner_salida))
         .route("/api/reglas", get(ver_reglas).put(poner_reglas))
@@ -386,6 +391,7 @@ pub fn rutas(e: Estado) -> Router {
         .route("/api/equipos/{id}/terminal", get(crate::equipos::terminal))
         .route("/api/terminal/pase", get(crate::terminal::que_pide).post(crate::terminal::pase))
         .route("/api/docker/contenedores/{id}/terminal", get(crate::terminal::contenedor))
+        .route("/api/agentes/{id}/terminal", get(crate::terminal::agente))
         .route("/api/docker/estadisticas", get(crate::docker::estadisticas))
         .route("/api/docker/imagenes", get(crate::docker::imagenes))
         .route("/api/docker/imagenes/{id}", axum::routing::delete(crate::docker::borrar_imagen))
@@ -574,6 +580,18 @@ async fn estado(State(e): State<Estado>) -> Json<Value> {
         // La huella de la llave del panel (HTTPS con certificado propio): para comprobarla a mano o fijarla.
         "huella_tls": crate::tls::huella(),
     }))
+}
+
+/// `GET /api/certificado`: la autoridad propia de Crewdeck para instalarla (es pública: no lleva nada secreto).
+async fn certificado() -> Response {
+    match crate::tls::ca_pem() {
+        Some(p) => (
+            [(axum::http::header::CONTENT_TYPE, "application/x-x509-ca-cert"), (axum::http::header::CONTENT_DISPOSITION, "attachment; filename=\"crewdeck-autoridad.crt\"")],
+            p.to_string(),
+        )
+            .into_response(),
+        None => error(StatusCode::NOT_FOUND, "Este Crewdeck no usa HTTPS").into_response(),
+    }
 }
 
 #[derive(Deserialize)]
@@ -947,6 +965,9 @@ pub(crate) async fn vista_agente(e: &Estado, f: crate::datos::FilaAgente) -> Val
         "topes": e.0.datos.topes(f.id),
         "internet_libre": crate::salida::libre(f.id),
         "uso": e.0.datos.uso(f.id),
+        "consumo": e.0.datos.ajuste(&format!("consumo:{}", f.id)).and_then(|x| serde_json::from_str::<Value>(&x).ok()),
+        "eleccion": eleccion_de(e, f.id),
+        "icono": icono_de(e, f.id),
         "pausa": e.0.datos.pausa(f.id).map(|(motivo, reanuda)| json!({ "motivo": motivo, "reanuda": reanuda, "accion": e.0.datos.topes(f.id).al_tope })),
         "carpetas": montajes(e, f.id).iter().filter(|m| m.clase == ag::Clase::Carpeta).map(|m| json!({ "nombre": m.nombre, "destino": m.destino, "solo_lectura": m.solo_lectura })).collect::<Vec<_>>(),
         "repos": e.0.datos.repos_de(f.id).iter().map(|r| json!({ "nombre": r, "destino": crate::git::destino_trabajo(r) })).collect::<Vec<_>>(),
@@ -968,6 +989,9 @@ async fn tipos_agente(State(e): State<Estado>, h: HeaderMap) -> R<Json<Value>> {
                 "cuenta": m.map(|m| m.cuenta).unwrap_or("cuenta de Claude"),
                 "donde_clave": m.map(|m| m.donde_clave),
                 "pegar_codigo": m.map(|m| m.pegar_codigo).unwrap_or(true),
+                // Modelo y esfuerzo que se pueden elegir (null: este tipo no deja).
+                "modelos": crate::motores::modelos_de(t),
+                "esfuerzos": crate::motores::esfuerzos_de(t),
             })
         })
         .collect::<Vec<_>>())))
@@ -1277,7 +1301,94 @@ async fn preguntar_agente(State(e): State<Estado>, h: HeaderMap, Path(id): Path<
 }
 
 /// Escribe en el contenedor las reglas generales, las del agente y sus carpetas.
+/// Modelo y esfuerzo elegidos para un agente: `{modelo, esfuerzo}` (vacíos = los de la cuenta).
+pub(crate) fn eleccion_de(e: &Estado, id: i64) -> Value {
+    e.0.datos.ajuste(&format!("eleccion:{id}")).and_then(|x| serde_json::from_str::<Value>(&x).ok()).unwrap_or_else(|| json!({ "modelo": "", "esfuerzo": "", "agente": "" }))
+}
+
+/// Iconos y colores que se pueden elegir para un agente (los dibujos están en el sprite de la web: `av-<icono>`).
+pub(crate) const ICONOS_AGENTE: &[&str] = &["robot", "cohete", "buho", "zorro", "gato", "rayo", "hoja", "estrella", "corazon", "llama", "ola", "montana", "planeta", "cerebro", "codigo", "escudo", "libro", "pincel", "brujula", "taza"];
+pub(crate) const COLORES_AGENTE: &[&str] = &["naranja", "azul", "verde", "morado", "rosa", "amarillo", "turquesa", "gris"];
+
+pub(crate) fn icono_de(e: &Estado, id: i64) -> Value {
+    e.0.datos.ajuste(&format!("icono:{id}")).and_then(|x| serde_json::from_str::<Value>(&x).ok()).unwrap_or(Value::Null)
+}
+
+#[derive(Deserialize)]
+struct PedidoIcono {
+    #[serde(default)]
+    icono: String,
+    #[serde(default)]
+    color: String,
+}
+
+/// `PUT /api/agentes/{id}/icono`: icono propio del agente (vacío = el de su motor).
+async fn icono_agente(State(e): State<Estado>, h: HeaderMap, Path(id): Path<i64>, Json(p): Json<PedidoIcono>) -> R<Json<Value>> {
+    admin(&e, &h)?;
+    e.0.datos.agente(id).ok_or_else(|| error(StatusCode::NOT_FOUND, "Ese agente no existe"))?;
+    let v = if p.icono.is_empty() {
+        Value::Null
+    } else {
+        if !ICONOS_AGENTE.contains(&p.icono.as_str()) || !(p.color.is_empty() || COLORES_AGENTE.contains(&p.color.as_str())) {
+            return Err(error(StatusCode::BAD_REQUEST, "Ese icono o ese color no existe"));
+        }
+        json!({ "icono": p.icono, "color": if p.color.is_empty() { "naranja" } else { p.color.as_str() } })
+    };
+    e.0.datos.poner_ajuste(&format!("icono:{id}"), &v.to_string()).map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "No se pudo guardar"))?;
+    crate::chat::avisar_cambio_agente(&e, id);
+    Ok(Json(v))
+}
+
+/// GET /api/agentes/{id}/opciones: los modelos (y agentes, en Antigravity) que se pueden elegir de verdad.
+async fn opciones_agente(State(e): State<Estado>, h: HeaderMap, Path(id): Path<i64>) -> R<Json<Value>> {
+    admin(&e, &h)?;
+    let f = e.0.datos.agente(id).ok_or_else(|| error(StatusCode::NOT_FOUND, "Ese agente no existe"))?;
+    let mut v = ag::opciones_reales(id, &f.tipo).await;
+    v["esfuerzos"] = json!(crate::motores::esfuerzos_de(&f.tipo));
+    v["sugerencias"] = json!(crate::motores::modelos_de(&f.tipo));
+    Ok(Json(v))
+}
+
+#[derive(Deserialize)]
+pub struct Eleccion {
+    #[serde(default)]
+    modelo: String,
+    #[serde(default)]
+    esfuerzo: String,
+    /// Solo Antigravity: uno de `agy agents`.
+    #[serde(default)]
+    agente: String,
+}
+
+/// PUT /api/agentes/{id}/eleccion: el modelo y el esfuerzo del agente (vale desde su siguiente turno).
+async fn eleccion_agente(State(e): State<Estado>, h: HeaderMap, Path(id): Path<i64>, Json(p): Json<Eleccion>) -> R<Json<Value>> {
+    admin(&e, &h)?;
+    let f = e.0.datos.agente(id).ok_or_else(|| error(StatusCode::NOT_FOUND, "Ese agente no existe"))?;
+    if crate::motores::modelos_de(&f.tipo).is_none() {
+        return Err(error(StatusCode::BAD_REQUEST, "Este agente no deja elegir modelo aquí"));
+    }
+    let (modelo, esfuerzo) = (p.modelo.trim().to_string(), p.esfuerzo.trim().to_string());
+    if !modelo.is_empty() && !crate::motores::modelo_valido(&modelo) {
+        return Err(error(StatusCode::BAD_REQUEST, "Ese nombre de modelo no es válido: solo letras, números y . _ : / @ -"));
+    }
+    if !esfuerzo.is_empty() && !crate::motores::esfuerzos_de(&f.tipo).contains(&esfuerzo.as_str()) {
+        return Err(error(StatusCode::BAD_REQUEST, "Ese nivel de esfuerzo no existe para este agente"));
+    }
+    let agente = if f.tipo == "antigravity" { p.agente.trim().to_string() } else { String::new() };
+    if !agente.is_empty() && !crate::motores::agente_valido(&agente) {
+        return Err(error(StatusCode::BAD_REQUEST, "Ese agente de Antigravity no es válido"));
+    }
+    let v = json!({ "modelo": modelo, "esfuerzo": esfuerzo, "agente": agente });
+    e.0.datos.poner_ajuste(&format!("eleccion:{id}"), &v.to_string()).map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "No se pudo guardar"))?;
+    ag::poner_eleccion(id, &modelo, &esfuerzo, &agente);
+    crate::bitacora::anotar(&e, "agentes", &format!("Modelo y esfuerzo de «{}»: {} · {}", f.nombre, if modelo.is_empty() { "el de la cuenta" } else { &modelo }, if esfuerzo.is_empty() { "el de la cuenta" } else { &esfuerzo }), Value::Null);
+    Ok(Json(v))
+}
+
 pub(crate) async fn escribir_reglas(e: &Estado, id: i64) -> Result<(), String> {
+    // El modelo y el esfuerzo elegidos, para la orden de este turno.
+    let el = eleccion_de(e, id);
+    ag::poner_eleccion(id, el["modelo"].as_str().unwrap_or(""), el["esfuerzo"].as_str().unwrap_or(""), el["agente"].as_str().unwrap_or(""));
     // La IA local no tiene contenedor: sus reglas van como mensaje de sistema en cada turno.
     if e.0.datos.agente(id).is_some_and(|f| crate::ia_local::es_local(&f.tipo)) {
         return Ok(());

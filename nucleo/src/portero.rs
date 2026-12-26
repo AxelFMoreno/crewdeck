@@ -42,7 +42,7 @@ const RAICES_LIBRES: [&str; 4] = ["/mnt", "/media", "/srv", "/DATA"];
 /// datos o las suyas en /mnt, /srv…) no se dan a Docker por su ruta, sino por una carpeta de root que es un montaje
 /// «bind» de la carpeta real, hecho sin seguir enlaces. Así, aunque luego cambien la ruta por un enlace a `/`, Docker
 /// (que vuelve a montar al reiniciar un contenedor que se cae o al arrancar el equipo) sigue montando la misma carpeta.
-const ANCLAS: &str = "/var/lib/anclas-crewdeck";
+pub(crate) const ANCLAS: &str = "/var/lib/anclas-crewdeck";
 /// Capacidades que Docker ya da por defecto: pedirlas con cap_add no cambia nada.
 const CAPS_DEFECTO: [&str; 14] = ["CHOWN", "DAC_OVERRIDE", "FSETID", "FOWNER", "MKNOD", "NET_RAW", "SETGID", "SETUID", "SETFCAP", "SETPCAP", "NET_BIND_SERVICE", "SYS_CHROOT", "KILL", "AUDIT_WRITE"];
 

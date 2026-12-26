@@ -171,6 +171,9 @@ public class Avisos extends Service {
         String texto = d.optString("texto", "");
         if (texto.length() > 300) texto = texto.substring(0, 300) + "…";
         long sala = d.optLong("sala", 0);
+        // Prueba real del 25-dic: con el chat abierto y conversando también llegaba la notificación de cada respuesta.
+        String tipo = d.optString("tipo");
+        if (!"aprobacion".equals(tipo) && !"seguridad".equals(tipo) && Panel.salaAbierta(sala)) return;
         notificar(siguiente++, titulo(d), texto, sala > 0 ? "#/chat/" + sala : "");
         if (siguiente > 10_000) siguiente = 100;
     }

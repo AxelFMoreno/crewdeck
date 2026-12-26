@@ -173,12 +173,149 @@ pub(crate) fn clave_de_proveedor(prov: &str, k: &str) -> bool {
     ok && proveedor(prov).is_some_and(|p| k.starts_with(p.prefijo)) && !(prov == "openai" && (k.starts_with("sk-ant-") || k.starts_with("sk-or-")))
 }
 
+// ---------------------------------------------------------------------------------------------
+// Modelo y esfuerzo elegidos por agente (pedido del proyecto, 25-dic)
+// ---------------------------------------------------------------------------------------------
+
+/// Sugerencias de modelo por motor (alias que entiende el propio CLI; se puede escribir otro nombre).
+pub(crate) const MODELOS: &[(&str, &[&str])] = &[
+    ("claude", &["fable", "opus", "sonnet", "haiku"]),
+    ("gemini", &["auto", "pro", "flash", "flash-lite"]),
+    ("codex", &[]),
+    ("antigravity", &[]),
+];
+
+/// Niveles de esfuerzo que acepta cada CLI (vacío: no tiene).
+pub(crate) const ESFUERZOS: &[(&str, &[&str])] = &[
+    ("claude", &["low", "medium", "high", "xhigh", "max"]),
+    ("codex", &["minimal", "low", "medium", "high", "xhigh"]),
+    ("antigravity", &["none", "low", "medium", "high", "xhigh", "max"]),
+];
+
+pub(crate) fn modelos_de(tipo: &str) -> Option<&'static [&'static str]> {
+    MODELOS.iter().find(|x| x.0 == tipo).map(|x| x.1)
+}
+
+pub(crate) fn esfuerzos_de(tipo: &str) -> &'static [&'static str] {
+    ESFUERZOS.iter().find(|x| x.0 == tipo).map(|x| x.1).unwrap_or(&[])
+}
+
+/// Un agente de Antigravity (`agy agents`): letras, números y . _ - (como el chat UI de Antigravity).
+pub(crate) fn agente_valido(a: &str) -> bool {
+    !a.is_empty() && a.len() <= 64 && !a.starts_with('-') && a.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+}
+
+/// `agy models`: una línea por modelo, «id<tab>Nombre» (el esfuerzo va en el id: -low, -medium, -high, -xhigh).
+pub(crate) fn leer_modelos_agy(salida: &str) -> Vec<serde_json::Value> {
+    let mut v = vec![];
+    for l in salida.lines().map(str::trim) {
+        if l.is_empty() || l.contains("Fetching available models") {
+            continue;
+        }
+        let mut p = l.splitn(2, char::is_whitespace);
+        let (id, nombre) = (p.next().unwrap_or(""), p.next().unwrap_or("").trim());
+        if modelo_valido(id) && !v.iter().any(|x: &serde_json::Value| x["id"] == id) && v.len() < 60 {
+            v.push(serde_json::json!({ "id": id, "nombre": if nombre.is_empty() { id } else { nombre } }));
+        }
+    }
+    v
+}
+
+/// `agy agents`: «id  descripción» por línea (sin las de encabezado ni «No agents…»).
+pub(crate) fn leer_agentes_agy(salida: &str) -> Vec<serde_json::Value> {
+    let mut v = vec![];
+    for l in salida.lines().map(str::trim) {
+        let bajo = l.to_lowercase();
+        if l.is_empty() || bajo.starts_with("available") || bajo.starts_with("no ") || bajo.starts_with("fetching") {
+            continue;
+        }
+        let mut p = l.splitn(2, char::is_whitespace);
+        let (id, nombre) = (p.next().unwrap_or(""), p.next().unwrap_or("").trim());
+        if agente_valido(id) && !v.iter().any(|x: &serde_json::Value| x["id"] == id) && v.len() < 40 {
+            v.push(serde_json::json!({ "id": id, "nombre": if nombre.is_empty() { id } else { nombre } }));
+        }
+    }
+    v
+}
+
+/// Los alias de Claude Code con su nombre para la lista.
+pub(crate) const MODELOS_CLAUDE: &[(&str, &str)] = &[("fable", "Fable (el más capaz)"), ("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku (el más rápido)")];
+
+/// Las opciones que se añaden a la orden del turno (con espacio delante; vacío si no se eligió nada válido).
+pub(crate) fn args_eleccion_con(tipo: &str, modelo: &str, esfuerzo: &str, agente: &str) -> String {
+    let mut s = args_eleccion(tipo, modelo, esfuerzo);
+    if tipo == "antigravity" && agente_valido(agente) {
+        s.push_str(&format!(" --agent {agente}"));
+    }
+    s
+}
+
+pub(crate) fn args_eleccion(tipo: &str, modelo: &str, esfuerzo: &str) -> String {
+    let m = Some(modelo).filter(|m| modelos_de(tipo).is_some() && modelo_valido(m));
+    let e = Some(esfuerzo).filter(|e| esfuerzos_de(tipo).contains(e));
+    let mut s = String::new();
+    match tipo {
+        "claude" | "antigravity" => {
+            if let Some(m) = m {
+                s.push_str(&format!(" --model {m}"));
+            }
+            if let Some(e) = e {
+                s.push_str(&format!(" --effort {e}"));
+            }
+        }
+        "codex" => {
+            if let Some(m) = m {
+                s.push_str(&format!(" -m {m}"));
+            }
+            if let Some(e) = e {
+                s.push_str(&format!(" -c model_reasoning_effort={e}"));
+            }
+        }
+        "gemini" => {
+            if let Some(m) = m {
+                s.push_str(&format!(" -m {m}"));
+            }
+        }
+        _ => {}
+    }
+    s
+}
+
+/// La orden del turno con el modelo y el esfuerzo elegidos. En Codex van justo tras `codex exec` (antes de `resume`);
+/// en los demás, al final.
+pub(crate) fn guion_con(tipo: &str, sesion: Option<&str>, modelo: &str, esfuerzo: &str, agente: &str) -> Option<String> {
+    let g = guion(tipo, sesion)?;
+    let a = args_eleccion_con(tipo, modelo, esfuerzo, agente);
+    if a.is_empty() {
+        return Some(g);
+    }
+    Some(if tipo == "codex" { g.replacen("exec codex exec", &format!("exec codex exec{a}"), 1) } else { format!("{g}{a}") })
+}
+
 /// Sesión que se puede pasar a `--resume` (lo que devolvió el propio CLI).
 fn sesion_valida(s: &str) -> bool {
     !s.is_empty() && s.len() < 100 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
 /// La orden del turno (el texto llega como `$1`, nunca dentro del guion).
+/// El CLI de cada motor en modo interactivo, para el «modo terminal» del chat (como en el panel de casa), con el mismo
+/// modelo, esfuerzo y agente elegidos para la sala.
+pub(crate) fn guion_terminal(tipo: &str, modelo: &str, esfuerzo: &str, agente: &str) -> Option<String> {
+    let a = args_eleccion_con(tipo, modelo, esfuerzo, agente);
+    let clave = |var: &str| format!("K=\"$(cat {ARCHIVO_CLAVE} 2>/dev/null)\"; [ -n \"$K\" ] && export {var}=\"$K\"; unset K; ");
+    Some(match tipo {
+        "claude" => format!("umask 002; export CLAUDE_CODE_OAUTH_TOKEN=\"$(cat {} 2>/dev/null)\"; exec claude --permission-mode bypassPermissions $([ -d /memoria ] && echo --add-dir /memoria){a}", crate::agentes::ARCHIVO_TOKEN),
+        "gemini" => format!("umask 002; {}exec gemini --approval-mode yolo{a}", clave("GEMINI_API_KEY")),
+        "codex" => format!("umask 002; {}exec codex --dangerously-bypass-approvals-and-sandbox{a}", clave("CODEX_API_KEY")),
+        "antigravity" => format!("umask 002; {}exec agy-llavero --dangerously-skip-permissions{a}", clave("GEMINI_API_KEY")),
+        "opencode" => format!(
+            "umask 002; K=\"$(cat {ARCHIVO_CLAVE} 2>/dev/null)\"; P=\"$(cat {ARCHIVO_PROVEEDOR} 2>/dev/null)\"; M=\"$(cat {ARCHIVO_MODELO} 2>/dev/null)\"; \
+             case \"$P\" in anthropic) export ANTHROPIC_API_KEY=\"$K\";; openai) export OPENAI_API_KEY=\"$K\";; google) export GOOGLE_GENERATIVE_AI_API_KEY=\"$K\";; openrouter) export OPENROUTER_API_KEY=\"$K\";; esac; unset K; exec opencode -m \"$M\""
+        ),
+        _ => return None,
+    })
+}
+
 pub(crate) fn guion(tipo: &str, sesion: Option<&str>) -> Option<String> {
     let s = sesion.filter(|s| sesion_valida(s));
     match tipo {
@@ -408,11 +545,17 @@ fn leer_codex(v: &Value, l: &mut Lectura) -> Option<String> {
 // Iniciar sesión con la cuenta (en un PTY, como `claude setup-token`; ver acceso_agente.rs)
 // ---------------------------------------------------------------------------------------------
 
+const GEMINI_CUENTA: &str = "F=/home/agente/.gemini/oauth_creds.json; exec 3<&0; NO_BROWSER=true gemini <&3 & P=$!; \
+while kill -0 $P 2>/dev/null; do if [ -s $F ]; then sleep 2; kill $P 2>/dev/null; exit 0; fi; sleep 1; done; [ -s $F ]";
+
 /// La orden de inicio de sesión dentro del contenedor.
 pub(crate) fn orden_cuenta(tipo: &str) -> Option<Vec<&'static str>> {
     match tipo {
-        // Un turno mínimo: sin credenciales guardadas, con NO_BROWSER pide el código del enlace y luego contesta.
-        "gemini" => Some(vec!["env", "NO_BROWSER=true", "gemini", "-p", "Responde solo: listo", "--output-format", "text"]),
+        // Desde Gemini CLI 0.74, con `-p` ya no inicia sesión («Manual authorization is required but the current session
+        // is non-interactive»): se abre en modo interactivo (con NO_BROWSER enseña el enlace y pide el código) y, en
+        // cuanto guarda la cuenta, se cierra y la orden termina bien. La entrada se guarda en el 3 antes: sin control de
+        // trabajos, sh le pone /dev/null a lo que corre en segundo plano.
+        "gemini" => Some(vec!["sh", "-c", GEMINI_CUENTA]),
         "codex" => Some(vec!["codex", "login", "--device-auth"]),
         // La marca solo si el inicio de sesión terminó bien (la cuenta queda en el llavero, no en un archivo).
         "antigravity" => Some(vec!["sh", "-c", "agy-llavero login --no-browser && echo ok > /home/agente/.crewdeck-cuenta/cuenta-agy"]),
@@ -542,6 +685,30 @@ mod pruebas {
         assert!(!guion("codex", Some("x; rm -rf /")).unwrap().contains("resume"));
         assert!(!guion("gemini", None).unwrap().contains("--resume"));
         assert!(guion("claude", None).is_none());
+        // Modelo y esfuerzo elegidos: solo valores válidos y de la lista de cada motor.
+        assert_eq!(args_eleccion("claude", "opus", "high"), " --model opus --effort high");
+        assert_eq!(args_eleccion("claude", "opus; reboot", "turbo"), "");
+        assert_eq!(args_eleccion("claude", "-x", ""), "");
+        assert_eq!(args_eleccion("gemini", "flash", "high"), " -m flash");
+        assert_eq!(args_eleccion("antigravity", "gemini-helium-high", "max"), " --model gemini-helium-high --effort max");
+        assert_eq!(args_eleccion("opencode", "x", "high"), "");
+        let c = guion_con("codex", Some("0199a213-81c0"), "gpt-5", "high", "").unwrap();
+        assert!(c.contains("exec codex exec -m gpt-5 -c model_reasoning_effort=high resume 0199a213-81c0"));
+        assert!(guion_con("gemini", None, "pro", "", "x").unwrap().ends_with(" -m pro"));
+        assert_eq!(guion_con("gemini", None, "", "", "").unwrap(), guion("gemini", None).unwrap());
+        assert!(guion_con("antigravity", None, "gemini-helium-high", "", "revisor").unwrap().ends_with(" --model gemini-helium-high --agent revisor"));
+        assert!(guion_terminal("claude", "opus", "high", "").unwrap().ends_with("exec claude --permission-mode bypassPermissions $([ -d /memoria ] && echo --add-dir /memoria) --model opus --effort high"));
+        assert!(guion_terminal("antigravity", "", "", "revisor").unwrap().ends_with("--dangerously-skip-permissions --agent revisor"));
+        assert!(guion_terminal("eco", "", "", "").is_none());
+        assert!(!guion_con("antigravity", None, "", "", "x; reboot").unwrap().contains("--agent"));
+        // Lo que dicen `agy models` y `agy agents` (como en el chat UI de Antigravity).
+        let m = leer_modelos_agy("Fetching available models...\ngemini-helium-high\tGemini Helium (High)\ngemini-4-hydrogen-low\tGemini Hydrogen (Low)\nmalo;x\tNo\n");
+        assert_eq!(m.len(), 2);
+        assert_eq!(m[0]["id"], "gemini-helium-high");
+        assert_eq!(m[1]["nombre"], "Gemini Hydrogen (Low)");
+        let a = leer_agentes_agy("Available agents:\nrevisor  Revisa código\nNo agents found\n");
+        assert_eq!(a.len(), 1);
+        assert_eq!(a[0]["nombre"], "Revisa código");
     }
 
     #[test]
