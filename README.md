@@ -79,6 +79,7 @@ Everything goes into a **history** with filters, the commands and their output:
 - **Its own container**: no privileges, no Docker access, and seeing only the folders you give it, read-only or read-write.
 - **Usage limits** per 5 hours, day, week and month. When it hits the cap it pauses on its own and tells you.
 - **Rules**, general and per agent, **Git repositories** (the agent commits and you decide when it's pushed) and a **shared memory** with a change history.
+- **Repositories wherever you want them**: only on this server, in your own Forgejo (created as private and connected automatically) or on any Git server such as GitHub, with a token that only Crewdeck sees.
 - **Test virtual machines**: let an agent use the machines you choose, or create its own to try something and delete them when it's done, always with your PIN.
 
 | Paused at its limit | The agent's folders |
@@ -686,6 +687,7 @@ Todo queda en un **historial** con filtros, los comandos y su salida:
 - **Su propio contenedor**: sin privilegios, sin acceso a Docker, y viendo solo las carpetas que tú le das, en lectura o escritura.
 - **Límites de uso** por 5 horas, día, semana y mes. Al llegar al tope se pausa solo y te avisa.
 - **Reglas** generales y por agente, **repositorios de Git** (el agente hace commit y tú decides cuándo se sube) y una **memoria compartida** con historial de cambios.
+- **Repositorios donde tú quieras**: solo en este servidor, en tu propio Forgejo (se crean privados y se conectan solos) o en cualquier servidor Git como GitHub, con un token que solo ve Crewdeck.
 - **Máquinas virtuales de prueba**: deja que un agente use las máquinas que elijas, o que cree las suyas para probar algo y las borre al terminar, siempre con tu PIN.
 
 | Pausa por límite | Carpetas del agente |
