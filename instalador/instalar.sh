@@ -29,6 +29,8 @@ falla() { printf '\n\033[1;31mNo se pudo instalar: %s\033[0m\n%s\n' "$1" "${2:-}
 [[ $PUERTO =~ ^[0-9]{1,5}$ ]] && (( PUERTO >= 1 && PUERTO <= 65535 )) || falla "el puerto «$PUERTO» no es válido" "Usa un número entre 1 y 65535."
 [[ -z $SHA_FIJA || $SHA_FIJA =~ ^[0-9a-fA-F]{64}$ ]] || falla "la suma --sha256 no es válida" "Son 64 caracteres hexadecimales (sha256)."
 TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
+# La de instalador/llave-actualizaciones.pub (la que va dentro del binario para las actualizaciones).
+LLAVE_PUBLICA=RWThFk+U82FxWvfJ1/Ioleuxs7rqL88APTdVbLzvosc6B3BZ3qZpjc0d
 bajar_binario() {
   if [[ -n $BINARIO ]]; then
     cp "$BINARIO" "$TMP/crewdeck"
@@ -41,17 +43,26 @@ bajar_binario() {
     local proto=()
     [[ $URL_BASE == https://* ]] && proto=(--proto =https --proto-redir =https)
     curl -fsSL "${proto[@]}" "$URL_BASE/crewdeck-$OBJ" -o "$TMP/crewdeck" || falla "no se pudo descargar Crewdeck" "$URL_BASE/crewdeck-$OBJ"
-    local suma
+    local suma firmada=""
     if [[ -n $SHA_FIJA ]]; then
       suma=${SHA_FIJA,,}
+    elif command -v minisign >/dev/null 2>&1; then
+      # Revisión externa, punto 10: con minisign, la suma sale del version.json firmado con la llave de Crewdeck (la misma
+      # que comprueba el panel al actualizar): una descarga alterada en el servidor no pasa.
+      curl -fsSL "${proto[@]}" "$URL_BASE/version.json" -o "$TMP/version.json" || falla "no se pudo descargar version.json"
+      curl -fsSL "${proto[@]}" "$URL_BASE/version.json.minisig" -o "$TMP/version.json.minisig" || falla "la versión publicada no trae firma (version.json.minisig)"
+      minisign -Vqm "$TMP/version.json" -P "$LLAVE_PUBLICA" || falla "la firma de la versión no es válida" "Alguien pudo cambiar la descarga: no instales esto."
+      suma=$(grep -o "\"$OBJ\": *\"[0-9a-f]\{64\}\"" "$TMP/version.json" | grep -o '[0-9a-f]\{64\}' | head -1)
+      firmada=" (firma de Crewdeck comprobada)"
     else
+      printf '    \033[1;33m!\033[0m Sin minisign no se comprueba la firma de la versión (solo la suma del mismo servidor). Para comprobarla: sudo apt install minisign\n'
       [[ $URL_BASE == https://* ]] || printf '    \033[1;33m!\033[0m Descarga sin cifrar (%s): sin --sha256 no se puede saber si alguien la cambió por el camino.\n' "$URL_BASE"
       curl -fsSL "${proto[@]}" "$URL_BASE/crewdeck-$OBJ.sha256" -o "$TMP/crewdeck.sha256" || falla "no se pudo descargar la suma de verificación"
       suma=$(cut -d' ' -f1 "$TMP/crewdeck.sha256")
     fi
     [[ $suma =~ ^[0-9a-f]{64}$ ]] || falla "la suma de verificación no es válida"
     (cd "$TMP" && echo "$suma  crewdeck" | sha256sum -c --quiet) || falla "la descarga está dañada o fue alterada"
-    bien "Descarga verificada${SHA_FIJA:+ (con la suma fijada)}"
+    bien "Descarga verificada${SHA_FIJA:+ (con la suma fijada)}$firmada"
   fi
   chmod 755 "$TMP/crewdeck"; "$TMP/crewdeck" version >/dev/null || falla "el binario no funciona en este equipo"
 }
@@ -179,7 +190,11 @@ systemctl restart crewdeck-ayudante
 systemctl restart crewdeck
 bien "$(/usr/local/bin/crewdeck version) como servicio crewdeck"
 
-if command -v ufw >/dev/null && ufw status | grep -q "Status: active"; then ufw allow "$PUERTO/tcp" >/dev/null; bien "Cortafuegos: puerto $PUERTO abierto"; fi
+# Revisión externa (baja): solo desde las redes privadas, no desde cualquier sitio (el acceso de fuera va por el túnel).
+if command -v ufw >/dev/null && ufw status | grep -q "Status: active"; then
+  for red in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16; do ufw allow from "$red" to any port "$PUERTO" proto tcp comment crewdeck >/dev/null; done
+  bien "Cortafuegos: puerto $PUERTO abierto solo para la red de casa"
+fi
 
 paso "Arrancando"
 for _ in $(seq 1 30); do curl -sf "http://127.0.0.1:$PUERTO/api/salud" >/dev/null && break; sleep 1; done

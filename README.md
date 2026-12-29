@@ -672,7 +672,7 @@ Cuando un agente necesita hacer algo en uno de tus equipos, llega una **tarjeta 
 
 Para cada agente y cada equipo eliges: **prohibido**, **pedir** o **permitido**.
 
-**«Aprobar 15 min» es estrecho a propósito.** Vale solo para **ese agente, ese equipo y ese tipo de orden**: si aprobaste reiniciar un servicio, en esos 15 minutos el agente no puede tocar archivos, instalar paquetes ni apagar nada. Las órdenes de energía, las que Crewdeck no reconoce y las **sensibles** (llaves SSH, `cron`, systemd, `sudoers`, el arranque del shell) nunca abren ventana; la ventana de «archivos» vale solo **dentro de las carpetas** de lo que aprobaste; lo peligroso siempre vuelve a preguntar y «prohibido» manda sobre todo.
+**«Aprobar 15 min» es estrecho a propósito.** Vale solo para **ese agente, ese equipo y ese tipo de orden**: si aprobaste reiniciar un servicio, en esos 15 minutos el agente no puede tocar archivos, instalar paquetes ni apagar nada. Las órdenes de energía, las que escriben en **discos** (`dd`, `mdadm`, `cryptsetup`, LVM…; las consultas como `smartctl -a` cuentan como «consultar»), las que Crewdeck no reconoce y las **sensibles** (llaves SSH, `cron`, systemd, `sudoers`, el arranque del shell) nunca abren ventana; la ventana de «archivos» vale solo **dentro de las carpetas** de lo que aprobaste; lo peligroso siempre vuelve a preguntar y «prohibido» manda sobre todo.
 
 **Si la orden ejecuta un script, apruebas su contenido.** La tarjeta muestra el script y Crewdeck guarda su huella: si cambia antes de ejecutarse, no se ejecuta. Por Telegram no se pueden aprobar scripts; se revisan en la web.
 
@@ -1068,7 +1068,7 @@ Crewdeck tiene las llaves de tu casa digital, así que la seguridad es la base d
 **Agentes encerrados**
 - Cada agente vive en un **contenedor sin capacidades especiales**, sin acceso a Docker, y solo ve sus carpetas y las máquinas que le permitas.
 - **Sin salida libre a internet**: los agentes van en una red interna y solo salen, por un proxy, a los sitios de su motor de IA y a los que tú añadas. Lo rechazado se anota y lo puedes permitir desde Agentes → Salida a internet.
-- Los agentes **nunca ven tus credenciales**, y todo lo que toque tus equipos pasa por el [camino de una orden](#el-camino-de-una-orden). Si la salida de una orden trae algo que parece una contraseña, un token o una llave privada, Crewdeck lo tapa antes de que llegue al agente o al historial.
+- Los agentes **nunca ven las credenciales de tus equipos ni de tus servicios** (llaves SSH, contraseñas, tokens de nubes, de Cloudflare o de Telegram), y todo lo que toque tus equipos pasa por el [camino de una orden](#el-camino-de-una-orden). Lo único que sí tiene cada agente es **la sesión de su propia IA** (por ejemplo, el token de Claude Code o la clave de Codex): su programa la necesita para funcionar, así que un agente engañado con instrucciones escondidas podría leerla. Si sospechas que pasó, cierra esa sesión desde la web del proveedor y vuelve a vincular la cuenta en Crewdeck. Si la salida de una orden trae algo que parece una contraseña, un token o una llave privada, Crewdeck lo tapa antes de que llegue al agente o al historial.
 - La memoria de decisiones es **de solo lectura** para los agentes: solo tú la cambias desde el panel.
 
 **Tu cuenta**

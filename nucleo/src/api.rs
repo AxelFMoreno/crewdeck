@@ -1044,6 +1044,8 @@ async fn crear_agente(State(e): State<Estado>, h: HeaderMap, Json(p): Json<Nuevo
         return Err(error(StatusCode::SERVICE_UNAVAILABLE, "Docker no está disponible en el servidor. Revisa: sudo crewdeck diagnostico"));
     }
     let id = e.0.datos.crear_agente(nombre, &p.tipo).map_err(|_| error(StatusCode::CONFLICT, "Ya hay un agente con ese nombre"))?;
+    // Su motor en la lista del proxy de salida antes de arrancar (revisión externa, punto 8).
+    crate::ia_local::salida_al_dia(&e);
     e.0.agentes.preparar(p.tipo.clone(), id, e.0.config.datos.clone(), montajes(&e, id));
     let f = fila(&e, id)?;
     Ok(Json(vista_agente(&e, f).await))

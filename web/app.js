@@ -1058,9 +1058,10 @@
   const MA = { activo: false, lista: [], cargado: false, promesa: null, cts: new Map(), previa: '#/inicio', pase: 0, arrastra: null };
   const maWeb = (u) => (/^https?:\/\//i.test(u || '') ? u : '');
   const maFija = (id) => MA.lista.find((a) => String(a.id) === String(id));
-  // Dentro del panel solo lo que el núcleo acepta intermediar: de la red de casa, sin https y puesto por un administrador.
+  // Dentro del panel solo lo que el núcleo acepta intermediar: de la red de casa y puesto por un administrador (también
+  // las https: abiertas directo en otro puerto del mismo equipo recibirían la cookie del panel).
   function maEnVentana(a) {
-    if (a.tipo === 'externo' || a.seguro || a.incrustable === false || !(a.compartido || esAdmin())) return false;
+    if (a.tipo === 'externo' || a.incrustable === false || !(a.compartido || esAdmin())) return false;
     try { return new URL(a.url).origin !== location.origin; } catch (e) { return false; }
   }
   const maIcono = (a) => (a.icono
@@ -1348,7 +1349,7 @@
       <label class="campo">Nombre<input class="input" name="nombre" maxlength="40" value="${esc(a ? a.nombre : '')}" placeholder="Como quieres verla en el menú" autocomplete="off"></label>
       <div data-ma-de="contenedor"><div class="ma-dos">${campoCt}</div>
         <label class="campo">Página de inicio<input class="input mono" name="ruta" value="${esc((a && a.ruta) || '/')}" autocomplete="off" spellcheck="false" autocapitalize="off"><small>Casi siempre es /. Algunas apps usan otra, por ejemplo /web o /admin.</small></label>
-        <label class="ma-casilla"><input type="checkbox" name="seguro"${a && a.seguro ? ' checked' : ''}><span>Esta app usa https <small>(se abrirá en una pestaña nueva)</small></span></label></div>
+        <label class="ma-casilla"><input type="checkbox" name="seguro"${a && a.seguro ? ' checked' : ''}><span>Esta app usa https</span></label></div>
       <div data-ma-de="url"><label class="campo">Dirección<input class="input mono" name="url" type="url" inputmode="url" value="${esc(a && a.tipo !== 'contenedor' ? a.url : '')}" placeholder="http://192.168.1.1" autocomplete="off" spellcheck="false" autocapitalize="off"></label></div>
       <label class="campo">Icono (opcional)<input class="input mono" name="icono" type="url" inputmode="url" placeholder="https://…/icono.png" autocomplete="off" spellcheck="false" autocapitalize="off"><small>${a && a.icono ? 'Déjalo vacío para conservar el que tiene.' : 'La dirección de una imagen. Sin icono se usa la inicial.'}</small></label>
       ${a && a.icono ? '<label class="ma-casilla"><input type="checkbox" name="sin_icono"><span>Quitar el icono actual</span></label>' : ''}
@@ -9443,7 +9444,7 @@
   function eqEnDialogo(x, volver) {
     const n = x.nombre || x.host;
     const capa = rpDialogo(`Vincular «${esc(n)}»`, `<form id="eq-en-f" novalidate><div class="error" role="alert" hidden></div>
-      <p class="desc">Escribe el código de 6 números de ese equipo (<span class="mono">${esc(x.host)}</span>). Salió en pantalla al terminar su instalador. Si no lo tienes, elige arriba «Con el agente de equipo»: Crewdeck lo reinstala por SSH y lo vincula sin código.</p>
+      <p class="desc">Escribe el código de 8 números de ese equipo (<span class="mono">${esc(x.host)}</span>). Salió en pantalla al terminar su instalador. Si no lo tienes, elige arriba «Con el agente de equipo»: Crewdeck lo reinstala por SSH y lo vincula sin código.</p>
       <label class="campo">Código<input class="input mono eq-an-codigo" name="codigo" inputmode="numeric" autocomplete="one-time-code" maxlength="9" required></label>
       <label class="campo">Nombre en Crewdeck (opcional)<input class="input" name="nombre" maxlength="60" autocomplete="off" placeholder="${esc(n)}"></label>
       <div class="acciones"><button type="button" class="boton fantasma" data-bk-dlg="cerrar">Cancelar</button><button type="submit" class="boton primario">Vincular</button></div></form>`, volver);
@@ -9453,7 +9454,7 @@
       ev.preventDefault();
       if (f.dataset.enviando) return;
       const codigo = f.elements.codigo.value.replace(/[\s-]/g, ''), nombre = f.elements.nombre.value.trim();
-      if (!/^\d{6}$/.test(codigo)) return errorEn(f, 'El código son 6 números.');
+      if (!/^(\d{6}|\d{8})$/.test(codigo)) return errorEn(f, 'El código son 8 números (sale en el propio equipo).');
       errorEn(f, '');
       f.dataset.enviando = '1';
       ocupado(f, true, 'Vinculando…');
@@ -9502,7 +9503,7 @@
   }
 
   // Permisos SSH por agente en cada equipo (E1): prohibido / pedir / permitido, y si hay una ventana de 15 min abierta.
-  const EP_NIV = [['prohibido', 'Prohibido', 'No puede entrar a este equipo'], ['pedir', 'Pedir', 'Te pide permiso en el chat antes de cada orden'], ['permitido', 'Permitido', 'Entra sin preguntar (salvo lo peligroso)']];
+  const EP_NIV = [['prohibido', 'Prohibido', 'No puede entrar a este equipo'], ['pedir', 'Pedir', 'Te pide permiso en el chat antes de cada orden'], ['permitido', 'Permitido', 'Entra sin preguntar (salvo lo peligroso): es como darle una terminal completa en este equipo']];
   async function eqPermisos(b, art) {
     const p = $('.eq-perm', art), id = art.dataset.eqId;
     if (!p.hidden) { p.hidden = true; p.innerHTML = ''; b.setAttribute('aria-expanded', 'false'); return; }
@@ -18216,7 +18217,7 @@
     if (!b) return;
     const caja = b.closest('[data-arr]');
     if (b.dataset.arrB === 'cancelar') { caja.innerHTML = `<button type="button" class="boton chico primario" data-arr-b="abrir">${ic('i-hecho')}Arreglar</button>`; return $('button', caja).focus(); }
-    const que = caja.dataset.arr === 'energia' ? 'Le permite apagar y reiniciar ese equipo sin pedir contraseña (solo esas dos órdenes).' : 'Lo añade al grupo docker de ese equipo.';
+    const que = caja.dataset.arr === 'energia' ? 'Le permite apagar y reiniciar ese equipo sin pedir contraseña (solo esas dos órdenes).' : 'Lo añade al grupo docker de ese equipo. Ojo: estar en el grupo docker equivale a ser administrador (root) de ese equipo.';
     caja.innerHTML = `<form class="aj-form" data-arr-f novalidate><div class="error" role="alert" hidden></div><p class="nota chica">${que}</p>
       <label class="campo">Contraseña de esa cuenta en el equipo<input class="input" name="contrasena" type="password" autocomplete="off"><small>Para usar sudo una vez. Crewdeck no la guarda. Déjala vacía si esa cuenta no la pide.</small></label>
       <div class="acciones"><button type="button" class="boton fantasma chico" data-arr-b="cancelar">Cancelar</button><button type="submit" class="boton primario chico">Arreglar</button></div></form>`;

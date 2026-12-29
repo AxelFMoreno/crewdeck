@@ -3,6 +3,10 @@
 set -euo pipefail
 [[ $EUID -eq 0 ]] || { echo "Usa: sudo bash desinstalar.sh"; exit 1; }
 systemctl disable --now crewdeck crewdeck-ayudante 2>/dev/null || true
+# Las reglas del cortafuegos que puso el instalador (con el comentario «crewdeck»).
+if command -v ufw >/dev/null; then
+  while n=$(ufw status numbered 2>/dev/null | grep -m1 '# crewdeck$' | sed -E 's/^\[ *([0-9]+)\].*/\1/'); [[ -n $n ]]; do ufw --force delete "$n" >/dev/null || break; done
+fi
 rm -f /etc/systemd/system/docker.service.d/crewdeck-anclas.conf /etc/systemd/system/crewdeck.service /etc/systemd/system/crewdeck-ayudante.service /usr/local/bin/crewdeck /usr/local/bin/crewdeck.anterior
 # Anclas del portero: se desmontan y solo se borran las que quedan vacías (nunca rm -rf: llevan los datos dentro).
 if [[ -d /var/lib/anclas-crewdeck ]]; then

@@ -36,8 +36,10 @@ pub const OTRO: &str = "otro";
 /// arranque del shell…). Nunca entra en una ventana de 15 min: se aprueba de una en una, viendo la orden.
 pub const SENSIBLE: &str = "sensible";
 
-/// Los tipos que puede cubrir una ventana de 15 min. «energia» y «otro» no.
-pub const CON_VENTANA: &[&str] = &[CONSULTAR, SERVICIOS, ARCHIVOS, PAQUETES, RED, USUARIOS, DISCOS];
+/// Los tipos que puede cubrir una ventana de 15 min. «energia» y «otro» no; «discos» tampoco (revisión externa,
+/// punto 2): lo que escribe en discos (dd, mdadm, cryptsetup, lvremove…) se aprueba siempre orden por orden. Las
+/// consultas de discos (smartctl -a, mdadm --detail, cryptsetup status…) son «consultar».
+pub const CON_VENTANA: &[&str] = &[CONSULTAR, SERVICIOS, ARCHIVOS, PAQUETES, RED, USUARIOS];
 
 pub type Tipos = BTreeSet<&'static str>;
 
@@ -174,6 +176,10 @@ fn ruta_absoluta(carpeta: &str, r: &str) -> Option<String> {
 }
 
 /// La carpeta de un archivo (o la misma, si acaba en `/`).
+pub fn carpeta_de_pub(r: &str, es_carpeta: bool) -> String {
+    carpeta_de(r, es_carpeta)
+}
+
 fn carpeta_de(r: &str, es_carpeta: bool) -> String {
     if es_carpeta {
         return r.to_string();
@@ -197,7 +203,13 @@ fn no_es_ruta(t: &str) -> bool {
 /// externa, punto 4). None si no se puede saber con seguridad (`..`, comodines, órdenes que no se trocean): entonces
 /// la ventana no cubre «archivos».
 pub fn carpetas(comandos: &[String]) -> Option<BTreeSet<String>> {
-    let mut v = BTreeSet::new();
+    Some(rutas_escritas(comandos)?.into_iter().map(|(r, d)| carpeta_de(&r, d)).collect())
+}
+
+/// Las rutas (absolutas o con `~`) donde escriben unas órdenes de tipo «archivos», con si son carpeta. None si no se
+/// puede saber con seguridad. Sirve también para comprobar en el equipo sus rutas reales (enlaces simbólicos).
+pub fn rutas_escritas(comandos: &[String]) -> Option<Vec<(String, bool)>> {
+    let mut v = vec![];
     for c in comandos {
         let l = lexear(c)?;
         let mut carpeta = "~".to_string();
@@ -218,6 +230,11 @@ pub fn carpetas(comandos: &[String]) -> Option<BTreeSet<String>> {
             if ws[i + 1..].iter().any(|x| x.comodin) {
                 return None;
             }
+            // Revisión externa, punto 3: opciones que cambian adónde se escribe (`cp -t DESTINO`, `--target-directory=`,
+            // `tar -C`, `unzip -d`…): no se sigue el destino, así que la ventana no cubre la orden.
+            if ws[i + 1..].iter().any(|x| cambia_destino(&p, &x.t)) {
+                return None;
+            }
             let mut pos: Vec<&str> = posicionales(&ws[i + 1..]).into_iter().filter(|x| !no_es_ruta(x)).collect();
             match p.as_str() {
                 // Solo el destino: lo que se copia de otra carpeta no se toca.
@@ -229,10 +246,34 @@ pub fn carpetas(comandos: &[String]) -> Option<BTreeSet<String>> {
             escritos.extend(pos.into_iter().map(|x| (x.to_string(), x.ends_with('/'))));
         }
         for (r, es_dir) in escritos {
-            v.insert(carpeta_de(&ruta_absoluta(&carpeta, &r)?, es_dir));
+            v.push((ruta_absoluta(&carpeta, &r)?, es_dir));
         }
     }
     Some(v)
+}
+
+/// Opciones largas con `=` que no cambian dónde se escribe; cualquier otra con `=` cuenta como destino desconocido.
+const IGUAL_SEGURAS: &[&str] = &["--preserve", "--no-preserve", "--exclude", "--include", "--chmod", "--chown", "--mode", "--owner", "--group", "--format",
+    "--sparse", "--reflink", "--backup", "--info", "--compress-level", "--bwlimit", "--block-size", "--color", "--update", "--context"];
+/// Opciones largas (con o sin `=`) que llevan a otra carpeta o archivo.
+const LARGAS_DESTINO: &[&str] = &["--target-directory", "--directory", "--output", "--output-file", "--backup-dir", "--temp-dir", "--partial-dir",
+    "--log-file", "--write-batch", "--only-write-batch", "--suffix", "--files-from", "--compare-dest", "--copy-dest", "--link-dest", "--file", "--to-stdout"];
+
+fn cambia_destino(p: &str, t: &str) -> bool {
+    if let Some(largo) = t.strip_prefix("--").map(|x| format!("--{x}")) {
+        let nombre = largo.split('=').next().unwrap_or("");
+        return LARGAS_DESTINO.contains(&nombre) || (largo.contains('=') && !IGUAL_SEGURAS.contains(&nombre));
+    }
+    let Some(cortas) = t.strip_prefix('-').filter(|x| !x.is_empty()) else { return false };
+    match p {
+        "cp" | "mv" | "install" | "ln" => cortas.contains(['t', 'S']),
+        "tar" | "bsdtar" => cortas.contains('C'),
+        "cpio" => cortas.contains('D'),
+        "unzip" => cortas.contains('d'),
+        "7z" | "7za" => cortas.starts_with('o'),
+        "rsync" => cortas.contains('T'),
+        _ => false,
+    }
 }
 
 /// Si cada carpeta de `pedidas` está dentro de alguna de `abiertas` (la misma o una subcarpeta).
@@ -253,7 +294,21 @@ const CON_VALOR: &[&str] = &["-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-T
 /// `sudo python3 /opt/x.py`), lo de `source`/`.` y los programas con ruta fuera de las carpetas del sistema (`./x`,
 /// `~/bin/x`). Con `cd dir && bash x.sh`, la ruta va relativa a esa carpeta. Vacío si no hay ninguno o si la orden no
 /// se puede trocear (entonces ya es «otro» y se aprueba viendo el texto).
+/// Los scripts que se mostrarán al aprobar (hasta 5; con más, la orden lleva un peligro y se aprueba aparte).
 pub fn guiones(comando: &str) -> Vec<String> {
+    let mut v = todos_los_guiones(comando);
+    v.truncate(MAX_GUIONES);
+    v
+}
+
+pub const MAX_GUIONES: usize = 5;
+
+/// Revisión externa (baja): ¿usa más scripts de los que se pueden mostrar al aprobar?
+pub fn demasiados_guiones(comando: &str) -> bool {
+    todos_los_guiones(comando).len() > MAX_GUIONES
+}
+
+fn todos_los_guiones(comando: &str) -> Vec<String> {
     let Some(l) = lexear(comando) else { return vec![] };
     let mut v: Vec<String> = vec![];
     let mut carpeta: Option<String> = None;
@@ -347,7 +402,6 @@ pub fn guiones(comando: &str) -> Vec<String> {
         }
     }
     v.dedup();
-    v.truncate(5);
     v
 }
 
@@ -747,6 +801,11 @@ fn alguna(a: &[Palabra], f: impl Fn(&str) -> bool) -> bool {
     a.iter().any(|w| f(&w.t))
 }
 
+/// Todas las opciones (lo que empieza por `-`) están en `ok` y no hay comodines. Lo demás son dispositivos o valores.
+fn solo_opciones(a: &[Palabra], ok: &[&str]) -> bool {
+    !hay_comodin(a) && a.iter().all(|w| !w.t.starts_with('-') || ok.contains(&w.t.as_str()))
+}
+
 fn hay_comodin(a: &[Palabra]) -> bool {
     a.iter().any(|w| w.comodin)
 }
@@ -994,6 +1053,18 @@ fn por_programa(p: &str, a: &[Palabra], t: &mut Tipos, ctx: &mut Ctx) {
             Some(v) if v.is_empty() => CONSULTAR,
             _ => DISCOS,
         },
+        // Revisión externa, punto 2: las consultas de discos, solo si todas sus opciones están en la lista.
+        "smartctl" if solo_opciones(a, &["-a", "-A", "-H", "-i", "-x", "-c", "-j", "-l", "-d", "--all", "--info", "--health", "--xall", "--capabilities", "--scan", "--scan-open", "--json"]) => CONSULTAR,
+        "mdadm" if a.first().is_some_and(|w| matches!(w.t.as_str(), "--detail" | "-D" | "--examine" | "-E" | "--query" | "-Q" | "--detail-platform"))
+            && solo_opciones(a, &["--detail", "-D", "--examine", "-E", "--query", "-Q", "--detail-platform", "--scan", "-s", "--brief", "-b", "--verbose", "-v"]) => CONSULTAR,
+        // luksDump no: con --dump-master-key/--dump-volume-key enseña la llave del disco.
+        "cryptsetup" if matches!(pos.first().copied(), Some("status" | "isLuks")) && solo_opciones(a, &["-v", "--verbose"]) => CONSULTAR,
+        "btrfs" if matches!((pos.first().copied(), pos.get(1).copied()),
+            (Some("filesystem" | "fi"), Some("show" | "df" | "usage")) | (Some("subvolume" | "sub"), Some("list" | "show")) | (Some("device" | "dev"), Some("usage"))
+            | (Some("scrub" | "balance"), Some("status")) | (Some("qgroup"), Some("show")))
+            && solo_opciones(a, &["-h", "--human-readable", "-b", "--raw"]) => CONSULTAR,
+        "hdparm" if !a.is_empty() && solo_opciones(a, &["-I", "-i", "-g", "-C", "-t", "-T"]) => CONSULTAR,
+        "fdisk" | "sfdisk" | "parted" if solo_opciones(a, &["-l", "--list"]) && alguna(a, |x| x == "-l" || x == "--list") => CONSULTAR,
         "umount" | "mkswap" | "swapon" | "swapoff" | "losetup" | "cryptsetup" | "mdadm" | "fdisk" | "sfdisk" | "gdisk" | "sgdisk" | "cfdisk" | "parted" | "partprobe" | "wipefs"
         | "dd" | "blkdiscard" | "shred" | "hdparm" | "smartctl" | "fstrim" | "e2fsck" | "fsck" | "resize2fs" | "tune2fs" | "xfs_repair" | "xfs_growfs" | "btrfs"
         | "pvcreate" | "pvremove" | "pvresize" | "vgcreate" | "vgremove" | "vgextend" | "vgreduce" | "lvcreate" | "lvremove" | "lvextend" | "lvreduce" | "lvresize" => DISCOS,
@@ -1039,7 +1110,21 @@ fn por_programa(p: &str, a: &[Palabra], t: &mut Tipos, ctx: &mut Ctx) {
             }
         }
         "pkill" | "killall" => matar_por_nombre(p, a),
-        "supervisorctl" | "pm2" | "rc-service" => if hay_comodin(a) { OTRO } else { SERVICIOS },
+        // Revisión externa, punto 5: solo subórdenes conocidas. `pm2 start x.js` arranca cualquier programa (otro).
+        _ if hay_comodin(a) && matches!(p, "supervisorctl" | "pm2" | "rc-service" | "wg-quick") => OTRO,
+        "pm2" => match pos.first().copied() {
+            Some("status" | "list" | "ls" | "l" | "jlist" | "prettylist" | "describe" | "show" | "info" | "logs" | "log" | "monit" | "pid" | "id") => CONSULTAR,
+            Some("restart" | "reload" | "stop" | "delete" | "del" | "flush" | "save" | "resurrect") if !alguna(a, |x| x.starts_with("--") && x != "--update-env") => SERVICIOS,
+            _ => OTRO,
+        },
+        "supervisorctl" => match pos.first().copied() {
+            Some("status" | "avail" | "pid" | "version" | "tail" | "help") => CONSULTAR,
+            Some("start" | "stop" | "restart" | "signal") => SERVICIOS,
+            _ => OTRO,
+        },
+        "rc-service" => SERVICIOS,
+        // `wg-quick up/down` ejecuta los PostUp/PreDown de su archivo: eso es «otro».
+        "wg-quick" => if pos.first() == Some(&"strip") { CONSULTAR } else { OTRO },
         "cp" | "mv" | "rm" | "mkdir" | "rmdir" | "touch" | "ln" | "chmod" | "chown" | "chgrp" | "truncate" | "install" | "mktemp" | "unlink" | "gzip" | "gunzip"
         | "bzip2" | "bunzip2" | "xz" | "unxz" | "zstd" | "unzstd" | "zip" | "unzip" | "setfacl" | "chattr" | "cpio" => ARCHIVOS,
         "tar" => {
@@ -1059,7 +1144,7 @@ fn por_programa(p: &str, a: &[Palabra], t: &mut Tipos, ctx: &mut Ctx) {
         "ifconfig" => if pos.len() <= 1 { CONSULTAR } else { RED },
         "route" => if pos.is_empty() { CONSULTAR } else { RED },
         "nmcli" | "netplan" | "ufw" | "iptables" | "ip6tables" | "iptables-save" | "ip6tables-save" | "iptables-restore" | "ip6tables-restore" | "nft" | "firewall-cmd"
-        | "tailscale" | "wg" | "wg-quick" | "ethtool" | "tc" | "brctl" | "bridge" | "iw" | "iwconfig" => RED,
+        | "tailscale" | "wg" | "ethtool" | "tc" | "brctl" | "bridge" | "iw" | "iwconfig" => RED,
         "curl" => curl(a, t),
         "wget" => {
             if opciones(a, &WGET).is_some() {
@@ -1451,6 +1536,48 @@ mod pruebas {
 
     fn de(c: &str) -> Vec<&'static str> {
         tipos(c).into_iter().collect()
+    }
+
+    /// Revisión externa, punto 5: programas que ejecutan otras órdenes no entran en «servicios» ni «red».
+    #[test]
+    fn servicios_que_ejecutan_otras_ordenes() {
+        assert_eq!(de("pm2 restart api"), vec![SERVICIOS]);
+        assert_eq!(de("pm2 list"), vec![CONSULTAR]);
+        assert_eq!(de("supervisorctl restart web"), vec![SERVICIOS]);
+        assert_eq!(de("supervisorctl status"), vec![CONSULTAR]);
+        for c in ["pm2 start /tmp/x.js", "pm2 restart api --interpreter /tmp/sh", "supervisorctl update", "supervisorctl reread", "wg-quick up wg0", "sudo wg-quick down /tmp/x.conf"] {
+            assert_eq!(de(c), vec![OTRO], "{c}");
+        }
+    }
+
+    /// Revisión externa, punto 3: opciones que cambian el destino → la ventana de «archivos» no las cubre.
+    #[test]
+    fn carpetas_con_destino_en_opciones() {
+        let c = |x: &str| carpetas(&[x.to_string()]);
+        for x in ["cp -t /etc/cron.d ~/datos/x", "cp --target-directory=/etc ~/datos/x", "install -t /usr/local/bin ~/x", "ln -st /etc ~/x",
+                  "tar -xzf a.tgz -C /etc", "tar --directory=/etc -xf a.tar", "tar -x --directory /etc -f a.tar", "unzip a.zip -d /etc",
+                  "rsync -a --backup-dir=/etc ~/a/ ~/b/", "cp --suffix=.bak a /srv/b", "cpio -idD /etc"] {
+            assert_eq!(c(x), None, "{x}");
+        }
+        assert_eq!(c("cp -a ~/a/x ~/b/").map(|v| v.into_iter().collect::<Vec<_>>()), Some(vec!["~/b".to_string()]));
+        assert_eq!(c("cp --preserve=mode ~/a/x ~/b/").map(|v| v.into_iter().collect::<Vec<_>>()), Some(vec!["~/b".to_string()]));
+        assert_eq!(c("tar -xzf ~/a.tgz").map(|v| v.into_iter().collect::<Vec<_>>()), Some(vec!["~".to_string()]));
+    }
+
+    /// Revisión externa, punto 2: consultar un disco no abre 15 min para escribir en discos.
+    #[test]
+    fn discos_consultas_y_escrituras() {
+        for c in ["smartctl -a /dev/sda", "sudo smartctl -H /dev/nvme0", "smartctl --scan", "mdadm --detail /dev/md0", "mdadm -D --scan",
+                  "cryptsetup status cifrado", "btrfs filesystem df /srv", "hdparm -I /dev/sda", "fdisk -l", "parted -l"] {
+            assert_eq!(de(c), vec![CONSULTAR], "{c}");
+        }
+        for c in ["smartctl -t long /dev/sda", "smartctl -s on /dev/sda", "mdadm --zero-superblock /dev/sdb", "mdadm --detail /dev/md0 --stop",
+                  "cryptsetup luksFormat /dev/sdb", "cryptsetup luksDump /dev/sdb", "btrfs device stats -z /srv", "hdparm --security-erase x /dev/sda",
+                  "dd if=/dev/zero of=/home/u/x bs=1M count=1", "lvremove -y vg/lv", "fdisk /dev/sda"] {
+            let t = tipos(c);
+            assert!(!t.contains(CONSULTAR) || t.len() > 1, "{c} no debe ser solo consulta: {t:?}");
+            assert!(!con_ventana(&t), "{c} no debe poder cubrirse con 15 min: {t:?}");
+        }
     }
 
     #[test]

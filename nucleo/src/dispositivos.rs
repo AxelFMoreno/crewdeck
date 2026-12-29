@@ -747,6 +747,31 @@ pub async fn quitar(State(e): State<Estado>, ConnectInfo(dir): ConnectInfo<Socke
     Ok(Json(json!({ "id": id, "quitado": true })))
 }
 
+/// Revisión externa, punto 1: al quitar una cuenta, sus teléfonos (y sus pares de la VPN) se dan de baja → nombres.
+pub(crate) async fn baja_de_usuario(e: &Estado, uid: i64) -> Vec<String> {
+    let filas: Vec<(i64, String, Option<i64>)> = {
+        let c = e.0.datos.c();
+        let Ok(mut s) = c.prepare("SELECT id,nombre,vpn FROM dispositivos WHERE usuario=?1") else { return vec![] };
+        s.query_map([uid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map(|f| f.flatten().collect()).unwrap_or_default()
+    };
+    for (id, _, vpn) in &filas {
+        if let Some(v) = vpn {
+            let _ = crate::vpn::baja_par(e, *v).await;
+        }
+        {
+            let c = e.0.datos.c();
+            let _ = c.execute("DELETE FROM dispositivos WHERE id=?1", [id]);
+            let _ = c.execute("DELETE FROM fotos_subidas WHERE dispositivo=?1", [id]);
+        }
+        if let Ok(l) = std::fs::read_dir(dir_parciales(e)) {
+            for x in l.flatten().filter(|x| x.file_name().to_string_lossy().starts_with(&format!("{id}-"))) {
+                let _ = std::fs::remove_file(x.path());
+            }
+        }
+    }
+    filas.into_iter().map(|f| f.1).collect()
+}
+
 /// Cada hora: un teléfono que ya subió fotos y lleva 7 días sin conectarse abre un aviso; al volver, se cierra.
 /// También se borran las subidas abandonadas (`.parcial` de más de 7 días).
 pub fn revisar(e: &Estado) {

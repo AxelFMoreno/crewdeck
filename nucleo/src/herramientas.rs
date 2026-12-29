@@ -88,7 +88,7 @@ WORKDIR /tmp\n";
 
 fn dockerfile_buscador() -> String {
     "# Complemento «Buscador» de Crewdeck: SearXNG (AGPL-3.0) con la búsqueda en JSON encendida.\n\
-     FROM searxng/searxng:latest\n\
+     FROM searxng/searxng:2026.12.26-34c191342@sha256:65fbc80818551d6709ec3e231a4c33fa10fa51102be750fae1cffa0f5d29103b\n\
      LABEL crewdeck.complemento=buscador\n\
      COPY settings.yml /etc/searxng/settings.yml\n"
         .to_string()

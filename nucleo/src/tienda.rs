@@ -1144,7 +1144,8 @@ pub(crate) fn riesgos(c: &Value, l: &Lugar) -> Vec<Value> {
         if s["volumes_from"].as_array().is_some_and(|a| !a.is_empty()) {
             r("carpeta", "Usa las carpetas de otros contenedores".into());
         }
-        if s["privileged"].as_bool() == Some(true) {
+        // Revisión externa (baja): compose también acepta «privileged: "true"» (texto).
+        if s["privileged"].as_bool() == Some(true) || s["privileged"].as_str().is_some_and(|x| matches!(x.trim().to_ascii_lowercase().as_str(), "true" | "yes" | "on" | "1")) {
             r("privileged", "Acceso total al equipo (modo privilegiado)".into());
         }
         if s["network_mode"].as_str() == Some("host") {

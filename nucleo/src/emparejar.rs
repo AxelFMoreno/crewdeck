@@ -21,12 +21,16 @@ pub const SERVICIO: &str = "_crewdeck._tcp.local.";
 pub const PUERTO: u16 = 8091;
 const CODIGO: &str = "/etc/crewdeck-equipo/emparejar.codigo";
 const MAX_FALLOS: u32 = 5;
+/// Revisión externa, punto 11: el código caduca y, tras cada 5 fallos, hay que esperar cada vez más.
+const CADUCA: Duration = Duration::from_secs(30 * 60);
+const ESPERA_MAX: Duration = Duration::from_secs(3600);
 
 // ---------- Lado del equipo ----------
 
 fn codigo_nuevo() -> String {
     use rand::Rng;
-    let c = format!("{:06}", rand::thread_rng().gen_range(0..1_000_000));
+    // 8 cifras (antes 6): con la espera creciente, adivinarlo desde la red ya no es viable.
+    let c = format!("{:08}", rand::thread_rng().gen_range(0..100_000_000u32));
     escribir_codigo(&c);
     eprintln!("Código para vincular este equipo desde Crewdeck: {c}  (se puede volver a ver con: sudo crewdeck-equipo equipo codigo)");
     c
@@ -100,6 +104,10 @@ fn ufw(abrir: bool) {
 struct Espera {
     codigo: String,
     fallos: u32,
+    /// Cuántas veces se llegó a 5 fallos (la espera se dobla cada vez).
+    bloques: u32,
+    hasta: Option<std::time::Instant>,
+    creado: std::time::Instant,
 }
 
 #[derive(Deserialize)]
@@ -124,7 +132,7 @@ fn url_valida(u: &str) -> bool {
 /// Espera a que lo vinculen desde un Crewdeck de la red. Vuelve cuando ya hay configuración.
 pub async fn esperar() {
     use axum::routing::{get, post};
-    let estado = Arc::new(tokio::sync::Mutex::new(Espera { codigo: codigo_nuevo(), fallos: 0 }));
+    let estado = Arc::new(tokio::sync::Mutex::new(Espera { codigo: codigo_nuevo(), fallos: 0, bloques: 0, hasta: None, creado: std::time::Instant::now() }));
     let (listo_tx, listo_rx) = tokio::sync::watch::channel(false);
     let listo_tx = Arc::new(listo_tx);
     let app = axum::Router::new().route("/crewdeck-equipo", get(|| async { Json(info()) })).route(
@@ -134,14 +142,29 @@ pub async fn esperar() {
             move |Json(p): Json<Pedido>| async move {
                 // Un intento a la vez (y el candado se mantiene mientras se vincula).
                 let mut g = estado.lock().await;
+                let ahora = std::time::Instant::now();
+                if let Some(h) = g.hasta.filter(|h| *h > ahora) {
+                    let min = (h - ahora).as_secs().div_ceil(60);
+                    return (StatusCode::TOO_MANY_REQUESTS, Json(json!({ "error": format!("Demasiados códigos equivocados: espera {min} min y mira el código nuevo en el equipo") })));
+                }
+                if ahora.duration_since(g.creado) > CADUCA {
+                    g.codigo = codigo_nuevo();
+                    g.creado = ahora;
+                    g.fallos = 0;
+                    return (StatusCode::FORBIDDEN, Json(json!({ "error": "El código caducó (dura 30 min): mira el nuevo en el equipo" })));
+                }
                 let codigo_ok = iguales(p.codigo.trim(), &g.codigo);
                 if !codigo_ok {
                     tokio::time::sleep(Duration::from_secs(1)).await;
                     g.fallos += 1;
                     if g.fallos >= MAX_FALLOS {
-                        eprintln!("Demasiados códigos equivocados: código nuevo.");
+                        g.bloques += 1;
+                        let espera = Duration::from_secs(60u64.saturating_mul(1 << g.bloques.min(12).saturating_sub(1))).min(ESPERA_MAX);
+                        eprintln!("Demasiados códigos equivocados: código nuevo y {} min de espera.", espera.as_secs() / 60);
                         g.codigo = codigo_nuevo();
+                        g.creado = ahora;
                         g.fallos = 0;
+                        g.hasta = Some(ahora + espera);
                     }
                     return (StatusCode::FORBIDDEN, Json(json!({ "error": "Código equivocado: míralo en el propio equipo" })));
                 }
@@ -281,8 +304,10 @@ pub async fn vincular(State(e): State<Estado>, h: HeaderMap, Json(p): Json<Vincu
     }
     let puerto = p.puerto.unwrap_or(PUERTO);
     let codigo = p.codigo.trim().to_string();
-    if codigo.len() != 6 || !codigo.chars().all(|c| c.is_ascii_digit()) {
-        return Err(error(StatusCode::BAD_REQUEST, "El código son 6 números (sale en el propio equipo)"));
+    let codigo: String = codigo.chars().filter(|c| !c.is_whitespace() && *c != '-').collect();
+    // 8 números (6 en equipos con una versión anterior).
+    if !matches!(codigo.len(), 6 | 8) || !codigo.chars().all(|c| c.is_ascii_digit()) {
+        return Err(error(StatusCode::BAD_REQUEST, "El código son 8 números (sale en el propio equipo)"));
     }
     let mia = mi_ip_hacia(ip).ok_or_else(|| error(StatusCode::BAD_GATEWAY, "No hay camino hacia ese equipo"))?;
     let huella = crate::tls::huella();
@@ -297,7 +322,8 @@ pub async fn vincular(State(e): State<Estado>, h: HeaderMap, Json(p): Json<Vincu
             crate::bitacora::anotar(&e, "equipo", &format!("{} vinculó el equipo {n} ({ip}) desde «Encontrados en tu red»", yo.usuario), json!({ "ruta": "equipos", "equipo": v["id"] }));
             Ok(Json(json!({ "id": v["id"], "nombre": n })))
         }
-        Err(m) if m.starts_with("403") => Err(error(StatusCode::FORBIDDEN, "Código equivocado: míralo en el propio equipo (tras 5 intentos cambia)")),
+        Err(m) if m.starts_with("403") => Err(error(StatusCode::FORBIDDEN, "Código equivocado o caducado: míralo en el propio equipo (tras 5 intentos cambia)")),
+        Err(m) if m.starts_with("429") => Err(error(StatusCode::TOO_MANY_REQUESTS, "Demasiados códigos equivocados: el equipo pide esperar unos minutos (y luego muestra un código nuevo)")),
         Err(m) => Err(error(StatusCode::BAD_GATEWAY, &format!("No se pudo vincular: {m}"))),
     }
 }

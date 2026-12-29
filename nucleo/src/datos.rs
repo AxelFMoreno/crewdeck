@@ -178,9 +178,25 @@ impl Datos {
     }
 
     pub fn crear_usuario(&self, usuario: &str, hash: &str, rol: &str) -> rusqlite::Result<i64> {
+        // Revisión externa, punto 1: el número de una cuenta quitada no se vuelve a usar (un token o una fila que
+        // quedara con el número viejo no debe pasar a ser de la cuenta nueva).
         let c = self.c();
-        c.execute("INSERT INTO usuarios(usuario,hash,rol,creado) VALUES(?1,?2,?3,?4)", params![usuario, hash, rol, ahora()])?;
-        Ok(c.last_insert_rowid())
+        let id: i64 = c.query_row(
+            "SELECT MAX(COALESCE((SELECT MAX(id) FROM usuarios),0), COALESCE((SELECT CAST(valor AS INTEGER) FROM ajustes WHERE clave='usuarios_ultimo_id'),0)) + 1",
+            [], |r| r.get(0),
+        )?;
+        c.execute("INSERT INTO usuarios(id,usuario,hash,rol,creado) VALUES(?1,?2,?3,?4,?5)", params![id, usuario, hash, rol, ahora()])?;
+        Self::anotar_ultimo_id(&c, id)?;
+        Ok(id)
+    }
+
+    /// Guarda el número de cuenta más alto que se ha usado (para no repetirlo).
+    pub fn anotar_ultimo_id(c: &rusqlite::Connection, id: i64) -> rusqlite::Result<()> {
+        c.execute(
+            "INSERT INTO ajustes(clave,valor) VALUES('usuarios_ultimo_id',?1) ON CONFLICT(clave) DO UPDATE SET valor=MAX(CAST(valor AS INTEGER), CAST(excluded.valor AS INTEGER))",
+            [id.to_string()],
+        )?;
+        Ok(())
     }
 
     pub fn hash_de(&self, usuario: &str) -> Option<(i64, String, bool)> {
@@ -651,4 +667,29 @@ pub struct FilaAgente {
     pub coste_usd: f64,
     /// Tokens usados en total (63b: los CLI que lo dicen).
     pub tokens: i64,
+}
+
+#[cfg(test)]
+mod pruebas_ids {
+    /// Revisión externa, punto 1: al quitar la cuenta con el número más alto, la siguiente no lo reutiliza.
+    #[test]
+    fn el_numero_de_una_cuenta_quitada_no_se_reutiliza() {
+        let d = std::env::temp_dir().join(format!("crewdeck-prueba-ids-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("secretos")).unwrap();
+        let b = super::Datos::abrir(&d).unwrap();
+        let ana = b.crear_usuario("ana", "x", "administrador").unwrap();
+        let luis = b.crear_usuario("luis", "x", "miembro").unwrap();
+        assert!(luis > ana);
+        b.c().execute("DELETE FROM usuarios WHERE id=?1", [luis]).unwrap();
+        let eva = b.crear_usuario("eva", "x", "miembro").unwrap();
+        assert!(eva > luis, "la cuenta nueva reutilizó el número {luis}");
+        // Una cuenta creada antes del arreglo y quitada después: quitar también anota su número.
+        b.c().execute("INSERT INTO usuarios(id,usuario,hash,rol,creado) VALUES(50,'vieja','x','miembro',0)", []).unwrap();
+        super::Datos::anotar_ultimo_id(&b.c(), 50).unwrap();
+        b.c().execute("DELETE FROM usuarios WHERE id=50", []).unwrap();
+        assert!(b.crear_usuario("nueva", "x", "miembro").unwrap() > 50);
+        drop(b);
+        let _ = std::fs::remove_dir_all(&d);
+    }
 }

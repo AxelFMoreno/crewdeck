@@ -394,6 +394,45 @@ const MAX_CONEXIONES_IP: usize = 128;
 /// Tiempo total para recibir la cabecera (no por lectura: un byte cada 29 s no la mantiene abierta).
 const PLAZO_CABECERA: Duration = Duration::from_secs(20);
 
+/// La conexión con la app: TCP o TLS.
+trait Flujo: AsyncRead + AsyncWrite + Unpin + Send {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> Flujo for T {}
+
+/// Acepta el certificado de la app sin comprobarlo (ver `atender_conexion`), pero sí la firma del apretón de manos.
+#[derive(Debug)]
+struct SinVerificar(std::sync::Arc<rustls::crypto::CryptoProvider>);
+
+impl rustls::client::danger::ServerCertVerifier for SinVerificar {
+    fn verify_server_cert(&self, _: &rustls::pki_types::CertificateDer<'_>, _: &[rustls::pki_types::CertificateDer<'_>], _: &rustls::pki_types::ServerName<'_>, _: &[u8], _: rustls::pki_types::UnixTime) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        Ok(rustls::client::danger::ServerCertVerified::assertion())
+    }
+    fn verify_tls12_signature(&self, m: &[u8], c: &rustls::pki_types::CertificateDer<'_>, d: &rustls::DigitallySignedStruct) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(m, c, d, &self.0.signature_verification_algorithms)
+    }
+    fn verify_tls13_signature(&self, m: &[u8], c: &rustls::pki_types::CertificateDer<'_>, d: &rustls::DigitallySignedStruct) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(m, c, d, &self.0.signature_verification_algorithms)
+    }
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.0.signature_verification_algorithms.supported_schemes()
+    }
+}
+
+async fn tls_hacia_app(tcp: TcpStream, host: &str) -> Option<tokio_rustls::client::TlsStream<TcpStream>> {
+    let proveedor = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+    let cfg = rustls::ClientConfig::builder_with_provider(proveedor.clone())
+        .with_safe_default_protocol_versions()
+        .ok()?
+        .dangerous()
+        .with_custom_certificate_verifier(std::sync::Arc::new(SinVerificar(proveedor)))
+        .with_no_client_auth();
+    let nombre = match host.parse::<std::net::IpAddr>() {
+        Ok(ip) => rustls::pki_types::ServerName::IpAddress(ip.into()),
+        Err(_) => rustls::pki_types::ServerName::try_from(host.to_string()).ok()?,
+    };
+    let c = tokio_rustls::TlsConnector::from(std::sync::Arc::new(cfg));
+    tokio::time::timeout(Duration::from_secs(8), c.connect(nombre, tcp)).await.ok()?.ok()
+}
+
 async fn leer_cabecera<S: AsyncRead + Unpin>(s: &mut S, plazo: Duration) -> Option<(Vec<u8>, Vec<u8>)> {
     let fin = tokio::time::Instant::now() + plazo;
     let mut b = Vec::with_capacity(4096);
@@ -782,7 +821,7 @@ async fn atender<S: AsyncRead + AsyncWrite + Unpin>(e: Estado, mut s: S, _desde:
         return;
     }
     // La ruta del acceso es solo su página de inicio (la entrada lleva ahí); el resto va tal cual.
-    let (nombre, host, puerto_app, _inicio) = match crate::accesos::destino_intermediario(&e, acceso, usuario) {
+    let (nombre, host, puerto_app, _inicio, seguro) = match crate::accesos::destino_intermediario(&e, acceso, usuario) {
         Ok(d) => d,
         Err(m) => {
             responder(&mut s, "403 Forbidden", &[], &pagina("No disponible", m)).await;
@@ -800,15 +839,28 @@ async fn atender<S: AsyncRead + AsyncWrite + Unpin>(e: Estado, mut s: S, _desde:
             return;
         }
     };
-    let mut up = match tokio::time::timeout(Duration::from_secs(8), TcpStream::connect(destino)).await {
+    let tcp = match tokio::time::timeout(Duration::from_secs(8), TcpStream::connect(destino)).await {
         Ok(Ok(u)) => u,
         _ => {
             responder(&mut s, "502 Bad Gateway", &[], &pagina(&nombre, "La app no responde. ¿Está encendido su contenedor?")).await;
             return;
         }
     };
+    // Apps https (revisión externa, punto 4): TLS hacia la app. Su certificado no se comprueba (suele ser propio): el
+    // destino lo fijó un administrador y es de la red de casa o de este equipo (comprobado arriba).
+    let mut up: Box<dyn Flujo> = if seguro {
+        match tls_hacia_app(tcp, &host).await {
+            Some(t) => Box::new(t),
+            None => {
+                responder(&mut s, "502 Bad Gateway", &[], &pagina(&nombre, "No se pudo abrir la conexión segura con la app.")).await;
+                return;
+            }
+        }
+    } else {
+        Box::new(tcp)
+    };
     let ws = p.cab("upgrade").is_some_and(|u| u.eq_ignore_ascii_case("websocket"));
-    let anfitrion = if puerto_app == 80 { host.clone() } else { format!("{host}:{puerto_app}") };
+    let anfitrion = if puerto_app == if seguro { 443 } else { 80 } { host.clone() } else { format!("{host}:{puerto_app}") };
     let mut sal = format!("{} {} {}\r\n", p.metodo, resto, p.version);
     let galletas: Vec<&str> = p.cabeceras.iter().filter(|(k, _)| k.eq_ignore_ascii_case("cookie")).map(|(_, v)| v.as_str()).collect();
     let clave = clave_cookies(&e);
@@ -824,7 +876,7 @@ async fn atender<S: AsyncRead + AsyncWrite + Unpin>(e: Estado, mut s: S, _desde:
             // El origen se traduce al de la app solo si la petición viene de su propio origen.
             "origin" => {
                 if mismo {
-                    sal.push_str(&format!("Origin: http://{anfitrion}\r\n"));
+                    sal.push_str(&format!("Origin: {}://{anfitrion}\r\n", if seguro { "https" } else { "http" }));
                 }
             }
             _ => sal.push_str(&format!("{k}: {v}\r\n")),

@@ -1265,6 +1265,7 @@ pub async fn crear_agente(State(e): State<Estado>, h: HeaderMap, Json(p): Json<N
         }
     }
     crate::bitacora::anotar(&e, "sistema", &format!("{} creó el agente de IA local «{nombre}» con {modelo}", yo.usuario), json!({ "agente": id, "ia_local": p.servidor }));
+    salida_al_dia(&e);
     let f = crate::api::fila(&e, id)?;
     Ok((StatusCode::CREATED, Json(crate::api::vista_agente(&e, f).await)))
 }

@@ -337,6 +337,38 @@ impl AsyncWrite for Flujo {
     }
 }
 
+/// Saludos (aún sin TLS terminado) a la vez por IP.
+const SALUDOS_POR_IP: usize = 32;
+static SALUDOS: std::sync::Mutex<Option<std::collections::HashMap<std::net::IpAddr, usize>>> = std::sync::Mutex::new(None);
+
+struct PorIp(std::net::IpAddr);
+
+impl PorIp {
+    fn tomar(ip: std::net::IpAddr) -> Option<PorIp> {
+        let mut g = SALUDOS.lock().unwrap_or_else(|e| e.into_inner());
+        let n = g.get_or_insert_with(Default::default).entry(ip).or_insert(0);
+        if *n >= SALUDOS_POR_IP {
+            return None;
+        }
+        *n += 1;
+        Some(PorIp(ip))
+    }
+}
+
+impl Drop for PorIp {
+    fn drop(&mut self) {
+        let mut g = SALUDOS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(m) = g.as_mut() {
+            if let Some(n) = m.get_mut(&self.0) {
+                *n -= 1;
+                if *n == 0 {
+                    m.remove(&self.0);
+                }
+            }
+        }
+    }
+}
+
 /// Acepta conexiones y decide por el primer byte (0x16 = saludo TLS). Los saludos van en su propia tarea: uno lento
 /// no frena a los demás.
 pub struct Doble {
@@ -367,8 +399,11 @@ impl Doble {
                     continue;
                 };
                 let Ok(permiso) = cupo.clone().try_acquire_owned() else { continue };
+                // Revisión externa (baja): una sola IP no se queda con todo el cupo de saludos a medias.
+                let Some(de_ip) = PorIp::tomar(d.ip()) else { continue };
                 let tx = tx.clone();
                 tokio::spawn(async move {
+                    let _de_ip = de_ip;
                     let mut b = [0u8; 1];
                     let primero = tokio::time::timeout(Duration::from_secs(20), s.peek(&mut b)).await;
                     let flujo = match primero {

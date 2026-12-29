@@ -529,6 +529,13 @@ pub fn firmar_cli(resto: &[String]) -> Result<String, String> {
 
 #[cfg(test)]
 mod pruebas {
+    /// Revisión externa, punto 10: el instalador comprueba la firma con la misma llave que el binario.
+    #[test]
+    fn el_instalador_lleva_la_llave_de_las_versiones() {
+        let llave = include_str!("../../instalador/llave-actualizaciones.pub").lines().find(|l| !l.starts_with('#') && !l.starts_with("untrusted") && !l.trim().is_empty()).unwrap().trim();
+        assert!(include_str!("../../instalador/instalar.sh").contains(&format!("LLAVE_PUBLICA={llave}")));
+    }
+
     use super::*;
 
     #[test]

@@ -975,6 +975,16 @@ pub async fn subir_adjunto(State(e): State<Estado>, h: HeaderMap, Query(q): Quer
     if cuerpo.is_empty() || cuerpo.len() > MAX_ADJUNTO {
         return Err(error(StatusCode::PAYLOAD_TOO_LARGE, "El archivo está vacío o pasa de 200 MB"));
     }
+    // Revisión externa (baja): que los adjuntos no llenen el disco. Lo subido y aún sin mandar, hasta 2 GB; y siempre
+    // quedan 2 GB libres en la carpeta de datos.
+    const SIN_MANDAR_MAX: i64 = 2 << 30;
+    let sin_mandar: i64 = e.0.datos.c().query_row("SELECT COALESCE(SUM(tam),0) FROM adjuntos WHERE sala IS NULL", [], |r| r.get(0)).unwrap_or(0);
+    if sin_mandar + cuerpo.len() as i64 > SIN_MANDAR_MAX {
+        return Err(error(StatusCode::INSUFFICIENT_STORAGE, "Hay demasiados archivos subidos sin mandar: manda o descarta los que tengas en el chat"));
+    }
+    if crate::archivos::espacio(&e.0.config.datos).1.is_some_and(|l| l < cuerpo.len() as u64 + (2 << 30)) {
+        return Err(error(StatusCode::INSUFFICIENT_STORAGE, "Queda poco espacio en el disco de Crewdeck para guardar ese archivo"));
+    }
     let nombre = nombre_archivo(&q.nombre);
     let id = id_adjunto(&nombre);
     let tipo = mime_guess::from_path(&nombre).first_or_octet_stream().to_string();

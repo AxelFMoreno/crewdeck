@@ -342,6 +342,9 @@ pub(crate) fn peligros(comando: &str) -> Vec<&'static str> {
     }
     if palabras.windows(2).any(|w| w[0] == "rm" && w[1].starts_with('-') && w[1].contains('r') && w[1].contains('f')) || (hay("rm") && (hay("-r") || hay("--recursive")) && (hay("-f") || hay("--force"))) {
         v.push("borra carpetas sin preguntar (rm -rf)");
+    } else if hay("rm") && palabras.iter().any(|w| *w == "--recursive" || (w.starts_with('-') && !w.starts_with("--") && w.contains('r'))) {
+        // Revisión externa, punto 9: también sin -f (con -r ya borra carpetas enteras).
+        v.push("borra carpetas enteras (rm -r)");
     }
     if (hay("docker") || hay("podman")) && (seguidas("volume", "rm") || seguidas("volume", "prune") || seguidas("system", "prune") || hay("--volumes") || (hay("compose") && hay("down") && hay("-v"))) {
         v.push("borra volúmenes o datos de Docker");
@@ -351,6 +354,18 @@ pub(crate) fn peligros(comando: &str) -> Vec<&'static str> {
     }
     if hay("dd") && palabras.iter().any(|w| w.starts_with("of=/dev/")) || c.contains("> /dev/sd") || c.contains(">/dev/sd") || c.contains("> /dev/nvme") || c.contains(">/dev/nvme") || hay("shred") || hay("blkdiscard") {
         v.push("escribe directamente en un disco");
+    }
+    // Revisión externa, punto 9: cifrar, borrar o destruir discos y volúmenes.
+    if (hay("cryptsetup") && (hay("luksformat") || hay("erase") || hay("lukserase") || hay("reencrypt") || hay("luksremovekey") || hay("lukskillslot")))
+        || hay("lvremove") || hay("vgremove") || hay("pvremove") || seguidas("zpool", "destroy") || seguidas("zpool", "labelclear") || seguidas("zfs", "destroy")
+        || (hay("mdadm") && (hay("--zero-superblock") || hay("--fail") || hay("--remove") || hay("--stop"))) || (hay("btrfs") && seguidas("device", "delete"))
+    {
+        v.push("borra o cifra discos o volúmenes (LVM, ZFS, RAID, LUKS)");
+    }
+    // Código que se pasa entero a un intérprete: no se puede revisar orden por orden.
+    let interprete = |w: &str| w.starts_with("python") || matches!(w, "perl" | "ruby" | "node" | "nodejs" | "php" | "lua" | "deno" | "bun");
+    if palabras.windows(2).any(|v| interprete(v[0]) && matches!(v[1], "-c" | "-e" | "-r" | "--eval" | "-E" | "eval")) {
+        v.push("ejecuta código de un intérprete (python -c, perl -e…)");
     }
     if hay("find") && hay("-delete") {
         v.push("borra carpetas sin preguntar (find -delete)");
@@ -364,6 +379,9 @@ pub(crate) fn peligros(comando: &str) -> Vec<&'static str> {
 
 fn peligros_de(comandos: &[String]) -> Vec<String> {
     let mut v: Vec<String> = comandos.iter().flat_map(|c| peligros(c)).map(String::from).collect();
+    if comandos.iter().any(|c| crate::tipos_orden::demasiados_guiones(c)) {
+        v.push("usa más de 5 scripts: solo se muestran los 5 primeros".into());
+    }
     v.dedup();
     v.sort();
     v.dedup();
@@ -404,6 +422,33 @@ fn ventana(agente: i64, equipo: i64, tipos: &crate::tipos_orden::Tipos, comandos
         }
         Some(por.join(", "))
     })
+}
+
+/// Revisión externa, punto 3: con la ventana de «archivos», compara en el equipo las **rutas reales** (`realpath -m`)
+/// de lo que se escribe con las de las carpetas aprobadas: un enlace simbólico dentro de una carpeta permitida que
+/// apunte fuera no queda cubierto. Si algo falla, false (se vuelve a preguntar).
+async fn rutas_reales_dentro(e: &Estado, agente: i64, equipo: i64, comandos: &[String]) -> bool {
+    let Some(escritas) = crate::tipos_orden::rutas_escritas(comandos) else { return false };
+    let Some(abiertas) = con(&CARPETAS, |m| m.get(&(agente, equipo)).cloned()) else { return false };
+    let abiertas: Vec<String> = abiertas.into_iter().collect();
+    let todas: Vec<&str> = escritas.iter().map(|(r, _)| r.as_str()).chain(abiertas.iter().map(|s| s.as_str())).collect();
+    if todas.is_empty() || todas.len() > 200 {
+        return false;
+    }
+    let orden = format!(
+        "for f in {}; do r=$(realpath -m -- \"$f\" 2>/dev/null) || r=CREWDECK-ERROR; printf '%s\\n' \"$r\"; done",
+        todas.iter().map(|r| ruta_remota(r)).collect::<Vec<_>>().join(" ")
+    );
+    let (codigo, salida) = crate::equipos::ejecutar(e, equipo, &orden, 20).await;
+    let lineas: Vec<&str> = salida.lines().collect();
+    if codigo != 0 || lineas.len() != todas.len() || lineas.iter().any(|l| !l.starts_with('/')) {
+        return false;
+    }
+    let (reales_esc, reales_abi) = lineas.split_at(escritas.len());
+    let pedidas: std::collections::BTreeSet<String> =
+        reales_esc.iter().zip(&escritas).map(|(real, (_, es_dir))| crate::tipos_orden::carpeta_de_pub(real, *es_dir)).collect();
+    let abiertas: std::collections::BTreeSet<String> = reales_abi.iter().map(|s| s.to_string()).collect();
+    crate::tipos_orden::dentro_de(&pedidas, &abiertas)
 }
 
 /// Los tipos con ventana de 15 min abierta para ese agente en ese equipo.
@@ -603,13 +648,22 @@ async fn pedir_ssh(State((e, agente)): State<Agente>, Json(p): Json<Peticion>) -
     let mut n = nivel(&e, agente, equipo, "ssh");
     let riesgos = peligros_de(&comandos);
     let tipos = crate::tipos_orden::tipos_de(&comandos);
+    // Revisión externa, punto 6: fuera de un turno no se sabe quién lo pidió (un proceso que el agente dejó en segundo
+    // plano, por ejemplo): ni «permitido» ni la ventana de 15 min, y pedir aprobación tampoco se puede sin sala.
+    if n != "prohibido" && con(&EN_TURNO, |m| m.get(&agente).copied()).is_none() {
+        return (StatusCode::CONFLICT, Json(json!({ "error": "Solo se puede usar durante un turno en una sala" })));
+    }
     // «Prohibido» manda siempre: ni la ventana de 15 min lo abre (auditoría 2026-12).
     if n != "prohibido" {
         if !riesgos.is_empty() || turno_de_miembro(&e, agente) {
             // Lo peligroso, y lo que pide un miembro, siempre pasa por aprobación: ni «permitido» ni la ventana lo saltan.
             n = "pedir".into();
         } else if let Some(por) = ventana(agente, equipo, &tipos, &comandos) {
-            return ejecutar(&e, &base, "ventana", None, Some(por)).await;
+            if !tipos.contains(crate::tipos_orden::ARCHIVOS) || rutas_reales_dentro(&e, agente, equipo, &comandos).await {
+                return ejecutar(&e, &base, "ventana", None, Some(por)).await;
+            }
+            // Un enlace lleva fuera de las carpetas aprobadas (o no se pudo comprobar): se vuelve a preguntar.
+            n = "pedir".into();
         }
     }
     match n.as_str() {
@@ -1251,6 +1305,26 @@ mod pruebas {
     use super::*;
 
     /// Segunda auditoría: un miembro escribe y enseguida un administrador; el turno sigue contando como de miembro.
+    /// Revisión externa (baja): con más de 5 scripts no se ven todos al aprobar, así que siempre se pide.
+    #[test]
+    fn demasiados_scripts() {
+        let seis = "bash a.sh; bash b.sh; bash c.sh; bash d.sh; bash e.sh; bash f.sh".to_string();
+        assert!(peligros_de(&[seis.clone()]).iter().any(|p| p.contains("5 scripts")), "{:?}", crate::tipos_orden::guiones(&seis));
+        assert!(peligros_de(&["bash a.sh; bash b.sh".into()]).is_empty());
+    }
+
+    /// Revisión externa, punto 9: lo que faltaba en la lista de peligros.
+    #[test]
+    fn peligros_que_faltaban() {
+        for c in ["rm -r /srv/datos", "sudo rm -R ~/x", "rm --recursive x", "cryptsetup luksFormat /dev/sdb", "lvremove -y vg/datos", "vgremove vg",
+                  "zpool destroy tanque", "zfs destroy -r tanque/x", "mdadm --zero-superblock /dev/sdb", "python3 -c 'import os'", "perl -e 'unlink q(x)'", "node -e 'x'"] {
+            assert!(!peligros(c).is_empty(), "{c}");
+        }
+        for c in ["rm archivo.txt", "rm -f x.log", "python3 script.py", "zpool status", "cryptsetup status x", "mdadm --detail /dev/md0"] {
+            assert!(peligros(c).is_empty(), "{c}: {:?}", peligros(c));
+        }
+    }
+
     #[test]
     fn turno_de_miembro_con_carrera() {
         let c = rusqlite::Connection::open_in_memory().unwrap();
@@ -1281,7 +1355,7 @@ mod pruebas {
                   "/bin/rm -rf /x", "sudo \"rm\" -rf x", "eval $X", "systemctl start reboot.target", "systemctl start poweroff.target"] {
             assert!(!peligros(c).is_empty(), "{c}");
         }
-        for c in ["docker restart mooi", "uptime", "rm archivo.txt", "rm -r carpeta", "ls -rf", "docker ps", "cat /etc/hostname", "echo reboot-pendiente", "systemctl status x", "dd if=/dev/zero of=/tmp/x"] {
+        for c in ["docker restart mooi", "uptime", "rm archivo.txt", "ls -rf", "docker ps", "cat /etc/hostname", "echo reboot-pendiente", "systemctl status x", "dd if=/dev/zero of=/tmp/x"] {
             assert!(peligros(c).is_empty(), "{c}");
         }
         assert_eq!(peligros_de(&["reboot".into(), "sudo reboot".into()]), vec!["reinicia el equipo".to_string()]);

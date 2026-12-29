@@ -692,6 +692,25 @@ pub(crate) async fn baja_par(e: &Estado, id: i64) -> R<()> {
     Ok(())
 }
 
+/// Revisión externa, punto 1: al quitar una cuenta o quitarle el rol de administrador, se dan de baja los pares que
+/// creó (a mano o con sus teléfonos) → sus nombres. Los teléfonos que usaban esos pares se quedan solo con fotos.
+pub(crate) async fn baja_creados_por(e: &Estado, usuario: &str) -> Vec<String> {
+    let c = config(e);
+    let nombres: Vec<String> = dispositivos(e).into_iter().filter(|d| d.por.eq_ignore_ascii_case(usuario)).map(|d| d.nombre).collect();
+    if nombres.is_empty() {
+        return nombres;
+    }
+    {
+        let con = e.0.datos.c();
+        let _ = con.execute("DELETE FROM vpn_dispositivos WHERE creado_por=?1 COLLATE NOCASE", [usuario]);
+        let _ = con.execute("UPDATE dispositivos SET vpn=NULL, permisos='fotos' WHERE vpn IS NOT NULL AND vpn NOT IN (SELECT id FROM vpn_dispositivos)", []);
+    }
+    if c.activa {
+        let _ = pedir("vpn_pares", args_pares(e, &c)).await;
+    }
+    nombres
+}
+
 /// ¿Está encendida la VPN de Crewdeck? (para ofrecerla al conectar un teléfono)
 pub(crate) fn activa(e: &Estado) -> bool {
     config(e).activa

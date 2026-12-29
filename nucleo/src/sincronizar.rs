@@ -290,13 +290,20 @@ pub async fn agregar(State(e): State<Estado>, ConnectInfo(dir): ConnectInfo<Sock
 /// DELETE /api/sincronizar/computadoras/{id}: deja de sincronizar (los archivos se quedan en los dos lados).
 pub async fn quitar(State(e): State<Estado>, h: HeaderMap, Path(id): Path<i64>) -> R<Json<Value>> {
     let u = usuario_actual(&e, &h)?;
-    let f = filas(&e).into_iter().find(|f| f.0 == id && (f.1 == u.id || u.rol == "administrador")).ok_or_else(|| error(StatusCode::NOT_FOUND, "Esa computadora no existe"))?;
-    let (_, uid, nombre, dev, tipo, cid, _) = f;
+    filas(&e).into_iter().find(|f| f.0 == id && (f.1 == u.id || u.rol == "administrador")).ok_or_else(|| error(StatusCode::NOT_FOUND, "Esa computadora no existe"))?;
+    let (nombre, r) = baja(&e, id).await.ok_or_else(|| error(StatusCode::NOT_FOUND, "Esa computadora no existe"))?;
+    crate::bitacora::anotar(&e, "sistema", &format!("{} dejó de sincronizar con la computadora «{nombre}»", u.usuario), json!({}));
+    Ok(Json(json!({ "id": id, "quitado": true, "aviso": r.err() })))
+}
+
+/// Quita una sincronización: la fila, la carpeta en Syncthing (con las computadoras que le quedan, o fuera si no
+/// queda ninguna) y el dispositivo si ya no comparte nada → (nombre, resultado con Syncthing).
+async fn baja(e: &Estado, id: i64) -> Option<(String, Result<(), String>)> {
+    let (_, uid, nombre, dev, tipo, cid, _) = filas(e).into_iter().find(|f| f.0 == id)?;
     let _ = e.0.datos.c().execute("DELETE FROM sincronizadas WHERE id=?1", [id]);
-    // La carpeta, con las computadoras que le quedan (o fuera si no queda ninguna); el dispositivo, si ya no comparte nada.
     let dueno = e.0.datos.usuario(uid);
     let (etiqueta, ruta) = if tipo == "personal" {
-        dueno.as_ref().map(|d| (format!("Mi carpeta ({})", d.usuario), crate::archivos::dir_personal(&e, d).to_string_lossy().to_string())).unwrap_or_default()
+        dueno.as_ref().map(|d| (format!("Mi carpeta ({})", d.usuario), crate::archivos::dir_personal(e, d).to_string_lossy().to_string())).unwrap_or_default()
     } else {
         e.0.datos.carpetas().into_iter().find(|c| c.id == cid).map(|c| (c.nombre, c.ruta)).unwrap_or_default()
     };
@@ -304,17 +311,28 @@ pub async fn quitar(State(e): State<Estado>, h: HeaderMap, Path(id): Path<i64>) 
         if ruta.is_empty() {
             st("DELETE", &format!("/rest/config/folders/{}", id_carpeta(&tipo, cid)), None).await.map(|_| ()).or(Ok::<(), String>(()))?;
         } else {
-            poner_carpeta(&e, &tipo, cid, &etiqueta, &ruta).await?;
+            poner_carpeta(e, &tipo, cid, &etiqueta, &ruta).await?;
         }
-        if !filas(&e).iter().any(|x| x.3 == dev) {
+        if !filas(e).iter().any(|x| x.3 == dev) {
             let _ = st("DELETE", &format!("/rest/config/devices/{dev}"), None).await;
         }
         Ok::<(), String>(())
     }
     .await;
-    crate::monitoreo::aviso_externo(&e, 0, "", &format!("sincronizar:{id}"), false, "", &format!("se quitó la computadora «{nombre}»"));
-    crate::bitacora::anotar(&e, "sistema", &format!("{} dejó de sincronizar con la computadora «{nombre}»", u.usuario), json!({}));
-    Ok(Json(json!({ "id": id, "quitado": true, "aviso": r.err() })))
+    crate::monitoreo::aviso_externo(e, 0, "", &format!("sincronizar:{id}"), false, "", &format!("se quitó la computadora «{nombre}»"));
+    Some((nombre, r))
+}
+
+/// Revisión externa, punto 1: al quitar una cuenta (o bajarle el rol) sus computadoras dejan de sincronizar.
+/// `solo_crewdeck`: solo las carpetas de Crewdeck (las que únicamente puede compartir un administrador).
+pub(crate) async fn baja_de_usuario(e: &Estado, uid: i64, solo_crewdeck: bool) -> Vec<String> {
+    let mut quitadas = vec![];
+    for f in filas(e).into_iter().filter(|f| f.1 == uid && (!solo_crewdeck || f.4 != "personal")) {
+        if let Some((nombre, _)) = baja(e, f.0).await {
+            quitadas.push(nombre);
+        }
+    }
+    quitadas
 }
 
 /// Cada hora: una computadora que lleva 7 días sin conectarse abre un aviso; al volver, se cierra.

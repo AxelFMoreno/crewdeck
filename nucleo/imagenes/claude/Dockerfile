@@ -2,7 +2,7 @@
 FROM node:22-bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates ripgrep openssh-client \
  && rm -rf /var/lib/apt/lists/* \
- && npm install -g @anthropic-ai/claude-code && npm cache clean --force \
+ && npm install -g @anthropic-ai/claude-code@2.1.358 && npm cache clean --force \
  && useradd -m -u 1500 -s /bin/bash agente \
  && mkdir -p /home/agente/trabajo && chown agente:agente /home/agente/trabajo
 USER agente

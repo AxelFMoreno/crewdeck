@@ -546,9 +546,16 @@ pub fn escribir_lista(datos_dir: &Path, datos: &crate::datos::Datos, ollamas: &[
     let d = dir(datos_dir);
     std::fs::create_dir_all(&d).map_err(|e| e.to_string())?;
     let mut t = String::from("# La escribe Crewdeck: se cambia en Agentes → Salida a internet.\n");
-    for s in de_motores().into_iter().chain(extras(datos)).chain(ollamas.iter().cloned()) {
+    for s in extras(datos).into_iter().chain(ollamas.iter().cloned()) {
         t.push_str(&s);
         t.push('\n');
+    }
+    // Revisión externa, punto 8: los sitios de cada motor, solo para los agentes de ese motor (con el token de cada uno).
+    t.push_str("# Sitios del motor de cada agente.\n");
+    for (id, tipo) in agentes_y_motor(datos) {
+        for s in sitios_de_motor(&tipo) {
+            t.push_str(&format!("@{} {s}\n", huella(id)));
+        }
     }
     if !por_agente.is_empty() {
         t.push_str("# Apps de la casa, solo para el agente con ese token (Docker → el contenedor → Agentes).\n");
@@ -561,6 +568,18 @@ pub fn escribir_lista(datos_dir: &Path, datos: &crate::datos::Datos, ollamas: &[
     let tmp = d.join("permitidos.tmp");
     std::fs::write(&tmp, t).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, d.join("permitidos")).map_err(|e| e.to_string())
+}
+
+/// Los sitios del motor de un tipo de agente (los de IA local usan OpenCode).
+pub fn sitios_de_motor(tipo: &str) -> &'static [&'static str] {
+    let motor = if tipo == crate::ia_local::TIPO { "opencode" } else { tipo };
+    MOTORES.iter().find(|(m, _)| *m == motor).map(|(_, l)| *l).unwrap_or(&[])
+}
+
+fn agentes_y_motor(datos: &crate::datos::Datos) -> Vec<(i64, String)> {
+    let c = datos.c();
+    let Ok(mut q) = c.prepare("SELECT id, tipo FROM agentes") else { return vec![] };
+    q.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map(|f| f.filter_map(Result::ok).collect()).unwrap_or_default()
 }
 
 /// `host:puerto` de una dirección de Ollama (`http://192.168.0.50:11434`), para la lista.
@@ -678,6 +697,16 @@ pub async fn acercar_ollama(agente: i64, contenedor_ollama: &str, red_ollama: &s
 
 #[cfg(test)]
 mod pruebas {
+    /// Revisión externa, punto 8: cada motor solo con sus sitios.
+    #[test]
+    fn sitios_por_motor() {
+        assert!(super::sitios_de_motor("claude").contains(&"api.anthropic.com"));
+        assert!(!super::sitios_de_motor("claude").iter().any(|s| s.contains("googleapis")));
+        assert!(super::sitios_de_motor("codex").iter().all(|s| s.contains("openai") || s.contains("chatgpt")));
+        assert_eq!(super::sitios_de_motor(crate::ia_local::TIPO), super::sitios_de_motor("opencode"));
+        assert!(super::sitios_de_motor("eco").is_empty());
+    }
+
     use super::*;
 
     #[test]

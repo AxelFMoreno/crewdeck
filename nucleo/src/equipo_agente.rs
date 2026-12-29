@@ -49,7 +49,8 @@ static FALLOS: Mutex<Option<(u32, Option<Instant>)>> = Mutex::new(None);
 static ULTIMO: Mutex<Option<HashMap<i64, Recibido>>> = Mutex::new(None);
 static COLA: Mutex<Option<HashMap<i64, Vec<Orden>>>> = Mutex::new(None);
 static AVISAR: Mutex<Option<HashMap<i64, Arc<Notify>>>> = Mutex::new(None);
-static ESPERAS: Mutex<Option<HashMap<u64, oneshot::Sender<(bool, String)>>>> = Mutex::new(None);
+/// Orden → (equipo al que se mandó, quien espera su resultado). Revisión externa (baja): solo ese equipo puede contestar.
+static ESPERAS: Mutex<Option<HashMap<u64, (i64, oneshot::Sender<(bool, String)>)>>> = Mutex::new(None);
 /// Equipo → ¿tiene guardados los datos del vigilante? (lo dice en cada medida)
 static VIGILANTES: Mutex<Option<HashMap<i64, bool>>> = Mutex::new(None);
 static SIGUIENTE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -197,7 +198,7 @@ pub(crate) async fn ordenar(id: i64, accion: &str, objetivo: &str, segundos: u64
     ultimo(id)?;
     let n = SIGUIENTE.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let (tx, rx) = oneshot::channel();
-    con(&ESPERAS, |m| m.insert(n, tx));
+    con(&ESPERAS, |m| m.insert(n, (id, tx)));
     con(&COLA, |m| m.entry(id).or_default().push(Orden { id: n, accion: accion.into(), objetivo: objetivo.into() }));
     aviso(id).notify_one();
     match tokio::time::timeout(Duration::from_secs(segundos), rx).await {
@@ -618,8 +619,12 @@ pub struct Resultado {
 }
 
 pub async fn resultado(State(e): State<Estado>, h: HeaderMap, Json(p): Json<Resultado>) -> R<Json<Value>> {
-    agente(&e, &h)?;
-    if let Some(tx) = con(&ESPERAS, |m| m.remove(&p.id)) {
+    let equipo = agente(&e, &h)?;
+    let tx = con(&ESPERAS, |m| match m.get(&p.id) {
+        Some((de, _)) if *de == equipo => m.remove(&p.id).map(|x| x.1),
+        _ => None,
+    });
+    if let Some(tx) = tx {
         // Lo largo es solo el registro de una app; un error cabe de sobra en 4000.
         let _ = tx.send((p.ok, p.salida.chars().take(if p.ok { 32_000 } else { 4000 }).collect()));
     }

@@ -144,10 +144,27 @@ pub async fn cambiar(State(e): State<Estado>, ConnectInfo(dir): ConnectInfo<Sock
             crate::intermediario::olvidar_usuario(id);
         }
     }
+    // Revisión externa, punto 1: al bajar de rol se quita lo que ya no le corresponde (VPN, carpetas de Crewdeck
+    // sincronizadas; un invitado no sincroniza nada).
+    let mut retirado = json!({});
+    if let Some(r) = p.rol.as_ref().filter(|_| hecho.contains(&"rol")) {
+        if rol_actual == "administrador" {
+            retirado["vpn"] = json!(crate::vpn::baja_creados_por(&e, &nombre).await);
+        }
+        if r == "invitado" || rol_actual == "administrador" {
+            retirado["sincronizadas"] = json!(crate::sincronizar::baja_de_usuario(&e, id, r != "invitado").await);
+        }
+        if r == "invitado" {
+            retirado["telefonos"] = json!(crate::dispositivos::baja_de_usuario(&e, id).await);
+        }
+        if retirado.as_object().is_some_and(|o| o.values().any(|v| v.as_array().is_some_and(|a| !a.is_empty()))) {
+            crate::bitacora::anotar(&e, "sistema", &format!("{} cambió el rol de {nombre}: se dio de baja lo que ya no le corresponde", yo.usuario), retirado.clone());
+        }
+    }
     if hecho.contains(&"rol") || hecho.contains(&"contrasena") {
         crate::portero::sincronizar_admins(&e, &yo.usuario, &p.mi_contrasena).await;
     }
-    Ok(Json(json!({ "id": id, "cambiado": hecho, "sesiones_cerradas": cerradas })))
+    Ok(Json(json!({ "id": id, "cambiado": hecho, "sesiones_cerradas": cerradas, "retirado": retirado })))
 }
 
 #[derive(Deserialize)]
@@ -165,14 +182,19 @@ pub async fn quitar(State(e): State<Estado>, ConnectInfo(dir): ConnectInfo<Socke
         return Err(error(StatusCode::CONFLICT, "Es el único administrador"));
     }
     crate::api::exigir_contrasena(&e, dir.ip(), yo.id, &p.mi_contrasena)?;
+    // Revisión externa, punto 1: antes de borrar la cuenta, todo lo que le daba acceso (teléfonos, VPN, Syncthing).
+    let telefonos = crate::dispositivos::baja_de_usuario(&e, id).await;
+    let vpn = crate::vpn::baja_creados_por(&e, &nombre).await;
+    let sincronizadas = crate::sincronizar::baja_de_usuario(&e, id, false).await;
     {
         let c = e.0.datos.c();
+        let _ = crate::datos::Datos::anotar_ultimo_id(&c, id);
         let _ = c.execute("DELETE FROM sesiones WHERE usuario_id=?1", [id]);
         crate::intermediario::olvidar_usuario(id);
         c.execute("DELETE FROM usuarios WHERE id=?1", [id]).map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "No se pudo quitar"))?;
     }
     crate::notas::al_quitar_usuario(&e, id);
-    crate::bitacora::anotar(&e, "sistema", &format!("{} quitó la cuenta de {nombre}", yo.usuario), Value::Null);
+    crate::bitacora::anotar(&e, "sistema", &format!("{} quitó la cuenta de {nombre}", yo.usuario), json!({ "telefonos": telefonos, "vpn": vpn, "sincronizadas": sincronizadas }));
     let carpeta = crate::archivos::apartar_personal(&e, id, &nombre);
     if rol == "administrador" {
         crate::portero::sincronizar_admins(&e, &yo.usuario, &p.mi_contrasena).await;

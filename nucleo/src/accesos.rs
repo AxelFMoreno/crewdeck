@@ -155,7 +155,10 @@ impl Fila {
 
 /// Destino del intermediario de «Mis apps» (X4): solo accesos que este usuario ve **y** que fijó un administrador
 /// (compartidos o propios de un administrador), de contenedor o de la red de casa, por http. → (nombre, anfitrión, puerto, ruta)
-pub(crate) fn destino_intermediario(e: &Estado, id: i64, usuario: i64) -> Result<(String, String, u16, String), &'static str> {
+/// → (nombre, host, puerto, ruta de inicio, https). Las apps https también van por el intermediario (revisión externa,
+/// punto 4): abiertas directo en `https://mismo-equipo:puerto` recibirían la cookie de sesión del panel, porque las
+/// cookies no se separan por puerto.
+pub(crate) fn destino_intermediario(e: &Estado, id: i64, usuario: i64) -> Result<(String, String, u16, String, bool), &'static str> {
     let f = leer(e, id).filter(|f| visible(f, usuario)).ok_or("Esa app no existe o no es tuya")?;
     let de_admin = match f.usuario_id {
         None => true,
@@ -164,20 +167,21 @@ pub(crate) fn destino_intermediario(e: &Estado, id: i64, usuario: i64) -> Result
     if !de_admin {
         return Err("Solo se abren por Crewdeck las apps que fijó un administrador");
     }
-    if f.seguro {
-        return Err("Esta app usa https: ábrela en una pestaña nueva");
-    }
+    let seguro = f.seguro;
     match f.tipo.as_str() {
-        "contenedor" => Ok((f.nombre, "127.0.0.1".into(), f.puerto.unwrap_or(80) as u16, f.ruta)),
+        "contenedor" => Ok((f.nombre, "127.0.0.1".into(), f.puerto.unwrap_or(if seguro { 443 } else { 80 }) as u16, f.ruta, seguro)),
         "local" => {
             let url = f.url.unwrap_or_default();
-            let resto = url.strip_prefix("http://").ok_or("Dirección no válida")?;
+            let (resto, seguro) = match url.strip_prefix("https://") {
+                Some(r) => (r, true),
+                None => (url.strip_prefix("http://").ok_or("Dirección no válida")?, false),
+            };
             let (hp, ruta) = resto.split_once('/').map(|(a, b)| (a.to_string(), format!("/{b}"))).unwrap_or((resto.to_string(), "/".into()));
             let (h, p) = match hp.rsplit_once(':') {
                 Some((h, p)) if !h.ends_with(']') || hp.starts_with('[') => (h.trim_matches(['[', ']']).to_string(), p.parse::<u16>().map_err(|_| "Puerto no válido")?),
-                _ => (hp.clone(), 80),
+                _ => (hp.clone(), if seguro { 443 } else { 80 }),
             };
-            Ok((f.nombre, h, p, ruta))
+            Ok((f.nombre, h, p, ruta, seguro))
         }
         _ => Err("Los enlaces externos se abren en una pestaña nueva"),
     }
