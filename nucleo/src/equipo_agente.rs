@@ -377,7 +377,7 @@ static SUMA_BINARIO: Mutex<Option<((u64, std::time::SystemTime), String)>> = Mut
 
 fn suma_binario_ya() -> Option<String> {
     use std::io::Read;
-    let ruta = std::env::current_exe().ok()?;
+    let ruta = crate::ejecutable().ok()?;
     let m = std::fs::metadata(&ruta).ok()?;
     let marca = (m.len(), m.modified().ok()?);
     if let Some((k, s)) = SUMA_BINARIO.lock().unwrap_or_else(|x| x.into_inner()).as_ref() {
@@ -417,7 +417,7 @@ pub async fn instalar_sh(h: HeaderMap) -> Response {
 }
 
 pub async fn binario() -> Response {
-    let Ok(ruta) = std::env::current_exe() else { return StatusCode::NOT_FOUND.into_response() };
+    let Ok(ruta) = crate::ejecutable() else { return StatusCode::NOT_FOUND.into_response() };
     let Ok(f) = tokio::fs::File::open(ruta).await else { return StatusCode::NOT_FOUND.into_response() };
     let cuerpo = Body::from_stream(tokio_util::io::ReaderStream::new(f));
     ([(header::CONTENT_TYPE, "application/octet-stream")], cuerpo).into_response()

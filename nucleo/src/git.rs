@@ -70,7 +70,7 @@ async fn git(datos: &Path, args: &[&str], token: Option<(&str, &str)>) -> Result
 /// núcleo por el socket.
 fn preparar_askpass(datos: &Path) -> Result<PathBuf, String> {
     let p = datos.join("git-askpass.sh");
-    let yo = std::env::current_exe().map_err(|e| e.to_string())?;
+    let yo = crate::ejecutable().map_err(|e| e.to_string())?;
     let yo = yo.to_string_lossy().trim_end_matches(" (deleted)").to_string();
     if yo.contains('\'') {
         return Err("Ruta del programa no válida".into());

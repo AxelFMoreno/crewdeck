@@ -499,6 +499,91 @@ fn cerrar_aviso(e: &Estado, id: i64) {
 }
 
 // =====================================================================
+// Tareas del sistema (fuera de Crewdeck): solo se muestran
+// =====================================================================
+
+/// Una línea de crontab → (horario, usuario, orden). `con_usuario`: /etc/crontab y /etc/cron.d llevan el usuario.
+fn linea_cron(l: &str, con_usuario: bool, dueno: &str) -> Option<(String, String, String)> {
+    let l = l.trim();
+    if l.is_empty() || l.starts_with('#') {
+        return None;
+    }
+    let primera = l.split_whitespace().next()?;
+    // Variables (`PATH=…`, `MAILTO=…`), no tareas.
+    if !primera.starts_with('@') && primera.contains('=') {
+        return None;
+    }
+    let campos_hora = if primera.starts_with('@') { 1 } else { 5 };
+    let mut resto = l;
+    let mut hora = vec![];
+    for _ in 0..campos_hora {
+        let t = resto.trim_start();
+        let fin = t.find(char::is_whitespace)?;
+        hora.push(&t[..fin]);
+        resto = &t[fin..];
+    }
+    let mut usuario = dueno.to_string();
+    if con_usuario {
+        let t = resto.trim_start();
+        let fin = t.find(char::is_whitespace)?;
+        usuario = t[..fin].to_string();
+        resto = &t[fin..];
+    }
+    let orden: String = crate::docker::tapar_claves(resto.trim()).chars().take(300).collect();
+    (!orden.is_empty()).then(|| (hora.join(" "), usuario, orden))
+}
+
+/// Raíz (ayudante): crontab del sistema, /etc/cron.d y el crontab de cada usuario. Las órdenes van con las claves tapadas.
+pub(crate) fn cron_sistema_root() -> Result<Value, String> {
+    let mut v = vec![];
+    let mut leer = |ruta: &std::path::Path, con_usuario: bool, dueno: &str, origen: &str| {
+        let Ok(md) = std::fs::symlink_metadata(ruta) else { return };
+        if !md.is_file() || md.len() > 256 * 1024 {
+            return;
+        }
+        for l in std::fs::read_to_string(ruta).unwrap_or_default().lines() {
+            if let Some((hora, usuario, orden)) = linea_cron(l, con_usuario, dueno) {
+                // Auditoría 2027-01-01: root lee los crontab de todos los usuarios y la web los enseña a los
+                // administradores de Crewdeck (que no tienen por qué ser root): contraseñas y tokens, tapados.
+                let orden = crate::peticiones::ocultar_secretos(&orden).0;
+                v.push(json!({ "horario": hora, "usuario": usuario, "orden": orden, "origen": origen }));
+            }
+        }
+    };
+    leer(std::path::Path::new("/etc/crontab"), true, "", "/etc/crontab");
+    for (dir, con_usuario) in [("/etc/cron.d", true), ("/var/spool/cron/crontabs", false)] {
+        let mut l: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|x| x.path()).collect();
+        l.sort();
+        for p in l.into_iter().take(200) {
+            let n = p.file_name().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
+            if n.starts_with('.') {
+                continue;
+            }
+            let origen = if con_usuario { p.to_string_lossy().to_string() } else { format!("crontab de {n}") };
+            leer(&p, con_usuario, &n, &origen);
+        }
+    }
+    Ok(json!(v))
+}
+
+/// Las tareas programadas que no son de Crewdeck (cron y timers de systemd), para verlas junto a las suyas.
+pub async fn sistema(State(e): State<Estado>, h: HeaderMap) -> R<Json<Value>> {
+    admin(&e, &h)?;
+    let (cron, completo) = match crate::ayudante::pedir("cron_sistema", json!({}), Duration::from_secs(10)).await {
+        Ok(v) => (v, true),
+        Err(_) => (json!([]), false),
+    };
+    let mut timers = vec![];
+    if let Ok(o) = tokio::process::Command::new("systemctl").args(["list-timers", "--all", "--output=json", "--no-pager"]).stdin(Stdio::null()).output().await {
+        let us = |x: &Value| x.as_u64().filter(|n| *n > 0).map(|n| n / 1_000_000);
+        for t in serde_json::from_slice::<Vec<Value>>(&o.stdout).unwrap_or_default() {
+            timers.push(json!({ "unidad": t["unit"], "activa": t["activates"], "proxima": us(&t["next"]), "ultima": us(&t["last"]) }));
+        }
+    }
+    Ok(Json(json!({ "cron": cron, "timers": timers, "cron_completo": completo })))
+}
+
+// =====================================================================
 // Rutas
 // =====================================================================
 
@@ -918,5 +1003,19 @@ mod pruebas {
         let r = recortar(&largo);
         assert!(r.starts_with("… (se recortó el principio)") && r.len() <= MAX_SALIDA + 40);
         assert!(!recortar("password=secreto123").contains("secreto123"));
+    }
+}
+
+#[cfg(test)]
+mod pruebas_cron_sistema {
+    use super::linea_cron;
+    #[test]
+    fn lineas() {
+        assert_eq!(linea_cron("30 3 * * * sh $HOME/x.sh >> log 2>&1 # forgejo", false, "trabajo"), Some(("30 3 * * *".into(), "trabajo".into(), "sh $HOME/x.sh >> log 2>&1 # forgejo".into())));
+        assert_eq!(linea_cron("17 *\t* * *\troot    cd / && run-parts --report /etc/cron.hourly", true, ""), Some(("17 * * * *".into(), "root".into(), "cd / && run-parts --report /etc/cron.hourly".into())));
+        assert_eq!(linea_cron("@reboot /usr/bin/algo", false, "ana").map(|x| x.0), Some("@reboot".into()));
+        assert_eq!(linea_cron("MAILTO=\"\"", false, "ana"), None);
+        assert_eq!(linea_cron("# comentario", false, "ana"), None);
+        assert!(!linea_cron("0 1 * * * curl -H 'token: abc123' x", false, "ana").unwrap().2.contains("abc123"));
     }
 }

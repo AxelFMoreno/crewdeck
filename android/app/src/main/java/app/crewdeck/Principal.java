@@ -499,9 +499,13 @@ public class Principal extends Activity {
         p.leftMargin = dp(12);
         f.addView(ti, p);
         t.addView(f);
-        TextView d = textoSin("En el panel, desde casa: Ajustes → Mis dispositivos → «Conectar un teléfono». Escanea el código con la cámara o escribe aquí la dirección y el código. Marca «También como VPN» para entrar a casa desde fuera.", 14, SUAVE, false);
+        TextView d = textoSin("En el panel, desde casa: Ajustes → Mis dispositivos → «Conectar un teléfono». Escanea el código QR o escribe aquí la dirección y el código. Marca «También como VPN» para entrar a casa desde fuera.", 14, SUAVE, false);
         d.setPadding(0, dp(10), 0, dp(4));
         t.addView(d);
+        t.addView(boton("Escanear el código QR", true, v -> escanearQr()));
+        TextView o = textoSin("o escribe los datos:", 13, SUAVE, false);
+        o.setPadding(0, dp(8), 0, 0);
+        t.addView(o);
         EditText dir = campo("Dirección (http://192.168.0.10:8080)", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         String ps = !miServidor().isEmpty() ? miServidor() : a.servidor();
         if (!escritoDir.isEmpty()) dir.setText(escritoDir); else if (!ps.isEmpty()) dir.setText(ps);
@@ -509,7 +513,7 @@ public class Principal extends Activity {
         if (!escritoCod.isEmpty()) cod.setText(escritoCod);
         t.addView(dir);
         t.addView(cod);
-        t.addView(boton("Conectar con código", true, v -> conectarFotos(dir.getText().toString(), cod.getText().toString())));
+        t.addView(boton("Conectar con código", false, v -> conectarFotos(dir.getText().toString(), cod.getText().toString())));
         if (verConectar) t.addView(boton("Cancelar", false, v -> { verConectar = false; pintar(); }));
         estadoFotos = texto("", 14, TERRACOTA, false);
         ocultarSiVacio(estadoFotos);
@@ -705,7 +709,7 @@ public class Principal extends Activity {
 
     // ---------- Respaldo de fotos y «Compartir» (encargo 57a) ----------
 
-    private static final int PEDIR_FOTOS = 57, BORRAR = 58, PEDIR_VPN = 68;
+    private static final int PEDIR_FOTOS = 57, BORRAR = 58, PEDIR_VPN = 68, ESCANEAR = 69;
     private TextView estadoFotos;
     // Mensajes de «Liberar espacio» y de permisos: refrescarFotos (cada 2 s) no los pisa durante un rato.
     private String avisoFotos = "";
@@ -952,9 +956,35 @@ public class Principal extends Activity {
         }).start();
     }
 
+    /** Abre el lector de QR dentro de la app (pide el permiso de la cámara la primera vez). */
+    private void escanearQr() {
+        com.google.zxing.integration.android.IntentIntegrator ii = new com.google.zxing.integration.android.IntentIntegrator(this);
+        ii.setDesiredBarcodeFormats(com.google.zxing.integration.android.IntentIntegrator.QR_CODE);
+        ii.setPrompt(Idioma.t("Apunta al código QR de Ajustes → Mis dispositivos"));
+        ii.setBeepEnabled(false);
+        ii.setOrientationLocked(false);
+        ii.setRequestCode(ESCANEAR);
+        try { ii.initiateScan(); } catch (Exception e) { Toast.makeText(this, Idioma.t("No se pudo abrir la cámara."), Toast.LENGTH_LONG).show(); }
+    }
+
+    /** Lo leído: solo vale el enlace de vinculación de Crewdeck; pasa por la misma confirmación que abrirlo desde la cámara. */
+    private void leidoQr(String texto) {
+        Uri u = texto == null ? null : Uri.parse(texto.trim());
+        if (u != null && "crewdeck".equals(u.getScheme()) && "conectar".equals(u.getHost())) {
+            confirmarEnlace(u.getQueryParameter("d"), u.getQueryParameter("c"), u.getQueryParameter("h"));
+            return;
+        }
+        Toast.makeText(this, Idioma.t("Ese código QR no es de Crewdeck: usa el de Ajustes → Mis dispositivos → «Conectar un teléfono»."), Toast.LENGTH_LONG).show();
+    }
+
     @Override
     protected void onActivityResult(int pedido, int resultado, Intent datos) {
         super.onActivityResult(pedido, resultado, datos);
+        if (pedido == ESCANEAR) {
+            com.google.zxing.integration.android.IntentResult r = com.google.zxing.integration.android.IntentIntegrator.parseActivityResult(resultado, datos);
+            if (r != null && r.getContents() != null) leidoQr(r.getContents());
+            return;
+        }
         if (pedido == PEDIR_VPN) {
             if (resultado == RESULT_OK) encenderVpn();
             else Toast.makeText(this, Idioma.t("Sin el permiso de Android no se puede crear la VPN."), Toast.LENGTH_LONG).show();

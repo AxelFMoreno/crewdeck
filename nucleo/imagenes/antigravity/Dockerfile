@@ -1,7 +1,7 @@
 # Agente Antigravity (CLI `agy` de Google) para Crewdeck (encargo 63c). Lo construye el propio servidor la primera vez.
 # Google solo publica su instalador (sin paquete npm ni versión fija): se instala en /opt/agy, fuera del volumen de
 # /home/agente, para que una imagen nueva traiga el CLI nuevo (el instalador solo acepta `--dir`; comprueba el sha512). El agente no puede escribir ahí (no se actualiza solo).
-FROM debian:bookworm-slim
+FROM node:22-bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates ripgrep openssh-client curl \
       dbus gnome-keyring libsecret-1-0 \
  && rm -rf /var/lib/apt/lists/* \

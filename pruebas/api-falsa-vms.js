@@ -108,6 +108,28 @@ module.exports = ({ json, error, opcion }) => {
       V.isos = V.isos.filter((i) => i.nombre !== n);
       return di(200, { ok: true });
     }
+    // Importar un disco (ene-2027): solo desde disco:datos; «con-base» depende de otro archivo; la copia tarda ~1 s.
+    if (ruta === '/api/vms/importar/revisar' && m === 'POST') {
+      if (b.fuente !== 'disco:datos' || !/\.(qcow2|img|raw|vmdk|vdi|vhdx|vhd)$/i.test(b.ruta || '')) return no(400, 'Elige el archivo del disco');
+      if (/con-base/.test(b.ruta)) return no(400, 'Ese disco depende de otro archivo (backing file o data-file): conviértelo antes en uno solo con «qemu-img convert»');
+      return di(200, { formato: 'qcow2', virtual: 20 * GB, ocupa: 6 * GB, libre: 412 * GB });
+    }
+    if (ruta === '/api/vms/importar' && m === 'GET') return di(200, { importaciones: (V.imp || []).map((x) => ({ ...x, segundos: ahora() - x.empezo })) });
+    if (ruta === '/api/vms/importar' && m === 'POST') {
+      const nombre = String(b.nombre || '').trim();
+      if (!NOMBRE.test(nombre)) return no(400, 'Nombre no válido: hasta 40 letras, números, espacios, - _ .');
+      if (!['linux', 'windows', 'otro'].includes(b.sistema)) return no(400, 'Sistema no válido');
+      if (!['bios', 'uefi'].includes(b.arranque || 'bios')) return no(400, 'Arranque no válido: BIOS o UEFI');
+      if (V.vms.some((v) => v.nombre === nombre)) return no(409, 'Ya hay una máquina con ese nombre');
+      V.imp = V.imp || [];
+      const t = { id: V.imp.length + 1, nombre, estado: 'copiando', tamano: 6 * GB, empezo: ahora(), error: null, vm: null };
+      V.imp.push(t); V.ultimaImportacion = b;
+      setTimeout(() => {
+        const v = una(V.n++, nombre, { sistema: b.sistema, cpu: b.cpu, ram: b.ram_mb * 2 ** 20, discos: [{ nombre: 'principal', tamano: 20 * GB, ocupa: 6 * GB }], al_arrancar: !!b.al_arrancar, desde: null, red: b.red || 'nat' });
+        V.vms.push(v); t.estado = 'hecho'; t.vm = v.id;
+      }, 1200);
+      return di(202, { id: t.id, estado: 'copiando', tamano: t.tamano });
+    }
     const comprobar = (cpu, ram, disco) => cpu < 1 || cpu > 8 ? 'CPU: entre 1 y 8 (los núcleos del servidor)' : ram < 256 || ram + 1024 > 32768 ? 'RAM: entre 256 MB y 31744 MB (al servidor le queda al menos 1 GB)' : disco !== undefined && (disco < 1 || disco > 402) ? 'Disco: entre 1 GB y 402 GB (deja 10 GB libres)' : '';
     if (ruta === '/api/vms' && m === 'POST') {
       const nombre = String(b.nombre || '').trim();

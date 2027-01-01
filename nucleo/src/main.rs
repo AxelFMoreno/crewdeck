@@ -2,6 +2,8 @@
 //! Licencia AGPL v3. Órdenes: servir, codigo, diagnostico, version.
 
 mod acceso_agente;
+mod hora;
+mod docker_vigilado;
 mod salida;
 mod tls;
 mod portero;
@@ -21,6 +23,10 @@ mod android_apps;
 mod avisos;
 mod emparejar;
 mod archivos;
+mod comprimidos;
+mod estante;
+mod indice;
+mod etiquetas;
 mod smb;
 mod usuarios;
 mod red;
@@ -46,6 +52,7 @@ mod vpn_ws;
 mod vms;
 mod vms_agentes;
 mod vms_crear;
+mod vms_importar;
 mod vms_pantalla;
 mod vms_instantaneas;
 mod vpn;
@@ -74,6 +81,7 @@ mod computadoras;
 mod copias;
 mod personalizacion;
 mod nfs;
+mod remotas;
 mod complementos;
 mod herramientas;
 mod codigo;
@@ -549,4 +557,11 @@ fn diagnostico(c: Config) {
     let s = sistema::resumen();
     linea(true, format!("Sistema: {} · {} · {} GB de RAM", s.so, if s.cpu.nucleos > 0 { format!("{} núcleos", s.cpu.nucleos) } else { "CPU sin dato".into() }, s.ram.total / 1_073_741_824));
     if fallos > 0 { std::process::exit(1) }
+}
+
+/// La ruta del propio binario. Tras actualizarlo (instalar otro encima) Linux la da como «… (deleted)»: se usa la
+/// ruta de siempre, que ya tiene el binario nuevo (si no, systemd-run y compañía fallan hasta reiniciar el servicio).
+pub(crate) fn ejecutable() -> std::io::Result<std::path::PathBuf> {
+    let p = std::env::current_exe()?;
+    Ok(match p.to_str().and_then(|s| s.strip_suffix(" (deleted)")) { Some(s) => std::path::PathBuf::from(s), None => p })
 }

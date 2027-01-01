@@ -573,6 +573,68 @@ pub(crate) async fn borrar_repo_remoto(e: &Estado, r: &RepoRemoto) -> Result<(),
     }
 }
 
+// ---------- Repositorios que ya hay en Forgejo (2026-12-31) ----------
+
+/// GET /api/forgejo/repos: todos los repositorios de Forgejo (la cuenta de Crewdeck es administradora y los ve todos),
+/// los más recientes primero, con el id del repositorio local si ya se trabaja en él aquí.
+pub async fn repos(State(e): State<Estado>, h: HeaderMap) -> R<Json<Value>> {
+    admin(&e, &h)?;
+    let (b, t) = listo(&e)?;
+    let mut todos: Vec<Value> = vec![];
+    for pagina in 1..=20 {
+        let (c, r) = api_forgejo(&b, "GET", &format!("/api/v1/repos/search?limit=50&page={pagina}&sort=updated&order=desc"), Some(&t), None).await.map_err(|m| error(StatusCode::BAD_GATEWAY, &m))?;
+        if c != 200 {
+            return Err(error(StatusCode::BAD_GATEWAY, &format!("Forgejo respondió {c}: {}", msg(&r))));
+        }
+        let datos = r["data"].as_array().cloned().unwrap_or_default();
+        let n = datos.len();
+        todos.extend(datos);
+        if n < 50 {
+            break;
+        }
+    }
+    let locales = e.0.datos.repos();
+    let v: Vec<Value> = todos
+        .iter()
+        .filter_map(|r| {
+            let ruta = r["full_name"].as_str()?;
+            let url = format!("{b}/{ruta}.git");
+            let local = locales.iter().find(|x| x.url.as_deref() == Some(url.as_str())).map(|x| x.id);
+            Some(json!({
+                "ruta": ruta, "nombre": r["name"], "dueno": r["owner"]["login"], "privado": r["private"], "vacio": r["empty"],
+                "descripcion": r["description"], "actualizado": r["updated_at"], "local": local, "sugerido": nombre_local(r["name"].as_str().unwrap_or("")),
+            }))
+        })
+        .collect();
+    Ok(Json(json!({ "repos": v })))
+}
+
+/// Nombre local para un repositorio de Forgejo: minúsculas, números, guion o guion bajo (hasta 40).
+pub(crate) fn nombre_local(n: &str) -> String {
+    let s: String = n.to_lowercase().chars().map(|c| if c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_' { c } else { '-' }).collect();
+    s.trim_start_matches(['-', '_']).chars().take(40).collect()
+}
+
+/// Para «Trabajar aquí»: comprueba que `dueño/repo` existe en Forgejo y da (dirección, usuario, token de git, nombre).
+pub(crate) async fn para_clonar(e: &Estado, ruta: &str) -> Result<(String, String, String, String), (StatusCode, String)> {
+    let valida = |r: &str| r.split('/').count() == 2 && r.split('/').all(|x| !x.is_empty() && x.len() <= 100 && x.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)) && !x.starts_with('.'));
+    if !valida(ruta) {
+        return Err((StatusCode::BAD_REQUEST, "Repositorio no válido (dueño/nombre)".into()));
+    }
+    let (b, t) = listo(e).map_err(|x| (x.0, x.1))?;
+    let (c, r) = api_forgejo(&b, "GET", &format!("/api/v1/repos/{ruta}"), Some(&t), None).await.map_err(|m| (StatusCode::BAD_GATEWAY, m))?;
+    if c == 404 {
+        return Err((StatusCode::NOT_FOUND, format!("En Forgejo no hay ningún repositorio «{ruta}»")));
+    }
+    if c != 200 {
+        return Err((StatusCode::BAD_GATEWAY, format!("Forgejo respondió {c}: {}", msg(&r))));
+    }
+    // Lo que diga Forgejo pasa por la misma regla que lo pedido (va dentro de la dirección para clonar).
+    let completo = r["full_name"].as_str().filter(|x| valida(x)).unwrap_or(ruta).to_string();
+    let git = token(&e.0.config.datos, TOKEN_GIT).unwrap_or(t);
+    Ok((format!("{b}/{completo}.git"), SERVICIO.to_string(), git, nombre_local(r["name"].as_str().unwrap_or(""))))
+}
+
 /// «dueño/nombre» para los mensajes.
 impl RepoRemoto {
     pub(crate) fn ruta(&self) -> String {
@@ -583,6 +645,15 @@ impl RepoRemoto {
 #[cfg(test)]
 mod pruebas {
     use super::*;
+
+    #[test]
+    fn nombres_locales() {
+        assert_eq!(nombre_local("HomeCast"), "homecast");
+        assert_eq!(nombre_local("home-media-server"), "home-media-server");
+        assert_eq!(nombre_local("mi.repo_2"), "mi-repo_2");
+        assert_eq!(nombre_local("-_raro"), "raro");
+        assert_eq!(nombre_local(&"x".repeat(60)).len(), 40);
+    }
 
     #[test]
     fn validaciones() {

@@ -43,6 +43,21 @@ const ok = (c, t) => { if (!c) fallos++; console.log((c ? '  bien · ' : '  MAL 
   await p.click('[data-seg=blindado-confirmar]'); await identidad(p);
   await p.waitForSelector('#seg-chip .chip.bien'); ok(true, 'activado tras confirmar la contraseña');
 
+  console.log('-- cuotas por agente en la bóveda');
+  await p.waitForSelector('#seg-cuotas');
+  ok(/Sin cuotas/.test(await p.textContent('#aj-seg-c')) && /se creó antes de las cuotas/.test(await p.textContent('#aj-seg-c')), 'bóveda de antes: «Sin cuotas» y explica que para los agentes un momento');
+  await p.fill('#seg-cuotas [name=mb]', '500'); await p.click('#seg-cuotas [type=submit]');
+  ok(/de 0 a 100/.test(await p.textContent('#seg-cuotas .error')), 'no deja más de 100 MB');
+  await p.fill('#seg-cuotas [name=mb]', '10'); await p.click('#seg-cuotas [type=submit]'); await identidad(p);
+  await p.waitForSelector('.seg-cuotas li');
+  ok((await p.locator('.seg-cuotas li').count()) === 2 && /10 MB por agente/.test(await p.textContent('#aj-seg-c')), 'activadas: 10 MB por agente y el uso de cada cuenta');
+  ok((await p.locator('.seg-cuota-barra.llena').count()) === 1, 'la cuenta casi llena sale en rojo');
+  await p.locator('#seg-cuotas').scrollIntoViewIfNeeded(); await foto(p, '02b-cuotas');
+  const [cm, pm] = await nueva(U, { ...devices['iPhone 13'] });
+  await pm.goto(U + '/#/ajustes/seguridad'); await pm.waitForSelector('.seg-cuotas li');
+  await pm.locator('.seg-cuotas').scrollIntoViewIfNeeded(); await foto(pm, '02c-cuotas-movil');
+  await cm.close();
+
   console.log('-- activar el TPM');
   await p.click('[data-seg=tpm-on]');
   ok((await p.locator('#aj-seg-c .seg-aviso p').count()) === 6, 'la caja de activación enseña el aviso entero (6 líneas)');

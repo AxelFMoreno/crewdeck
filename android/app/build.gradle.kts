@@ -10,8 +10,8 @@ android {
         applicationId = "app.crewdeck"
         minSdk = 28
         targetSdk = 36
-        versionCode = 14
-        versionName = "1.0.0"
+        versionCode = 15
+        versionName = "1.1.0"
         // El motor de apps (PRoot): teléfonos de 64 bits y emulador.
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
         externalNativeBuild { cmake { targets += listOf("proot", "proot-loader") } }
@@ -38,4 +38,7 @@ tasks.named("preBuild") { dependsOn(copiarIdiomas) }
 dependencies {
     // WireGuard oficial (Apache-2.0): VpnService y wireguard-go dentro. Versión fijada.
     implementation("com.wireguard.android:tunnel:1.0.20230706")
+    // Escanear el QR de vinculación dentro de la app (ZXing, Apache-2.0; sin Google Play). Versión fijada.
+    implementation("com.journeyapps:zxing-android-embedded:4.3.0")
+    implementation("androidx.core:core:1.13.1")
 }

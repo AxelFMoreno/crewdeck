@@ -29,6 +29,9 @@ fn dir_iso() -> String {
 fn dir_discos() -> String {
     format!("{IMAGENES}/crewdeck/discos")
 }
+pub(crate) fn dir_discos_raiz() -> String {
+    dir_discos()
+}
 fn entrada(datos: &Ruta) -> PathBuf {
     datos.join("vms-entrada")
 }
@@ -101,10 +104,19 @@ pub(crate) fn xml_red(casa: Option<&str>, modelo: &str) -> String {
 /// instalador los ve sin controladores) y, si está, el CD de virtio-win como segunda unidad para las herramientas.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn xml(nombre: &str, uuid: &str, sistema: &str, cpu: u32, ram_mb: u64, disco: &str, iso: Option<&str>, kvm: bool, casa: Option<&str>, controladores: Option<&str>) -> String {
+    xml_con_arranque(nombre, uuid, sistema, cpu, ram_mb, disco, iso, kvm, casa, controladores, false)
+}
+
+/// Igual, y `uefi` para Linux u otros que arrancan con UEFI (discos importados): sin arranque seguro, que muchos
+/// sistemas instalados en otra máquina no traen firmado. Windows siempre va con UEFI y arranque seguro.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn xml_con_arranque(nombre: &str, uuid: &str, sistema: &str, cpu: u32, ram_mb: u64, disco: &str, iso: Option<&str>, kvm: bool, casa: Option<&str>, controladores: Option<&str>, uefi: bool) -> String {
     let win = sistema == "windows";
     let cd = iso.map(|i| format!("<source file='{}'/>", xml_esc(i))).unwrap_or_default();
     let os = if win {
         "<os firmware='efi'><type arch='x86_64' machine='q35'>hvm</type><firmware><feature enabled='yes' name='secure-boot'/><feature enabled='yes' name='enrolled-keys'/></firmware><loader secure='yes'/><boot dev='hd'/><boot dev='cdrom'/></os>".to_string()
+    } else if uefi {
+        "<os firmware='efi'><type arch='x86_64' machine='q35'>hvm</type><firmware><feature enabled='no' name='secure-boot'/></firmware><boot dev='hd'/><boot dev='cdrom'/></os>".to_string()
     } else {
         "<os><type arch='x86_64' machine='q35'>hvm</type><boot dev='hd'/><boot dev='cdrom'/></os>".to_string()
     };
@@ -194,6 +206,10 @@ fn controladores() -> Option<String> {
     let mut v: Vec<String> = std::fs::read_dir(dir_iso()).ok()?.flatten().filter_map(|e| e.file_name().into_string().ok()).filter(|n| n.starts_with("virtio-win") && nombre_iso_valido(n)).collect();
     v.sort();
     v.pop().and_then(|n| ruta_iso(&n).ok())
+}
+
+pub(crate) fn uuid_nuevo_raiz() -> Result<String, String> {
+    uuid_nuevo()
 }
 
 fn uuid_nuevo() -> Result<String, String> {

@@ -525,6 +525,13 @@ async fn turno(e: &Estado, sala: i64, agente: i64) {
     let al_paso = {
         let e = e.clone();
         move |p: &str| {
+            // La lista de tareas del agente no es un paso: va aparte y no cambia «qué está haciendo».
+            if let Some(t) = p.strip_prefix(crate::motores::MARCA_TAREAS) {
+                if let Ok(t) = serde_json::from_str::<Value>(t) {
+                    e.0.chat.emitir(sala, "proceso", &json!({ "agente": agente, "tareas": t }));
+                }
+                return;
+            }
             bloquear(&e.0.chat.pensando).insert(agente, (sala, p.to_string()));
             e.0.chat.emitir(sala, "proceso", &json!({ "agente": agente, "paso": p }));
         }
@@ -547,7 +554,7 @@ async fn turno(e: &Estado, sala: i64, agente: i64) {
             if let Some(s) = &t.sesion {
                 let _ = e.0.datos.c().execute("UPDATE sala_agente SET sesion=?3 WHERE sala=?1 AND agente=?2", params![sala, agente, s]);
             }
-            e.0.datos.anotar_respuesta(agente, t.coste_usd, t.duracion_ms, t.error, t.tokens);
+            e.0.datos.anotar_respuesta(agente, t.coste_usd, t.duracion_ms, t.error, t.tokens, Some(sala), &ag::eleccion(agente).0);
             guardar_consumo(e, agente, &a.tipo, &t);
             emitir_estado(e, sala);
             crate::avisos::tras_turno(e, agente, &a.nombre, if t.error { crate::avisos::limite_en_error(&t.texto) } else { None });
@@ -1009,8 +1016,9 @@ pub async fn ver_adjunto(State(e): State<Estado>, h: HeaderMap, Path(id): Path<S
     acceso(&e, &h, sala)?;
     let (nombre, tipo): (String, String) = e.0.datos.c().query_row("SELECT nombre,tipo FROM adjuntos WHERE id=?1", [&id], |r| Ok((r.get(0)?, r.get(1)?))).optional().ok().flatten().ok_or_else(|| error(StatusCode::NOT_FOUND, "Ese archivo no existe"))?;
     let datos = tokio::fs::read(e.0.config.datos.join("adjuntos").join(&id)).await.map_err(|_| error(StatusCode::NOT_FOUND, "Falta el archivo (¿no se importó todavía?)"))?;
-    // Siempre como descarga (salvo imágenes), para que un HTML adjunto no se ejecute en el origen de Crewdeck.
-    let en_linea = tipo.starts_with("image/") && tipo != "image/svg+xml";
+    // Siempre como descarga (salvo imágenes, vídeo y audio, que el chat reproduce en el mensaje), para que un HTML
+    // adjunto no se ejecute en el origen de Crewdeck. Los documentos los abre el visor del chat leyéndolos con fetch.
+    let en_linea = (tipo.starts_with("image/") && tipo != "image/svg+xml") || tipo.starts_with("video/") || tipo.starts_with("audio/");
     let disp = format!("{}; filename*=UTF-8''{}", if en_linea { "inline" } else { "attachment" }, codificar(&nombre));
     Ok((
         [(header::CONTENT_TYPE, if en_linea { tipo } else { "application/octet-stream".into() }), (header::CONTENT_DISPOSITION, disp), (header::X_CONTENT_TYPE_OPTIONS, "nosniff".into())],

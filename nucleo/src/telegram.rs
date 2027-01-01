@@ -171,7 +171,27 @@ pub fn avisar_aprobacion(e: &Estado, a: &Value) {
         return;
     }
     let id = a["id"].as_i64().unwrap_or(0);
-    let comandos: Vec<String> = a["comandos"].as_array().into_iter().flatten().filter_map(|x| x.as_str()).map(|c| format!("  $ {c}")).collect();
+    let crudos: Vec<&str> = a["comandos"].as_array().into_iter().flatten().filter_map(|x| x.as_str()).collect();
+    let comandos: Vec<String> = crudos
+        .iter()
+        .map(|c| {
+            let ps = pasos(c);
+            if ps.len() < 2 {
+                return format!("  $ {c}");
+            }
+            ps.iter().enumerate().map(|(i, (op, t))| if i == 0 { format!("  $ {t}") } else { format!("      {op} {t}") }).collect::<Vec<_>>().join("\n")
+        })
+        .collect();
+    let mut progs: Vec<String> = vec![];
+    for c in &crudos {
+        for (_, t) in pasos(c) {
+            if let Some(p) = programa(&t) {
+                if !progs.contains(&p) {
+                    progs.push(p);
+                }
+            }
+        }
+    }
     let peligros: Vec<&str> = a["peligros"].as_array().into_iter().flatten().filter_map(|x| x.as_str()).collect();
     let mut texto = format!(
         "{} pide comandos en {}\nMotivo: {}\n\n{}",
@@ -180,6 +200,9 @@ pub fn avisar_aprobacion(e: &Estado, a: &Value) {
         a["motivo"].as_str().unwrap_or(""),
         comandos.join("\n")
     );
+    if !progs.is_empty() {
+        texto.push_str(&format!("\n\n{}: {}", if progs.len() == 1 { "Programa" } else { "Programas" }, progs.join(", ")));
+    }
     if a["origen"]["tipo"] == "agente" {
         texto.push_str(&format!("\n\nOjo: lo pide a raíz de un mensaje del agente {}, no tuyo.", a["origen"]["nombre"].as_str().unwrap_or("?")));
     }
@@ -201,6 +224,98 @@ pub fn avisar_aprobacion(e: &Estado, a: &Value) {
             }
         }
     });
+}
+
+/// Parte un comando de shell en pasos (&&, ||, ;, | o salto de línea fuera de comillas y de paréntesis): (operador que
+/// lo une al anterior, paso). Mismo criterio que `cmdPasos` en la web.
+pub(crate) fn pasos(c: &str) -> Vec<(String, String)> {
+    let ch: Vec<char> = c.chars().collect();
+    let (mut v, mut cur, mut op) = (vec![], String::new(), String::new());
+    let (mut q, mut esc, mut prof) = (None::<char>, false, 0u32);
+    let mut i = 0;
+    while i < ch.len() {
+        let x = ch[i];
+        i += 1;
+        if esc {
+            cur.push(x);
+            esc = false;
+            continue;
+        }
+        if x == '\\' && q != Some('\'') {
+            cur.push(x);
+            esc = true;
+            continue;
+        }
+        if let Some(qq) = q {
+            cur.push(x);
+            if x == qq {
+                q = None;
+            }
+            continue;
+        }
+        if matches!(x, '\'' | '"' | '`') {
+            q = Some(x);
+            cur.push(x);
+            continue;
+        }
+        if x == '(' {
+            prof += 1;
+        } else if x == ')' && prof > 0 {
+            prof -= 1;
+        }
+        if prof == 0 {
+            let sig = ch.get(i).copied();
+            let sep = match (x, sig) {
+                ('&', Some('&')) => Some("&&"),
+                ('|', Some('|')) => Some("||"),
+                (';', _) | ('\n', _) => Some(";"),
+                ('|', _) => Some("|"),
+                _ => None,
+            };
+            if let Some(s) = sep {
+                if s.len() == 2 {
+                    i += 1;
+                }
+                if !cur.trim().is_empty() {
+                    v.push((op.clone(), cur.trim().to_string()));
+                }
+                op = s.to_string();
+                cur.clear();
+                continue;
+            }
+        }
+        cur.push(x);
+    }
+    if !cur.trim().is_empty() {
+        v.push((op, cur.trim().to_string()));
+    }
+    v
+}
+
+/// El programa que ejecuta un paso, sin `sudo`, `env`, variables ni palabras del shell.
+pub(crate) fn programa(t: &str) -> Option<String> {
+    const ANTES: &[&str] = &["sudo", "env", "nohup", "nice", "time", "exec", "command", "doas"];
+    const CLAVE: &[&str] = &["if", "then", "else", "elif", "fi", "for", "while", "until", "do", "done", "case", "esac", "!", "{", "}", "in"];
+    let w: Vec<&str> = t.trim_start_matches(|c: char| c == '(' || c == '{' || c.is_whitespace()).split_whitespace().collect();
+    let (mut i, mut tras) = (0, false);
+    while i < w.len() {
+        let x = w[i];
+        let base = x.rsplit('/').next().unwrap_or(x);
+        let asigna = x.split_once('=').is_some_and(|(k, _)| !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !k.starts_with(|c: char| c.is_ascii_digit()));
+        if asigna || ANTES.contains(&base) || CLAVE.contains(&x) {
+            tras |= ANTES.contains(&base);
+            i += 1;
+            continue;
+        }
+        if tras && x.starts_with('-') {
+            i += if matches!(x, "-u" | "-g" | "-n" | "-C" | "-D" | "-p" | "-T") { 2 } else { 1 };
+            continue;
+        }
+        break;
+    }
+    let p = w.get(i)?.trim_start_matches(['"', '\'', '(']).trim_end_matches(['"', '\'', ')', ';']);
+    let p = p.rsplit('/').next().unwrap_or(p);
+    (!p.is_empty() && !CLAVE.contains(&p) && p.chars().all(|c| c.is_alphanumeric() || "_.+-".contains(c))).then(|| p.to_string())
 }
 
 // ---------- Bucle de lectura (getUpdates) ----------
@@ -597,6 +712,22 @@ pub async fn desvincular_otro(State(e): State<Estado>, h: HeaderMap, axum::extra
 #[cfg(test)]
 mod pruebas {
     use super::*;
+
+    #[test]
+    fn comandos_en_pasos() {
+        let v = |c: &str| pasos(c).into_iter().map(|(o, t)| format!("{o}|{t}")).collect::<Vec<_>>();
+        assert_eq!(v("apt update && apt install -y jq"), ["|apt update", "&&|apt install -y jq"]);
+        assert_eq!(v(r#"docker ps --format "{{.Names}} | x" | grep web; echo fin"#), [r#"|docker ps --format "{{.Names}} | x""#, "||grep web", ";|echo fin"]);
+        assert_eq!(v("echo $(date; uptime) >> /tmp/x"), ["|echo $(date; uptime) >> /tmp/x"]);
+        assert_eq!(v("ls 2>&1 | head -3 || true"), ["|ls 2>&1", "||head -3", "|||true"]);
+        assert_eq!(v("uptime"), ["|uptime"]);
+        let p = |t: &str| programa(t);
+        assert_eq!(p("sudo -u www-data php artisan migrate").as_deref(), Some("php"));
+        assert_eq!(p(r#"FOO=1 /usr/bin/env python3 -c "x""#).as_deref(), Some("python3"));
+        assert_eq!(p("nice -n 10 /usr/local/bin/restic backup").as_deref(), Some("restic"));
+        assert_eq!(p("if true").as_deref(), Some("true"));
+        assert_eq!(p("then").as_deref(), None);
+    }
 
     #[test]
     fn ids_de_telegram() {

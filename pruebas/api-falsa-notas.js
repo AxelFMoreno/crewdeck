@@ -22,7 +22,10 @@ module.exports = function crearNotas({ json, error, opcion, usuarios }) {
   }
 
   const extracto = (c) => {
-    const t = c.split('\n').map((l) => l.replace(/^[#>\-* ]+/, '')).filter((l) => l.trim()).join(' ');
+    const t = c.split('\n').map((l) => l.trim()).filter((l) => !/^\|[\s|:-]+$/.test(l))
+      .map((l) => l.replace(/^[#>\-*+ ]+/, '').replace(/^\[[ xX]\] /, '').replace(/!\[[^\]]*\]\([^)]*\)/g, '').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+        .replace(/\*\*|__|`|~~/g, '').split('|').map((x) => x.trim()).filter(Boolean).join(' · '))
+      .filter((l) => l.trim()).join(' ');
     return t.length > 160 ? t.slice(0, 160) + '…' : t;
   };
   const puedeEditar = (n, u) => n.dueno === u.id || (n.compartida && u.rol === 'administrador');
@@ -89,7 +92,41 @@ module.exports = function crearNotas({ json, error, opcion, usuarios }) {
     ].forEach(([d, hh, mm, tipo, texto, enlace]) => { const s = h(d, hh, mm); if (yaPaso(s)) anotar(tipo, texto, enlace, s); else anotar(tipo, texto, enlace, t - 60); });
   }
 
+  const IMAGENES = new Map();   // nombre → Buffer (imágenes de las notas, 31-dic)
   async function apiNotas(req, res, ruta, m, cuerpo, yo) {
+    if (ruta === '/api/notas/importar' || ruta.startsWith('/api/notas/imagenes')) {
+      if (!yo) return error(res, 401, 'Inicia sesión.'), true;
+      sembrar();
+      const guardarImg = (nombre, b64) => {
+        const b = Buffer.from(String(b64 || ''), 'base64');
+        if (!(b[0] === 0x89 && b[1] === 0x50) && !(b[0] === 0xff && b[1] === 0xd8)) throw new Error('Solo se admiten imágenes JPEG, PNG o WebP');
+        const n = /^[a-z0-9][a-z0-9-]{0,99}\.(png|jpe?g|webp)$/.test(nombre) ? nombre : (String(nombre).toLowerCase().replace(/\.[^.]*$/, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'imagen') + '.png';
+        IMAGENES.set(n, b); return n;
+      };
+      const mg = /^\/api\/notas\/imagenes\/([^/]+)$/.exec(ruta);
+      if (mg && m === 'GET') {
+        const b = IMAGENES.get(decodeURIComponent(mg[1]));
+        if (!b) return error(res, 404, 'No hay imagen'), true;
+        res.writeHead(200, { 'Content-Type': b[0] === 0x89 ? 'image/png' : 'image/jpeg' }); res.end(b); return true;
+      }
+      if (ruta === '/api/notas/imagenes' && m === 'POST') {
+        try { const n = guardarImg((cuerpo || {}).nombre || 'imagen', (cuerpo || {}).datos); return json(res, 200, { nombre: n, markdown: `![${n.replace(/\.[^.]*$/, '').replace(/-/g, ' ')}](imagenes/${n})` }), true; } catch (e) { return error(res, 400, e.message), true; }
+      }
+      if (ruta === '/api/notas/importar' && m === 'POST') {
+        const p = cuerpo || {};
+        if (!Array.isArray(p.notas) || !p.notas.length) return error(res, 400, 'El archivo no trae notas'), true;
+        let imagenes = 0, creadas = 0, omitidas = 0; const avisos = [];
+        for (const i of p.imagenes || []) { try { guardarImg(i.nombre, i.datos); imagenes++; } catch (e) { avisos.push(`${i.nombre}: ${e.message}`); } }
+        for (const x of p.notas) {
+          const [l, mal] = limpiar(x);
+          if (mal) { avisos.push(`${x.titulo}: ${mal}`); continue; }
+          if (notas.some((n) => n.dueno === yo.id && n.titulo === l.titulo && n.carpeta === l.carpeta)) { omitidas++; continue; }
+          nueva({ ...l, etiquetas: l.etiquetas.map((e) => e.toLowerCase()), compartida: !!p.compartida, dueno: yo.id, autor: yo.usuario, creada: x.creada || undefined }); creadas++;
+        }
+        return json(res, 200, { creadas, omitidas, imagenes, avisos }), true;
+      }
+      return error(res, 405, 'Método no permitido'), true;
+    }
     const enNotas = ruta === '/api/notas' || /^\/api\/notas\/[^/]+$/.test(ruta);
     const enBit = ruta === '/api/bitacora' || ruta.startsWith('/api/bitacora/');
     if (!enNotas && !enBit) return false;
@@ -130,16 +167,25 @@ module.exports = function crearNotas({ json, error, opcion, usuarios }) {
 
     if (ruta === '/api/notas') {
       if (m === 'GET') {
-        const texto = (q.get('q') || '').trim().toLowerCase();
+        const plano = (x) => String(x).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+        const palabras = plano(q.get('q') || '').split(/\s+/).filter(Boolean);
         const carpeta = q.get('carpeta') || '', etiqueta = (q.get('etiqueta') || '').toLowerCase();
         const mias = notas.filter((n) => visible(n, yo));
-        const l = mias.filter((n) => (!texto || n.titulo.toLowerCase().includes(texto) || n.cuerpo.toLowerCase().includes(texto))
+        const l = mias.filter((n) => palabras.every((w) => plano(n.titulo).includes(w) || plano(n.cuerpo).includes(w))
           && (!carpeta || n.carpeta === carpeta || n.carpeta.startsWith(carpeta + '/'))
           && (!etiqueta || n.etiquetas.some((e) => e.toLowerCase() === etiqueta)))
           .sort((a, b) => b.cambiada - a.cambiada || b.id - a.id);
         const carpetas = [...new Set(mias.map((n) => n.carpeta).filter(Boolean))].sort();
         const etiquetas = [...new Set(mias.flatMap((n) => n.etiquetas))].sort();
-        return json(res, 200, { notas: l.map((n) => vista(n, yo, false)), carpetas, etiquetas }), true;
+        const cuentas = {};
+        for (const n of mias) cuentas[n.carpeta] = (cuentas[n.carpeta] || 0) + 1;
+        const conFrag = (n) => {
+          const v = vista(n, yo, false);
+          const i = palabras.length ? plano(n.cuerpo).indexOf(palabras[0]) : -1;
+          if (i >= 0) v.fragmento = (i > 50 ? '…' : '') + n.cuerpo.slice(Math.max(0, i - 50), i + 110).replace(/\s+/g, ' ').trim() + (i + 110 < n.cuerpo.length ? '…' : '');
+          return v;
+        };
+        return json(res, 200, { notas: l.map(conFrag), carpetas, etiquetas, cuentas, total: mias.length }), true;
       }
       if (m === 'POST') {
         const [l, mal] = limpiar(cuerpo || {});

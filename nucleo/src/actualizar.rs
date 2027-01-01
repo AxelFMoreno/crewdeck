@@ -358,7 +358,7 @@ pub fn atender_root(accion: &str, a: &Value) -> Result<Value, String> {
                 return Ok(estado_root());
             }
             let v = format!("{x}.{y}.{z}");
-            let yo = std::env::current_exe().map_err(|e| e.to_string())?;
+            let yo = crate::ejecutable().map_err(|e| e.to_string())?;
             escribir_estado(&json!({ "fase": "bajando", "version": v }));
             crate::guardia::registrar_unidad(UNIDAD);
             let mut args: Vec<String> = vec![format!("--unit={UNIDAD}"), "--collect".into(), "--quiet".into(), "--description=Crewdeck: actualizar".into(), "-p".into(), "RuntimeMaxSec=1800".into(), "-p".into(), "LimitCORE=0".into()];

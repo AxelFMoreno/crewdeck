@@ -175,8 +175,17 @@ async function nubes() {
     poner(f, 'direccion', 'http://127.0.0.1:53682/?state=x&code=malo');
     clic(w, `${DLG} [data-nu-o=terminar]`);
     await hasta(() => /no dio permiso/.test(texto(w, `${DLG} .error`)), 'la cuenta no dio permiso');
+    ok(hay(w, `${DLG} details.nu-cliente`) && !$(w, `${DLG} details.nu-cliente`).open && f.elements.cliente_secreto.type === 'password', 'Drive: «Usar mi propio ID de cliente», plegado y con el secreto oculto');
+    poner(f, 'cliente_id', 'mi-id-sin-dominio');
+    clic(w, `${DLG} [data-nu-o=empezar]`);
+    await hasta(() => /termina en \.apps\.googleusercontent\.com/.test(texto(w, `${DLG} .error`)), 'ID de cliente mal escrito: lo explica');
+    poner(f, 'cliente_id', '123456-abc.apps.googleusercontent.com');
+    clic(w, `${DLG} [data-nu-o=empezar]`);
+    await hasta(() => /Falta el secreto/.test(texto(w, `${DLG} .error`)), 'sin el secreto: lo pide');
+    poner(f, 'cliente_secreto', 'GOCSPX-secreto-de-prueba');
     clic(w, `${DLG} [data-nu-o=empezar]`);
     await hasta(() => $(w, `${DLG} .nu-o-enlace a`), 'empezar otra vez');
+    ok(/client_id=123456-abc\.apps\.googleusercontent\.com/.test($(w, `${DLG} .nu-o-enlace a`).href), 'el enlace usa el ID de cliente propio');
     poner(f, 'direccion', 'http://127.0.0.1:53682/?state=x&code=bueno');
     clic(w, `${DLG} [data-nu-o=terminar]`);
     await hasta(() => !$(w, `${DLG} .nu-o-listo`).hidden, '«Cuenta conectada»');

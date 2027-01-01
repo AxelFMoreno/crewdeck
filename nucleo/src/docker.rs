@@ -295,7 +295,10 @@ pub(crate) async fn servir_icono(e: &Estado, url: &str, solo_publicas: bool) -> 
 pub(crate) async fn datos_para_acceso(e: &Estado, id: &str) -> R<(String, String, Vec<u16>, Option<String>)> {
     hay_docker()?;
     let c = contenedor(id).await?;
-    let v = vista_contenedor(&c);
+    let mut v = vista_contenedor(&c);
+    if red_del_equipo(&c) {
+        completar_puertos(&c, &mut v, &escuchas().await);
+    }
     let nombre = v["nombre"].as_str().unwrap_or("").to_string();
     let mostrar = v["servicio"].as_str().or(v["proyecto"].as_str()).unwrap_or(&nombre).to_string();
     let mut puertos: Vec<u16> = v["puertos"]
@@ -329,6 +332,59 @@ pub(crate) async fn puertos_publicados() -> HashMap<u16, String> {
     m
 }
 
+/// Contenedores con la red del equipo (`network_mode: host`): Docker no sabe qué puertos usan. Se buscan los
+/// puertos TCP en escucha (del ayudante, que puede ver los procesos) cuyo proceso es de ese contenedor: los procesos
+/// de un contenedor son los de su grupo de control (`/proc/<pid>/cgroup` → `cgroup.procs`).
+fn pids_del_contenedor(c: &Value) -> std::collections::HashSet<u32> {
+    let mut v = std::collections::HashSet::new();
+    let Some(pid) = c["State"]["Pid"].as_u64().filter(|p| *p > 0) else { return v };
+    v.insert(pid as u32);
+    let grupo = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).unwrap_or_default();
+    if let Some(ruta) = grupo.lines().find_map(|l| l.strip_prefix("0::")) {
+        let procs = std::fs::read_to_string(format!("/sys/fs/cgroup{}/cgroup.procs", ruta.trim())).unwrap_or_default();
+        v.extend(procs.lines().filter_map(|x| x.trim().parse::<u32>().ok()));
+    }
+    v
+}
+
+fn red_del_equipo(c: &Value) -> bool {
+    c["HostConfig"]["NetworkMode"].as_str() == Some("host")
+}
+
+/// Puertos en escucha del equipo con sus procesos (vacío si el ayudante no responde).
+async fn escuchas() -> Vec<Value> {
+    crate::ayudante::pedir("puertos", json!({}), std::time::Duration::from_secs(10)).await.ok().and_then(|v| v.as_array().cloned()).unwrap_or_default()
+}
+
+/// Añade a la vista de un contenedor con red del equipo sus puertos TCP en escucha (`"red_equipo": true`).
+fn completar_puertos(c: &Value, v: &mut Value, escuchas: &[Value]) {
+    if !red_del_equipo(c) || c["State"]["Running"] != true {
+        return;
+    }
+    let pids = pids_del_contenedor(c);
+    let mut vistos = std::collections::BTreeMap::new();
+    for e in escuchas.iter().filter(|e| e["proto"] == "tcp") {
+        let suyo = e["pids"].as_array().into_iter().flatten().filter_map(|p| p.as_u64()).any(|p| pids.contains(&(p as u32)));
+        if let (true, Some(n)) = (suyo, e["puerto"].as_u64()) {
+            let dir = e["direccion"].as_str().unwrap_or("").to_string();
+            // Uno por puerto; si escucha en todas las direcciones y además en una concreta, gana «todas».
+            let todas = dir == "0.0.0.0" || dir == "*" || dir == "::";
+            let ent = vistos.entry(n).or_insert((dir.clone(), todas));
+            if todas && !ent.1 {
+                *ent = (dir, true);
+            }
+        }
+    }
+    let l = vistos.into_iter().map(|(n, (dir, todas))| {
+        let ip = if todas { "0.0.0.0".to_string() } else { dir };
+        json!({ "interno": format!("{n}/tcp"), "ip": ip, "publico": n.to_string(), "red_equipo": true })
+    });
+    if let Some(a) = v["puertos"].as_array_mut() {
+        a.extend(l);
+    }
+    v["red_equipo"] = json!(true);
+}
+
 async fn todos() -> Result<Vec<Value>, String> {
     let ids: Vec<String> = docker(&["ps", "-aq", "--no-trunc"]).await?.lines().map(String::from).collect();
     Ok(inspeccionar(&ids).await)
@@ -337,8 +393,9 @@ async fn todos() -> Result<Vec<Value>, String> {
 pub async fn contenedores(State(e): State<Estado>, h: HeaderMap) -> R<Json<Value>> {
     admin(&e, &h)?;
     hay_docker()?;
-    let v = todos().await.map_err(|m| error(StatusCode::BAD_GATEWAY, &m))?;
-    let mut v: Vec<Value> = v.iter().map(vista_contenedor).collect();
+    let crudos = todos().await.map_err(|m| error(StatusCode::BAD_GATEWAY, &m))?;
+    let es = if crudos.iter().any(red_del_equipo) { escuchas().await } else { vec![] };
+    let mut v: Vec<Value> = crudos.iter().map(|c| { let mut x = vista_contenedor(c); completar_puertos(c, &mut x, &es); x }).collect();
     iconos_tienda(&e, &mut v, "proyecto");
     v.sort_by(|a, b| (a["proyecto"].as_str().unwrap_or("~"), a["nombre"].as_str()).cmp(&(b["proyecto"].as_str().unwrap_or("~"), b["nombre"].as_str())));
     Ok(Json(json!(v)))
@@ -372,6 +429,9 @@ pub async fn ver(State(e): State<Estado>, h: HeaderMap, Path(id): Path<String>) 
     hay_docker()?;
     let c = contenedor(&id).await?;
     let mut v = vista_contenedor(&c);
+    if red_del_equipo(&c) {
+        completar_puertos(&c, &mut v, &escuchas().await);
+    }
     iconos_tienda(&e, std::slice::from_mut(&mut v), "proyecto");
     v["comando"] = c["Config"]["Cmd"].clone();
     v["variables"] = json!(c["Config"]["Env"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).map(|x| x.split('=').next().unwrap_or("")).collect::<Vec<_>>()).unwrap_or_default());
@@ -865,6 +925,9 @@ pub struct Reautenticar {
     /// El código del portero (TOTP propio del ayudante): ver `portero::conceder`.
     #[serde(default)]
     codigo_portero: String,
+    /// El proyecto monta el socket de Docker: activar antes su Docker vigilado (con el mismo código del portero).
+    #[serde(default)]
+    activar_vigilado: bool,
 }
 
 fn reautenticar_de(b: &[u8]) -> Reautenticar {
@@ -875,6 +938,14 @@ fn reautenticar_de(b: &[u8]) -> Reautenticar {
 /// `delicado`: la web pide la contraseña y vuelve a mandar lo mismo con `mi_contrasena`/`codigo`.
 pub(crate) fn fallo_compose(m: String, codigo: StatusCode) -> Error {
     match crate::portero::rechazo(&m) {
+        // El socket de Docker no se aprueba: lo que se ofrece es activar el Docker vigilado del proyecto.
+        Some(d) if d.iter().any(|x| es_socket(x)) => Error(
+            StatusCode::FORBIDDEN,
+            "Este proyecto monta el socket de Docker. Al confirmar se activa su «Docker vigilado»: sus contenedores reciben un Docker propio, solo para sus propios contenedores, volúmenes y redes".into(),
+            Some(json!({ "pide": "contrasena", "delicado": d, "portero": true, "vigilado": true })),
+        ),
+        // Lo prohibido (no se permite) no se arregla con la contraseña: se cambia el compose.
+        Some(d) if d.iter().all(|x| x.starts_with("no se permite")) => error(StatusCode::FORBIDDEN, &format!("Docker no lo permite: {}", d.join("; "))),
         Some(d) => Error(
             StatusCode::FORBIDDEN,
             format!("Docker necesita tu autorización: {}", d.join("; ")),
@@ -882,6 +953,10 @@ pub(crate) fn fallo_compose(m: String, codigo: StatusCode) -> Error {
         ),
         None => error(codigo, &m),
     }
+}
+
+fn es_socket(x: &str) -> bool {
+    x.contains("socket de Docker") && x.contains("Docker vigilado")
 }
 
 /// Con contraseña: la comprueba el núcleo (y el código), y el ayudante comprueba el código del portero (su propio TOTP)
@@ -1021,7 +1096,7 @@ pub(crate) fn proyecto_valido(n: &str) -> bool {
     nombre_proyecto_valido(n)
 }
 
-fn proyecto_gestionado(e: &Estado, nombre: &str) -> R<std::path::PathBuf> {
+pub(crate) fn proyecto_gestionado(e: &Estado, nombre: &str) -> R<std::path::PathBuf> {
     if !nombre_proyecto_valido(nombre) {
         return Err(error(StatusCode::BAD_REQUEST, "Nombre de proyecto no válido"));
     }
@@ -1166,8 +1241,19 @@ pub async fn accion_proyecto(State(e): State<Estado>, ConnectInfo(dir): ConnectI
     let yo = admin(&e, &h)?;
     hay_compose().await?;
     let d = proyecto_gestionado(&e, &nombre)?;
-    if que == "aplicar" {
-        let b = reautenticar_de(&cuerpo);
+    let b = reautenticar_de(&cuerpo);
+    if que == "aplicar" && b.activar_vigilado && !b.mi_contrasena.is_empty() {
+        // Un solo paso con un solo código: la contraseña se comprueba aquí una vez; el ayudante activa el Docker
+        // vigilado con el código del portero y, para este proyecto, lo da por bueno unos minutos (ver `portero::SEGUIR`).
+        if !crate::portero::proyecto_vigilable(&nombre) {
+            return Err(error(StatusCode::BAD_REQUEST, "El nombre del proyecto no vale para el Docker vigilado (solo minúsculas, números, - y _)"));
+        }
+        crate::api::exigir_reautenticacion(&e, dir.ip(), &yo, &b.mi_contrasena, &b.codigo)?;
+        let delicado = json!([format!("Los contenedores del proyecto {nombre} podrán manejar Docker, solo para sus propios contenedores, volúmenes y redes, con las mismas reglas del portero")]);
+        crate::docker_vigilado::cambiar_ya(&e, &yo, &nombre, true, &b.mi_contrasena, &b.codigo_portero, &delicado).await?;
+        // Lo especial que pida después (red del equipo, dispositivos…) se enseña y se aprueba aparte: el portero solo
+        // aprueba lo que el administrador ha visto. Ese segundo paso no pide otro código (ver `portero::SEGUIR`).
+    } else if que == "aplicar" {
         autorizar(&e, dir.ip(), &yo, &format!("compose:{nombre}"), &b.mi_contrasena, &b.codigo, &b.codigo_portero, "aplicar proyecto").await?;
     }
     let (args, segundos): (&[&str], u64) = match que.as_str() {

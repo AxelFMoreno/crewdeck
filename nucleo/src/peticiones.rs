@@ -828,7 +828,7 @@ const PREFIJOS_TOKEN: &[&str] = &["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "githu
 /// Revisión externa, punto 6: lo que devuelve una orden SSH pasa por aquí antes de llegar al agente (y al historial).
 /// Tapa llaves privadas PEM, `PASSWORD=`/`token:`/`Authorization:`/`usuario:clave@` (como en los registros de Docker),
 /// tokens con prefijo conocido y tokens de bots de Telegram. Devuelve el texto y cuántas cosas tapó.
-fn ocultar_secretos(s: &str) -> (String, usize) {
+pub(crate) fn ocultar_secretos(s: &str) -> (String, usize) {
     let mut out: Vec<String> = vec![];
     let mut n = 0;
     let mut en_llave = false;

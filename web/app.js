@@ -276,6 +276,8 @@
   ];
   // Crewdeck Chat (encargo 52): la misma app en /chat, solo con el chat.
   const APP_CHAT = /^\/chat\/?$/.test(location.pathname);
+  const CJ = { importar: false };   // menú lateral de la app del chat
+  const CHM = { menu: null, volver: null, abierto: 0, suprimir: false, t: 0, x: 0, y: 0 };   // menú de una sala (pulsación larga)
   const INICIO = APP_CHAT ? 'chat' : 'inicio';
   const RUTAS = {};
   NAV.forEach(([g, l]) => l.forEach(([k, i, t, d]) => { RUTAS[k] = { k, i, t, d, g }; }));
@@ -345,17 +347,19 @@
       // El portero de Docker pide además su propio código (un TOTP que solo guarda el ayudante del sistema); la primera
       // vez llega `alta` con el QR para añadirlo a la app de autenticación.
       let portero = !!e0.datos.portero, alta = e0.datos.alta || null;
-      const del = Array.isArray(e0.datos.delicado) ? e0.datos.delicado : [];
+      // El proyecto monta el socket de Docker: confirmar activa su Docker vigilado (con el mismo código) y aplica.
+      let vig = !!e0.datos.vigilado, seguido = false;
+      const del = vig ? [] : Array.isArray(e0.datos.delicado) ? e0.datos.delicado : [];
       document.body.insertAdjacentHTML('beforeend', `<div class="ar-capa id-capa"><div class="ar-dialogo tarjeta" role="dialog" aria-modal="true" aria-labelledby="id-dlg-t">
         <div class="ar-dlg-cab"><h3 id="id-dlg-t">Confirma que eres tú</h3><button type="button" class="ib" data-id-dlg="cerrar" aria-label="Cancelar">${ic('i-cerrar')}</button></div>
-        <form novalidate><p class="desc">${esc(e0.message)}</p>
-          ${del.length ? `<ul class="id-del">${del.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
+        <form novalidate><p class="desc" data-id="desc">${esc(e0.message)}</p>
+          <ul class="id-del" data-id="del"${del.length ? '' : ' hidden'}>${del.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>
           <p class="nota chica">Es la contraseña con la que entras a Crewdeck (no la de un respaldo ni la de una app).</p>
           <input type="text" autocomplete="username" value="${esc((S.yo && S.yo.usuario) || '')}" hidden>
           <label class="campo" data-id="clave">Tu contraseña<input class="input" name="mi_contrasena" type="password" autocomplete="current-password"></label>
           <label class="campo" data-id="codigo">Código de tu app de autenticación<input class="input mono" name="codigo" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]*" maxlength="8"></label>
           <div class="id-alta" data-id="alta" hidden></div>
-          <label class="campo" data-id="portero">Código del portero de Docker<input class="input mono" name="codigo_portero" inputmode="numeric" autocomplete="off" pattern="[0-9]*" maxlength="8"><small class="nota chica" data-id="sin-portero">¿Aún no lo tienes? Déjalo vacío y confirma: te enseñamos el QR para darlo de alta.</small></label>
+          <label class="campo" data-id="portero">Código del portero de Docker<input class="input mono" name="codigo_portero" inputmode="numeric" autocomplete="off" pattern="[0-9]*" maxlength="8"><small class="nota chica" data-id="sin-portero">¿Aún no lo tienes? Déjalo vacío y confirma: te enseñamos el QR para darlo de alta.</small><small class="nota chica" data-id="seguido" hidden>Acabas de usar el código del portero para este proyecto: puedes dejarlo vacío (vale 2 minutos).</small></label>
           <div class="error" role="alert" hidden></div>
           <div class="acciones"><button type="button" class="boton fantasma" data-id-dlg="cerrar">Cancelar</button><button type="submit" class="boton primario">${ic('i-hecho')}Confirmar</button></div></form></div></div>`);
       const capa = document.body.lastElementChild, f = $('form', capa);
@@ -366,7 +370,8 @@
         $('[data-id=portero]', f).hidden = !portero;
         const a = $('[data-id=alta]', f);
         a.hidden = !(portero && alta);
-        $('[data-id=sin-portero]', f).hidden = !!alta;
+        $('[data-id=sin-portero]', f).hidden = !!alta || seguido;
+        $('[data-id=seguido]', f).hidden = !seguido;
         a.innerHTML = portero && alta ? `<p class="nota chica">El portero de Docker usa su propio código (aparte del de tu cuenta). Escanea este QR con tu app de autenticación (o escribe la clave) y pon abajo el código que te dé. Lo más seguro es darlo de alta en la consola del servidor con <code>sudo crewdeck portero-codigo</code>.</p>
           <div class="vp-qr"><img src="data:image/svg+xml;charset=utf-8,${encodeURIComponent(String(alta.qr_svg || ''))}" alt="Código QR del portero de Docker" width="200" height="200"></div>
           <p class="nota chica">Clave: <code class="mono">${esc(String(alta.secreto || ''))}</code></p>` : '';
@@ -396,6 +401,7 @@
         try {
           const extra = vCodigo ? { mi_contrasena: vClave, codigo: vCodigo } : { mi_contrasena: vClave };
           if (vPortero) extra.codigo_portero = vPortero;
+          if (vig) extra.activar_vigilado = true;
           const r = await reintentar(extra);
           cerrar(); resolver(r);
         } catch (e) {
@@ -404,6 +410,15 @@
             // La contraseña ya valió y falta (o falló) el código: se guarda y solo se pide el código.
             if (e.datos && e.datos.pide) { pide = e.datos.pide; clave = pide === 'codigo' ? vClave : ''; } else clave = '';
             if (e.datos && e.datos.portero) { portero = true; alta = e.datos.alta || null; }
+            // Ya se activó el Docker vigilado y ahora pide permisos especiales: se enseñan los nuevos.
+            if (vig && e.datos && e.datos.pide && !e.datos.vigilado && Array.isArray(e.datos.delicado)) {
+              vig = false; seguido = !!vPortero;
+              $('[data-id=desc]', f).textContent = e.message;
+              const ul = $('[data-id=del]', f);
+              ul.innerHTML = e.datos.delicado.map((x) => `<li>${esc(x)}</li>`).join(''); ul.hidden = !e.datos.delicado.length;
+              f.elements.codigo.value = ''; f.elements.codigo_portero.value = ''; f.elements.mi_contrasena.value = '';
+              errorEn(f, ''); campos(); return;
+            }
             f.elements.codigo.value = '';
             f.elements.codigo_portero.value = '';
             if (!clave) f.elements.mi_contrasena.value = '';
@@ -946,6 +961,7 @@
     raiz.innerHTML = `<div class="app app-chat" id="app">
       <main class="main">
         <header class="cab cab-chat">
+          ${esAdmin() ? `<button type="button" class="redondo ch-cajon-btn" id="btn-cajon" aria-controls="ch-cajon" aria-expanded="false" aria-label="Menú" title="Menú">${ic('i-menu')}</button>` : ''}
           <span class="marca marca-chat">${marcaSvg()}<b>Crewdeck Chat</b></span>
           <h1 id="titulo" class="oculto"></h1><span class="sub oculto" id="subtitulo"></span>
           <div class="der">
@@ -956,14 +972,56 @@
         </header>
         <div class="cuerpo" id="contenido" tabindex="-1"></div>
       </main>
+      <div class="ch-cajon-capa" id="ch-cajon-capa" hidden></div>
+      <aside class="ch-cajon" id="ch-cajon" aria-label="Menú de Crewdeck Chat" hidden></aside>
       <div id="av-pila" role="region" aria-label="Avisos emergentes" aria-live="polite"></div>
     </div>`;
+    if ($('#btn-cajon')) {
+      $('#btn-cajon').addEventListener('click', () => ($('#ch-cajon').hidden ? abrirCajon() : cerrarCajon(true)));
+      $('#ch-cajon-capa').addEventListener('click', () => cerrarCajon(true));
+      $('#ch-cajon').addEventListener('click', clicCajon);
+      $('#ch-cajon').addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); cerrarCajon(true); } });
+    }
     $('#btn-yo').addEventListener('click', (ev) => abrirFlota('yo', ev.currentTarget));
     $('#btn-avisos').addEventListener('click', (ev) => abrirFlota('avisos', ev.currentTarget));
     cargarAvisos();
     if (esAdmin()) contarPendientes();
     chatApp();
     chatServicio();
+  }
+  // Menú lateral de la app del chat (móvil, 31-dic): exportar, importar y el panel. Sin modo terminal: en el celular no se puede usar.
+  function abrirCajon() {
+    const cj = $('#ch-cajon');
+    cj.innerHTML = `<div class="ch-cajon-cab"><span class="marca marca-chat">${marcaSvg()}<b>Crewdeck Chat</b></span>
+        <button type="button" class="ib" data-cj="cerrar" aria-label="Cerrar el menú">${ic('i-cerrar')}</button></div>
+      <h2 class="ch-cajon-t">Chats</h2>
+      <a class="ch-cajon-op" href="/api/salas/exportar" download>${ic('i-exportar')}Exportar todos</a>
+      <button type="button" class="ch-cajon-op" data-cj="importar">${ic('i-descargar')}Importar</button>
+      ${CA.d && CA.d.panel ? `<a class="ch-cajon-op" href="${esc(hrefSeguro(CA.d.panel))}">${ic('i-inicio')}Abrir el panel${CA.d.por_chat ? '<small>En casa o con la VPN</small>' : ''}</a>` : ''}
+      <p class="nota chica ch-cajon-nota">En una sala, sin destinatario responde el primero; con <b>@Nombre</b> despiertas a quien quieras.</p>`;
+    cj.hidden = false; $('#ch-cajon-capa').hidden = false;
+    $('#btn-cajon').setAttribute('aria-expanded', 'true');
+    $('[data-cj="cerrar"]', cj).focus();
+  }
+  function cerrarCajon(devolver) {
+    const cj = $('#ch-cajon');
+    if (!cj || cj.hidden) return;
+    cj.hidden = true; $('#ch-cajon-capa').hidden = true;
+    $('#btn-cajon').setAttribute('aria-expanded', 'false');
+    if (devolver) $('#btn-cajon').focus();
+  }
+  function clicCajon(ev) {
+    const b = ev.target.closest('[data-cj], a');
+    if (!b) return;
+    const a = b.dataset.cj;
+    if (!a) return cerrarCajon(false);   // exportar o abrir el panel
+    if (a === 'cerrar') return cerrarCajon(true);
+    if (a === 'importar') {
+      cerrarCajon(false);
+      if (S.ch && !S.ch.id && !S.ch.cerrada && S.ch.salas) return abrirImportar($('#btn-cajon'));
+      CJ.importar = true;
+      if (location.hash === '#/chat') mostrarRuta(true); else location.hash = '#/chat';
+    }
   }
   async function chatApp() {
     try { CA.d = await api('GET', '/api/chat/app'); } catch (e) { if (e.estado === 401) return sesionCaducada(); CA.d = null; }
@@ -1579,7 +1637,7 @@
     if (a) el.dataset.avAprob = a.id;
     const eq = a && ((a.equipo && a.equipo.nombre) || 'equipo');
     el.innerHTML = `<div class="av-cab">${ic(AV_TIPOS[d.tipo][0])}<div><b>${esc(avTitulo(d))}</b><small>${esc(d.sala_nombre || 'Sala')}${a ? ` · en <b>${esc(eq)}</b>` : ''}</small></div><button type="button" class="ib" data-av="cerrar" aria-label="Cerrar aviso">${ic('i-cerrar')}</button></div>
-      ${a ? `<p>${esc(a.motivo || '')}</p>${pel ? `<p class="ap-pel">${ic('i-aviso')}<span>Peligroso: ${esc(a.peligros.join(', '))}. Revísalo en el chat.</span></p>` : ''}<pre class="ap-cmds" tabindex="0" aria-label="Comandos">${(a.comandos || []).map((c) => `<span class="ap-l">${esc(c)}</span>`).join('')}</pre>` : `<p class="av-txt">${esc(d.texto || '')}</p>`}
+      ${a ? `<p>${esc(a.motivo || '')}</p>${pel ? `<p class="ap-pel">${ic('i-aviso')}<span>Peligroso: ${esc(a.peligros.join(', '))}. Revísalo en el chat.</span></p>` : ''}<pre class="ap-cmds" tabindex="0" aria-label="Comandos">${apCmdsHtml(a.comandos)}</pre>${apProgramasHtml(a.comandos)}` : `<p class="av-txt">${esc(d.texto || '')}</p>`}
       <p class="error" role="alert" hidden></p>
       <div class="av-acc">${a && !pel ? `<button type="button" class="boton chico primario" data-av="aprobar">${ic('i-hecho')}Aprobar</button><button type="button" class="boton chico" data-av="rechazar">Rechazar</button>` : ''}<a class="boton chico${a && !pel ? ' fantasma' : ''}" href="#/chat/${esc(d.sala)}" data-av="ir">${pel ? 'Ir al chat' : 'Ir'}</a></div>`;
     el.avDesde = el.avNace = Date.now();
@@ -2373,6 +2431,8 @@
       paginaTerminal(c, foco);
     } else if (k === 'vms') {
       paginaVms(c);
+    } else if (k === 'historial') {
+      paginaNotas(c, true);   // «Historial» del menú: la bitácora (lo que pasó, quién y cuándo)
     }
     if (foco) c.focus({ preventScroll: true });
   }
@@ -2640,6 +2700,52 @@
     ver(hay.some((p) => p[0] === sub) ? sub : S.ajPest || hay[0][0]);
     return (sec) => { if (sec) ver(de(sec)); };
   }
+  // ---- Fecha y hora del servidor ----
+  async function montarHora() {
+    const z = $('#aj-hora-c'), chip = $('#hora-chip');
+    if (!z) return;
+    let d;
+    try { d = await api('GET', '/api/sistema/hora'); } catch (e) { if (e.estado === 401) return sesionCaducada(); z.innerHTML = `<p class="nota aviso">${esc(e.message)}</p>`; return; }
+    if (!z.isConnected) return;
+    const reloj = () => { try { return new Date().toLocaleString(LOC, { timeZone: d.zona || undefined, dateStyle: 'full', timeStyle: 'medium' }); } catch (e) { return new Date().toLocaleString(LOC); } };
+    chip.innerHTML = d.ntp ? (d.sincronizada ? `<span class="chip bien">${ic('i-hecho')}Sincronizada</span>` : '<span class="chip aviso">Sin sincronizar aún</span>') : '<span class="chip">Hora a mano</span>';
+    // Hora del servidor para el campo a mano (AAAA-MM-DDTHH:MM en su zona).
+    const local = () => { const t = new Date(Date.now() + (d.desfase || 0) * 1000).toISOString(); return t.slice(0, 16); };
+    z.innerHTML = `<p class="hora-ahora"><b id="hora-reloj">${esc(reloj())}</b><small class="mono">${esc(d.zona || '')}</small></p>
+      <form id="f-hora" class="aj-form" novalidate><div class="error" role="alert" hidden></div>
+        <label class="campo">Zona horaria<input class="input" name="zona" list="hora-zonas" value="${esc(d.zona || '')}" autocomplete="off" spellcheck="false"><small>Escribe una ciudad o región, por ejemplo «America/Mexico_City».</small></label>
+        <datalist id="hora-zonas">${(d.zonas || []).map((x) => `<option value="${esc(x)}">`).join('')}</datalist>
+        ${maInterruptor(`name="ntp"${d.puede_ntp === false ? ' disabled' : ''}`, !!d.ntp, 'Hora automática por internet', 'La toma de servidores de hora (NTP). Es lo recomendable: los códigos de dos pasos y los certificados dependen de que la hora sea exacta.')}
+        <label class="campo">Fecha y hora a mano<input class="input" name="fecha" type="datetime-local" value="${local()}"${d.ntp ? ' disabled' : ''}><small>Solo con la hora automática apagada.</small></label>
+        <label class="campo">Tu contraseña<input class="input" name="mi_contrasena" type="password" autocomplete="current-password"></label>
+        <p class="nota">Al cambiar la zona, Crewdeck se reinicia unos segundos para usar la nueva (tus contenedores siguen funcionando).</p>
+        <div class="acciones"><button class="boton primario" type="submit">Guardar</button></div></form>`;
+    const f = $('#f-hora', z), E = f.elements;
+    const t = setInterval(() => { const r = $('#hora-reloj'); if (!r) return clearInterval(t); r.textContent = reloj(); }, 1000);
+    E.ntp.addEventListener('change', () => { E.fecha.disabled = E.ntp.checked; });
+    let fechaTocada = false;
+    E.fecha.addEventListener('input', () => { fechaTocada = true; });
+    f.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const zona = E.zona.value.trim(), ntp = E.ntp.checked, cuerpo = { mi_contrasena: E.mi_contrasena.value };
+      if (zona && zona !== d.zona) { if (d.zonas && d.zonas.length && !d.zonas.includes(zona)) return errorEn(f, 'Esa zona horaria no existe. Elige una de la lista.'); cuerpo.zona = zona; }
+      if (ntp !== !!d.ntp) cuerpo.ntp = ntp;
+      if (!ntp && fechaTocada && E.fecha.value) cuerpo.fecha = E.fecha.value;
+      if (Object.keys(cuerpo).length === 1) return errorEn(f, 'No cambiaste nada.');
+      if (!cuerpo.mi_contrasena) return errorEn(f, 'Escribe tu contraseña.');
+      const b = $('button[type=submit]', f); b.disabled = true;
+      try {
+        const r = await api('POST', '/api/sistema/hora', cuerpo);
+        if (r.reinicia) { aviso('Zona horaria cambiada. Crewdeck se reinicia: la página se recarga sola en unos segundos.'); setTimeout(() => location.reload(), 9000); return; }
+        aviso('Fecha y hora guardadas.');
+        montarHora();
+      } catch (e) {
+        if (e.estado === 401) return sesionCaducada();
+        b.disabled = false;
+        errorEn(f, e.message);
+      }
+    });
+  }
   function paginaAjustes(c) {
     const yo = S.yo;
     S.aj = { totp: 'inicio', prep: null, error: '', enviando: false };
@@ -2668,6 +2774,8 @@
           <div class="acciones"><button class="boton primario" type="submit">Guardar PIN</button><button class="boton peligro" type="button" data-pin-quitar hidden>Quitar PIN</button></div></form></section>` : ''}
       ${esAdmin() && puede('cortafuegos') ? `<section class="tarjeta" aria-labelledby="aj-sshd"><div class="tit">${ic('i-escudo')}<h3 id="aj-sshd">Seguridad del servidor</h3><span id="sshd-chip" class="der"></span></div>
         <div id="aj-sshd-c" aria-live="polite"><p class="esqueleto">Consultando…</p></div></section>` : ''}
+      ${esAdmin() && !esTelefono() ? `<section class="tarjeta" aria-labelledby="aj-hora"><div class="tit">${ic('i-reloj')}<h3 id="aj-hora">Fecha y hora</h3><span id="hora-chip" class="der"></span></div>
+        <div id="aj-hora-c" aria-live="polite"><p class="esqueleto">Consultando…</p></div></section>` : ''}
       ${seccionSeguridad()}
       ${seccionCert()}
       <section class="tarjeta" aria-labelledby="aj-sesiones"><div class="tit">${ic('i-monitor')}<h3 id="aj-sesiones">Sesiones abiertas</h3>
@@ -2713,6 +2821,7 @@
     if ($('#aj-ia-c')) { $('#aj-ia-c').addEventListener('click', iaClic); $('#aj-ia-c').addEventListener('submit', iaEnviar); $('#aj-ia-c').addEventListener('change', iaCambio); }
     if (esAdmin()) { montarPin(); montarActualizar(); }
     if ($('#aj-sshd-c')) montarSshd();
+    if ($('#aj-hora-c')) montarHora();
     if (esAdmin()) { montarUsuarios(); montarRespaldo(); if (esTelefono()) montarTraspaso(); if (!esTelefono()) $('[data-aj-des=copiar]').addEventListener('click', (ev) => eqCopiarOrden(ev.currentTarget)); }
   }
   // ---- Ajustes > Actualizaciones (administradores, versión 1.0) ----
@@ -3699,7 +3808,7 @@
   ];
   const avisoTpm = (d) => `<div class="seg-aviso" role="note">${ic('i-aviso')}<div>${((d && d.aviso_tpm) || AVISO_TPM).map((l, i) => `<p${i === 0 ? ' class="seg-aviso-1"' : ''}>${esc(l)}</p>`).join('')}</div></div>`;
   const SEG = { d: null, prep: null, t: 0, ev: [], mas: false, paso: '' };
-  const SEG_ICONO = { acceso_denegado: 'i-candado', sudo: 'i-terminal', su: 'i-terminal', pkexec: 'i-terminal', ssh_root: 'i-terminal', run0: 'i-terminal', polkit: 'i-terminal', consola_root: 'i-terminal', reinicio: 'i-reiniciar', reinicio_crewdeck: 'i-reiniciar', guardia_reiniciado: 'i-reiniciar', ayudante_no_responde: 'i-detener', integridad: 'i-registro', blindado: 'i-escudo', blindado_apagado: 'i-escudo', tpm_negado: 'i-llave', tpm_activado: 'i-llave', tpm_pin: 'i-llave', crudo_quitado: 'i-escudo', nucleo_terminado: 'i-detener', unidad_suplantada: 'i-aviso', marcas_incompletas: 'i-aviso', boveda_desmontada: 'i-aviso', tpm_desactivado: 'i-llave', clave_regenerada: 'i-llave', desbloqueada: 'i-llave', boveda_descartada: 'i-basura' };
+  const SEG_ICONO = { acceso_denegado: 'i-candado', sudo: 'i-terminal', su: 'i-terminal', pkexec: 'i-terminal', ssh_root: 'i-terminal', run0: 'i-terminal', polkit: 'i-terminal', consola_root: 'i-terminal', reinicio: 'i-reiniciar', reinicio_crewdeck: 'i-reiniciar', guardia_reiniciado: 'i-reiniciar', ayudante_no_responde: 'i-detener', integridad: 'i-registro', blindado: 'i-escudo', blindado_apagado: 'i-escudo', tpm_negado: 'i-llave', tpm_activado: 'i-llave', tpm_pin: 'i-llave', crudo_quitado: 'i-escudo', nucleo_terminado: 'i-detener', unidad_suplantada: 'i-aviso', marcas_incompletas: 'i-aviso', boveda_desmontada: 'i-aviso', tpm_desactivado: 'i-llave', clave_regenerada: 'i-llave', desbloqueada: 'i-llave', boveda_descartada: 'i-basura', historial_alterado: 'i-registro', historial_recortado: 'i-registro', cuota_burlada: 'i-disco', cuotas: 'i-disco' };
 
   // Aviso rojo de arriba: para los administradores, hasta que uno lo marque como revisado. También el modo bloqueado.
   function segBanner() {
@@ -3912,6 +4021,7 @@
         : v.tpm_disponible ? `<div class="acciones"><button type="button" class="boton" data-seg="tpm-on" ${d.ayudante ? '' : 'disabled'}>${ic('i-llave')}Activar el TPM…</button></div>`
           : `<p class="nota">${ic('i-aviso')} No disponible en este equipo: ${esc(v.tpm_motivo || 'no se encontró un TPM 2.0')}.</p>`}
       </div>
+      ${segCuotas(v)}
       <div class="seg-bloque">
         <h4>${ic('i-respaldo')}Recuperar los secretos de un respaldo</h4>
         <p class="desc">Si empezaste sin los secretos (no tenías la clave de recuperación), trae de tu último respaldo cifrado de Crewdeck los tokens de los repositorios y las claves de las nubes. No cambia nada más y no pisa lo que ya tengas.</p>
@@ -3925,6 +4035,38 @@
         ${SEG.ev.length ? `<ul class="seg-lista">${SEG.ev.map(segFila).join('')}</ul>${SEG.mas ? '<div class="acciones"><button type="button" class="boton chico" data-seg="mas">Cargar más</button></div>' : ''}` : '<p class="nota">Aún no hay nada. Aquí aparecerá cada intento de abrir los archivos de Crewdeck, cada uso de sudo y cada reinicio por fuera.</p>'}
         ${d.sin_revisar ? '<div class="acciones"><button type="button" class="boton" data-seg-b="revisado">' + ic('i-hecho') + 'Marcar todo como revisado</button></div>' : ''}
       </div>`;
+  }
+  // Cuotas por agente en la bóveda (solo con la bóveda en su propio sistema de archivos).
+  function segCuotas(v) {
+    const c = v.cuotas || {};
+    if (!c.disponible) return '';
+    const mb = c.mb ?? 8;
+    const filas = (c.agentes || []).map((a) => {
+      const pc = a.limite ? Math.min(100, Math.round(a.usado * 100 / a.limite)) : 0;
+      return `<li><span class="seg-cuota-nombre">${esc(a.nombre || `Agente ${a.agente}`)}</span><span class="seg-cuota-barra${pc >= 90 ? ' llena' : ''}"><i style="width:${pc}%"></i></span><small>${esc(bytes(a.usado))}${a.limite ? ` de ${esc(bytes(a.limite))}` : ''} · ${esc(a.archivos)} archivos</small></li>`;
+    }).join('');
+    return `<div class="seg-bloque">
+        <h4>${ic('i-disco')}Espacio de cada agente en la bóveda <span class="chip ${c.activas ? 'bien' : ''}">${c.activas ? (mb ? `${esc(mb)} MB por agente` : 'Sin límite') : 'Sin cuotas'}</span></h4>
+        <p class="desc">La bóveda es pequeña (128 MB) y guarda las cuentas vinculadas de todos los agentes. Con cuotas, un agente que escriba de más en la suya se queda sin sitio él solo: Crewdeck y los demás agentes siguen pudiendo guardar sus secretos.</p>
+        ${c.activas ? (filas ? `<ul class="seg-cuotas">${filas}</ul>` : '<p class="nota">Aún no hay cuentas de agentes en la bóveda.</p>')
+          : '<p class="nota">Esta bóveda se creó antes de las cuotas. Al activarlas, los agentes se paran unos segundos mientras se prepara y vuelven solos.</p>'}
+        <form id="seg-cuotas" class="aj-form" novalidate><div class="error" role="alert" hidden></div>
+          <label class="campo">Cuota por agente, en MB (0 = sin límite)<input class="input" type="number" name="mb" min="0" max="100" step="1" value="${esc(mb)}"><small>Lo que ocupa una cuenta normal (el inicio de sesión de un CLI) son unos pocos KB.</small></label>
+          <div class="acciones"><button type="submit" class="boton">${ic('i-disco')}${c.activas ? 'Guardar la cuota' : 'Activar las cuotas'}</button></div></form>
+      </div>`;
+  }
+  async function segCuotasGuardar(ev, f) {
+    ev.preventDefault();
+    const mb = Number(f.elements.mb.value);
+    if (!Number.isInteger(mb) || mb < 0 || mb > 100) return errorEn(f, 'Escribe un número de 0 a 100.');
+    errorEn(f, ''); ocupado(f, true, 'Aplicando la cuota…');
+    let r;
+    try { r = await api('POST', '/api/seguridad/cuotas', { mb }); } catch (e) {
+      if (e.estado === 401) return sesionCaducada();
+      ocupado(f, false); if (!e.cancelado) errorEn(f, e.message); return;
+    }
+    aviso(r && r.mb === 0 ? 'Cuotas quitadas: los agentes no tienen límite en la bóveda.' : `Cuota puesta: ${r ? r.mb : mb} MB por agente.`);
+    await montarSeguridad(); segRefrescar();
   }
   function segFila(x) {
     const det = x.detalle || {};
@@ -4076,6 +4218,7 @@
   document.addEventListener('submit', async (ev) => {
     const f = ev.target;
     if (f && (f.id === 'seg-poner-pin' || f.id === 'seg-quitar-pin')) return segPin(ev, f);
+    if (f && f.id === 'seg-cuotas') return segCuotasGuardar(ev, f);
     if (!f || f.id !== 'seg-rsec') return;
     ev.preventDefault();
     const arch = f.elements.archivo.files && f.elements.archivo.files[0], contrasena = f.elements.contrasena.value;
@@ -4148,6 +4291,7 @@
     ssh: ['Instalar el servidor SSH', 'Este servidor aceptará conexiones SSH de tu red.', () => pulsarSiEsta('#asis-eq-otra, [data-eq=otra], [data-tp-otra]')],
     rclone: ['Instalar rclone', 'Uno o dos minutos.', () => { if (NU.c) nuVista(NU.vista || 'nubes'); }],
     syncthing: ['Instalar Syncthing', 'Un minuto, más o menos. Solo escucha en la red de casa; no usa servidores de fuera.', () => montarComputadoras('#pc-id')],
+    red: ['Instalar el cliente de carpetas de red', 'Un minuto, más o menos.', () => { if (SM.caja && SM.caja.isConnected) rdCargar('#sm-rd [data-rd=nueva]', true); }],
     nfs: ['Instalar el servidor NFS', 'Un minuto, más o menos. Queda apagado hasta que compartas la primera carpeta.', () => { if (SM.caja && SM.caja.isConnected) nfsCargar('#sm-nfs [data-nfs=nueva]', true); }],
   };
   const pulsarSiEsta = (q) => { const b = $(q); if (b) b.click(); };
@@ -6985,24 +7129,35 @@
   const RUTA_MEM_OK = (r) => r.length <= 200 && /\.(md|txt)$/i.test(r) && !r.startsWith('/') && r.split('/').every((p) => p && p !== '..' && !p.startsWith('.') && /^[^\\:*?"<>|]+$/.test(p));
 
   function paginaMemoria(c) {
-    S.me = { archivos: null, pendientes: [], ruta: '', doc: null, modo: 'ver', cerradas: (S.me && S.me.cerradas) || new Set(), cargando: false };
-    c.innerHTML = `<section class="tarjeta me-pend" aria-labelledby="me-pend-t">
-        <h2 id="me-pend-t" class="me-pend-t">${ic('i-reloj')}Pendientes próximos</h2>
-        <div id="me-pend-l" aria-live="polite"><p class="esqueleto">Cargando pendientes…</p></div>
+    S.me = { archivos: null, pendientes: [], ruta: '', doc: null, modo: 'ver', cerradas: (S.me && S.me.cerradas) || new Set(), cargando: false, q: '', carpeta: (S.me && S.me.carpeta) || '' };
+    const plegado = localStorage.getItem('cd.me.pend') !== 'abierto';
+    c.innerHTML = `<section class="tarjeta me-pend${plegado ? ' plegado' : ''}" aria-labelledby="me-pend-t">
+        <h2 class="me-pend-t"><button type="button" id="me-pend-t" class="me-pend-btn" data-me="pend-plegar" aria-expanded="${!plegado}" aria-controls="me-pend-l">
+          ${ic('i-reloj')}<span>Pendientes próximos</span><span class="me-pend-cuenta" id="me-pend-cuenta"></span>${ic('i-bajar', 'me-pend-flecha')}</button></h2>
+        <div id="me-pend-l" aria-live="polite"${plegado ? ' hidden' : ''}><p class="esqueleto">Cargando pendientes…</p></div>
       </section>
-      <div class="me-rejilla">
-        <nav class="tarjeta me-arbol" aria-labelledby="me-arbol-t">
-          <div class="me-arbol-cab"><h2 id="me-arbol-t">Archivos</h2>
-            <button type="button" class="boton chico" id="me-nuevo" data-me="nuevo" aria-expanded="false" aria-controls="me-nuevo-f">${ic('i-mas')}Nuevo</button></div>
-          <form class="ag-sub me-nuevo" id="me-nuevo-f" novalidate hidden>
+      <div class="nts mes" id="me-caja">
+        <aside class="nt-lat me-lat" aria-labelledby="me-arbol-t">
+          <h2 id="me-arbol-t" class="oculto">Archivos</h2>
+          <div class="nt-lat-cab">
+            <label class="nt-buscador">${ic('i-buscar')}<span class="oculto">Buscar archivos</span><input type="search" id="me-q" placeholder="Buscar archivos" autocomplete="off" spellcheck="false"></label>
+            <button type="button" class="nt-ib" data-me="guardar-ya" title="Guardar ahora en el historial" aria-label="Guardar ahora en el historial">${ic('i-respaldo')}</button>
+          </div>
+          <div class="nt-chips-caja">
+            <button type="button" class="nt-flecha nt-fl-izq" data-me="chips-izq" aria-label="Carpetas anteriores" title="Carpetas anteriores" hidden>${ic('i-atras')}</button>
+            <nav class="nt-chips" id="me-chips" aria-label="Carpetas"></nav>
+            <button type="button" class="nt-flecha nt-fl-der" data-me="chips-der" aria-label="Más carpetas" title="Más carpetas" hidden>${ic('i-flecha')}</button>
+          </div>
+          <form class="me-nuevo" id="me-nuevo-f" novalidate hidden>
             <div class="error" role="alert" hidden></div>
             <label class="campo">Ruta del archivo<input class="input mono" name="ruta" maxlength="200" autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="proyectos/nuevo.md" required>
               <small>Usa / para las carpetas. Si no pones extensión se agrega <code>.md</code>.</small></label>
             <div class="acciones"><button type="button" class="boton chico fantasma" data-me="cancelar-nuevo">Cancelar</button><button type="submit" class="boton chico primario">${ic('i-mas')}Crear</button></div>
           </form>
-          <div id="me-lista" class="me-lista"><p class="esqueleto">Cargando archivos…</p></div>
-        </nav>
-        <section class="tarjeta me-doc" id="me-doc" aria-label="Archivo abierto"></section>
+          <div id="me-lista" class="nt-lista me-lista"><p class="esqueleto">Cargando archivos…</p></div>
+          <button type="button" class="nt-nueva" id="me-nuevo" data-me="nuevo" aria-expanded="false" aria-controls="me-nuevo-f">${ic('i-mas')}Nuevo archivo</button>
+        </aside>
+        <section class="nt-pri me-doc" id="me-doc" aria-label="Archivo abierto"></section>
       </div>`;
     c.addEventListener('click', clicMemoria);
     c.addEventListener('keydown', (ev) => {
@@ -7025,8 +7180,37 @@
       const d = ev.target.closest('details[data-dir]');
       if (d) { if (d.open) S.me.cerradas.delete(d.dataset.dir); else S.me.cerradas.add(d.dataset.dir); }
     }, true);
+    $('#me-q', c).addEventListener('input', (ev) => { S.me.q = ev.target.value; pintarArbol(); });
+    $('#me-chips', c).addEventListener('scroll', meFlechas, { passive: true });
+    meAlto();
+    if (!S.meEscucha) { S.meEscucha = true; window.addEventListener('resize', () => { meAlto(); meFlechas(); }); }
     pintarDocMem();
     cargarMemoria();
+  }
+  // Alto de la caja de Memoria: lo que queda de pantalla (como Notas), con la franja de pendientes arriba.
+  function meAlto() {
+    const caja = $('#me-caja');
+    if (!caja) return;
+    const nav = $('nav.abajo'), navAlto = nav && getComputedStyle(nav).display !== 'none' ? nav.getBoundingClientRect().height : 0;
+    caja.style.height = `${Math.max(420, innerHeight - caja.getBoundingClientRect().top - navAlto - 16 + (document.scrollingElement || document.documentElement).scrollTop)}px`;
+  }
+  function meFlechas() {
+    const f = $('#me-chips');
+    if (!f) return;
+    const caja = f.parentElement;
+    $('.nt-fl-izq', caja).hidden = f.scrollLeft <= 2;
+    $('.nt-fl-der', caja).hidden = f.scrollLeft + f.clientWidth >= f.scrollWidth - 2;
+  }
+  function pintarChipsMem() {
+    const f = $('#me-chips');
+    if (!f || !S.me.archivos) return;
+    const cuenta = {};
+    for (const a of S.me.archivos) { const d = a.ruta.includes('/') ? a.ruta.split('/')[0] : ''; cuenta[d] = (cuenta[d] || 0) + 1; }
+    const dirs = Object.keys(cuenta).filter(Boolean).sort((a, b) => a.localeCompare(b));
+    if (S.me.carpeta && !dirs.includes(S.me.carpeta)) S.me.carpeta = '';
+    const chip = (k, t, n) => `<button type="button" class="nt-chip${S.me.carpeta === k ? ' activa' : ''}" data-me="carpeta" data-carpeta="${esc(k)}" aria-pressed="${S.me.carpeta === k}">${esc(t)} <span class="n">${n}</span></button>`;
+    f.innerHTML = chip('', 'Todas', S.me.archivos.length) + (cuenta[''] ? chip('/', 'Raíz', cuenta['']) : '') + dirs.map((d) => chip(d, d, cuenta[d])).join('');
+    meFlechas();
   }
   async function cargarMemoria(abrir) {
     try {
@@ -7036,6 +7220,7 @@
       S.me.pendientes = Array.isArray(d.pendientes) ? d.pendientes : [];
       pintarPendientes();
       pintarArbol();
+      meAlto();   // la franja de pendientes cambia de alto al llenarse
       if (abrir) abrirArchivoMem(abrir);
       else if (!S.me.ruta) pintarDocMem();
     } catch (e) {
@@ -7054,43 +7239,86 @@
     const hoy = new Date(); hoy.setHours(0, 0, 0, 0);
     return Math.round((new Date(a, m - 1, d) - hoy) / 86400000);
   }
+  // Pendientes (31-dic): plegables, agrupados (vencidos, hoy, próximos) y en filas compactas. Cada línea de
+  // pendientes.md es «AAAA-MM-DD | quién | qué | ficha»; el texto largo se ve entero al tocar la fila.
+  function partesPendiente(t) {
+    const vencido = t.startsWith('[vencido]');
+    const r = vencido ? t.replace(/^\[vencido\]\s*/, '') : t;
+    const m = /^(\d{4}-\d{2}-\d{2})\s*(.*)$/.exec(r);
+    const resto = m ? m[2] : r;
+    let quien = '', que = resto, ficha = '';
+    if (resto.includes('|')) {
+      const ps = resto.split('|').map((x) => x.trim()).filter(Boolean);
+      if (ps.length && /^[\w./-]+\.md$/.test(ps[ps.length - 1])) ficha = ps.pop();
+      if (ps.length > 1) quien = ps.shift();
+      que = ps.join(' | ');
+    }
+    return { vencido, fecha: m ? m[1] : '', dias: m ? diasHasta(m[1]) : null, quien, que, ficha };
+  }
   function pintarPendientes() {
     const l = $('#me-pend-l');
     if (!l) return;
-    const items = S.me.pendientes.map((t) => {
-      const vencido = t.startsWith('[vencido]');
-      const r = vencido ? t.replace(/^\[vencido\]\s*/, '') : t;
-      const m = /^(\d{4}-\d{2}-\d{2})\s*(.*)$/.exec(r);
-      const dias = m ? diasHasta(m[1]) : null;
-      const cuando = dias === null ? '' : dias < -1 ? `hace ${-dias} días` : dias === -1 ? 'ayer' : dias === 0 ? 'hoy' : dias === 1 ? 'mañana' : `en ${dias} días`;
-      const fechaC = m ? new Date(m[1] + 'T12:00:00').toLocaleDateString(LOC, { day: 'numeric', month: 'short' }) : '';
-      return `<li class="me-p${vencido ? ' vencido' : dias === 0 ? ' hoy' : ''}">
-        ${vencido ? `<span class="me-p-e">${ic('i-aviso')}Vencido</span>` : `<span class="me-p-e">${ic('i-reloj')}${esc(cuando.charAt(0).toUpperCase() + cuando.slice(1))}</span>`}
-        <span class="me-p-t">${mdLinea(m ? m[2] : r)}</span>
-        ${fechaC ? `<small>${esc(fechaC)}${vencido ? ' · ' + esc(cuando) : ''}</small>` : ''}</li>`;
-    });
+    const ps = S.me.pendientes.map(partesPendiente);
+    const grupos = [
+      ['vencido', 'Vencidos', 'i-aviso', ps.filter((p) => p.vencido || (p.dias !== null && p.dias < 0))],
+      ['hoy', 'Hoy', 'i-reloj', ps.filter((p) => !p.vencido && p.dias === 0)],
+      ['prox', 'Próximos 7 días', 'i-calendario', ps.filter((p) => !p.vencido && (p.dias === null || p.dias > 0))],
+    ].filter((g) => g[3].length);
+    const cuenta = $('#me-pend-cuenta');
+    if (cuenta) cuenta.innerHTML = grupos.map(([k, t, , v]) => `<span class="chip${k === 'vencido' ? ' aviso' : k === 'hoy' ? ' acento' : ''}">${v.length} ${k === 'hoy' ? 'hoy' : (k === 'prox' ? 'próximo' : 'vencido') + (v.length === 1 ? '' : 's')}</span>`).join('');
+    const abiertos = S.me.pendAbiertos || (S.me.pendAbiertos = new Set(['hoy', 'prox']));
+    const fila = (p) => {
+      const cuando = p.dias === null ? '' : p.dias < -1 ? `hace ${-p.dias} días` : p.dias === -1 ? 'ayer' : p.dias === 0 ? 'hoy' : p.dias === 1 ? 'mañana' : `en ${p.dias} días`;
+      const fechaC = p.fecha ? new Date(p.fecha + 'T12:00:00').toLocaleDateString(LOC, { day: 'numeric', month: 'short' }) : '';
+      const fichaOk = p.ficha && (S.me.archivos || []).some((a) => a.ruta === p.ficha);
+      return `<li class="me-p"><button type="button" class="me-p-fila" data-me="pend-ver" aria-expanded="false">
+          <span class="me-p-f" title="${esc(cuando)}">${esc(fechaC)}</span>
+          ${p.quien ? `<span class="me-p-q">${esc(p.quien)}</span>` : ''}
+          <span class="me-p-t">${mdLinea(p.que)}</span></button>
+        ${fichaOk ? `<button type="button" class="enlace me-p-ficha" data-me="abrir" data-ruta="${esc(p.ficha)}" title="Abrir ${esc(p.ficha)}">${ic('i-notas')}<span>${esc(p.ficha.replace(/^.*\//, '').replace(/\.md$/, ''))}</span></button>` : ''}</li>`;
+    };
     const hay = (S.me.archivos || []).some((a) => a.ruta === 'pendientes.md');
-    l.innerHTML = (items.length ? `<ul class="me-pend-lista">${items.join('')}</ul>`
+    l.innerHTML = (grupos.length ? grupos.map(([k, t, i, v]) => `<details class="me-pg me-pg-${k}" data-grupo="${k}"${abiertos.has(k) ? ' open' : ''}>
+        <summary>${ic(i)}<span>${esc(t)}</span><span class="me-pg-n">${v.length}</span></summary>
+        <ul class="me-pend-lista">${v.map(fila).join('')}</ul></details>`).join('')
       : '<p class="nota me-pend-vacia">Nada vence en los próximos 7 días.</p>')
-      + `<p class="nota chica me-pend-pie">Salen de <code>pendientes.md</code>, de las líneas <code>- [ ] AAAA-MM-DD texto</code>.${hay ? ` <button type="button" class="enlace" data-me="abrir" data-ruta="pendientes.md">Abrir pendientes.md</button>` : ''}</p>`;
+      + `<p class="nota chica me-pend-pie">Salen de <code>pendientes.md</code> (<code>- [ ] AAAA-MM-DD | quién | qué | ficha</code>). Toca uno para verlo entero.${hay ? ` <button type="button" class="enlace" data-me="abrir" data-ruta="pendientes.md">Abrir pendientes.md</button>` : ''}</p>`;
+    for (const d of $$('details.me-pg', l)) d.addEventListener('toggle', () => { if (d.open) abiertos.add(d.dataset.grupo); else abiertos.delete(d.dataset.grupo); });
   }
   function pintarArbol() {
     const l = $('#me-lista');
     if (!l || !S.me.archivos) return;
-    if (!S.me.archivos.length) { l.innerHTML = '<p class="nota">La memoria está vacía. Crea el primer archivo con «Nuevo».</p>'; return; }
-    const raiz = { dirs: {}, archivos: [] };
-    for (const a of S.me.archivos) {
-      const partes = a.ruta.split('/');
+    pintarChipsMem();
+    if (!S.me.archivos.length) { l.innerHTML = '<p class="nt-vacio">La memoria está vacía.<br>Crea el primer archivo con «Nuevo archivo».</p>'; return; }
+    const sucio = (r) => `<span class="me-sucio" data-sucio="${esc(r)}"${BORRADORES[r] !== undefined ? '' : ' hidden'}><span class="oculto">, </span>sin guardar</span>`;
+    const item = (a, nombre, carpeta) => `<li><button type="button" class="me-arch" data-me="abrir" data-ruta="${esc(a.ruta)}"${a.ruta === S.me.ruta ? ' aria-current="true"' : ''}>
+        ${ic('i-notas')}<span class="me-arch-t"><span class="me-arch-n">${nombre}</span><span class="me-arch-m">${carpeta ? `<span class="nt-it-c">${esc(carpeta)}</span>` : ''}<span>${esc(hace(a.modificado))}</span>${sucio(a.ruta)}</span></span></button></li>`;
+    const q = sinAcentos(S.me.q.trim());
+    let lista = S.me.archivos;
+    if (S.me.carpeta === '/') lista = lista.filter((a) => !a.ruta.includes('/'));
+    else if (S.me.carpeta) lista = lista.filter((a) => a.ruta.startsWith(S.me.carpeta + '/'));
+    if (q) {
+      const palabras = q.split(/\s+/);
+      const hall = lista.filter((a) => palabras.every((p) => sinAcentos(a.ruta).includes(p)))
+        .sort((x, y) => (sinAcentos(x.ruta.split('/').pop()).includes(palabras[0]) ? 0 : 1) - (sinAcentos(y.ruta.split('/').pop()).includes(palabras[0]) ? 0 : 1) || y.modificado - x.modificado);
+      l.innerHTML = hall.length ? `<ul class="me-plano">${hall.map((a) => { const ps = a.ruta.split('/'), n = ps.pop(); return item(a, ntResaltar(n, S.me.q.trim()), ps.join('/')); }).join('')}</ul>`
+        : `<p class="nt-vacio">Ningún archivo con «${esc(S.me.q.trim())}».</p>`;
+      return;
+    }
+    const raiz = { dirs: {}, archivos: [] }, quitar = S.me.carpeta && S.me.carpeta !== '/' ? S.me.carpeta.length + 1 : 0;
+    for (const a of lista) {
+      const partes = a.ruta.slice(quitar).split('/');
       let n = raiz;
-      for (const p of partes.slice(0, -1)) n = n.dirs[p] || (n.dirs[p] = { dirs: {}, archivos: [] });
+      for (const p of partes.slice(0, -1)) n = n.dirs[p] || (n.dirs[p] = { dirs: {}, archivos: [], total: 0 });
       n.archivos.push({ ...a, nombre: partes[partes.length - 1] });
     }
+    const total = (n) => n.archivos.length + Object.values(n.dirs).reduce((t, d) => t + total(d), 0);
+    const base = quitar ? S.me.carpeta + '/' : '';
     const rama = (n, pre) => `<ul>${Object.keys(n.dirs).sort((a, b) => a.localeCompare(b)).map((d) => {
       const ruta = pre + d;
-      return `<li><details data-dir="${esc(ruta)}"${S.me.cerradas.has(ruta) ? '' : ' open'}><summary>${ic('i-flecha', 'me-flecha')}${ic('i-carpeta')}<span>${esc(d)}</span></summary>${rama(n.dirs[d], ruta + '/')}</details></li>`;
-    }).join('')}${n.archivos.sort((a, b) => a.nombre.localeCompare(b.nombre)).map((a) => `<li><button type="button" class="me-arch" data-me="abrir" data-ruta="${esc(a.ruta)}"${a.ruta === S.me.ruta ? ' aria-current="true"' : ''}>
-        ${ic('i-notas')}<span class="me-arch-n">${esc(a.nombre)}</span><span class="me-sucio" data-sucio="${esc(a.ruta)}"${BORRADORES[a.ruta] !== undefined ? '' : ' hidden'}><span class="oculto">, </span>sin guardar</span></button></li>`).join('')}</ul>`;
-    l.innerHTML = rama(raiz, '');
+      return `<li><details data-dir="${esc(ruta)}"${S.me.cerradas.has(ruta) ? '' : ' open'}><summary>${ic('i-flecha', 'me-flecha')}${ic('i-carpeta')}<span>${esc(d)}</span><span class="n">${total(n.dirs[d])}</span></summary>${rama(n.dirs[d], ruta + '/')}</details></li>`;
+    }).join('')}${n.archivos.sort((a, b) => a.nombre.localeCompare(b.nombre)).map((a) => item(a, esc(a.nombre), '')).join('')}</ul>`;
+    l.innerHTML = rama(raiz, base);
   }
   function marcarSucios() {
     $$('[data-sucio]').forEach((s) => { s.hidden = BORRADORES[s.dataset.sucio] === undefined; });
@@ -7100,14 +7328,14 @@
     S.me.doc = null;
     $$('.me-arch').forEach((b) => { if (b.dataset.ruta === ruta) b.setAttribute('aria-current', 'true'); else b.removeAttribute('aria-current'); });
     const doc = $('#me-doc');
-    doc.innerHTML = `<p class="esqueleto">Abriendo ${esc(ruta)}…</p>`;
+    const caja = $('#me-caja'); if (caja) caja.classList.add('viendo');
+    doc.innerHTML = `<div class="nt-cont"><p class="esqueleto">Abriendo ${esc(ruta)}…</p></div>`;
     try {
       const d = await api('GET', '/api/memoria/archivo?ruta=' + encodeURIComponent(ruta));
       if (!$('#me-doc') || S.me.ruta !== ruta) return;
       S.me.doc = { ruta: d.ruta || ruta, texto: d.texto || '', historial: Array.isArray(d.historial) ? d.historial : [] };
       S.me.modo = modo || (BORRADORES[ruta] !== undefined ? 'editar' : 'ver');
       pintarDocMem();
-      if (window.matchMedia && matchMedia('(max-width:760px)').matches) $('#me-doc').scrollIntoView({ block: 'start', behavior: 'smooth' });
     } catch (e) {
       if (e.estado === 401) return sesionCaducada();
       if (S.me.ruta !== ruta) return;
@@ -7118,44 +7346,53 @@
     const doc = $('#me-doc');
     if (!doc) return;
     const D = S.me.doc;
+    const caja = $('#me-caja');
+    if (caja) caja.classList.toggle('viendo', !!S.me.ruta);
     if (!D) {
-      doc.innerHTML = `<div class="vacia"><span class="ico-v">${ic('i-memoria')}</span><b>La memoria de tus agentes</b>
+      doc.innerHTML = `<div class="nt-cont"><div class="nt-bienv me-bienv"><span class="nt-logo">${ic('i-memoria')}</span><h2>La memoria de tus agentes</h2>
           <p>Todos tus agentes la ven en <code>/memoria</code> y pueden leerla y escribirla. Elige un archivo para verlo o editarlo.</p></div>
         <div class="me-recientes"><div class="me-rec-cab"><h3>Cambios recientes</h3><button type="button" class="boton chico" data-me="guardar-ya">${ic('i-respaldo')}Guardar ahora</button></div>
           <div id="me-rec-l"><p class="esqueleto">Cargando…</p></div>
-          <p class="nota chica">La memoria se guarda sola cada 15 minutos y cada vez que cambias algo aquí.</p></div>`;
+          <p class="nota chica">La memoria se guarda sola cada 15 minutos y cada vez que cambias algo aquí.</p></div></div>`;
       cargarRecientesMem();
       return;
     }
-    const nombre = D.ruta.split('/').pop();
-    const art = (S.me.archivos || []).find((a) => a.ruta === D.ruta);
-    const sucio = BORRADORES[D.ruta] !== undefined;
-    const pest = [['ver', 'Vista previa'], ['editar', 'Editar'], ['historial', `Historial (${D.historial.length})`]];
-    doc.innerHTML = `<div class="me-doc-cab"><h2 class="me-doc-t">${esc(nombre)}</h2>
-        <small><code>${esc(D.ruta)}</code>${art ? ` · ${esc(tamanoTexto(art.tamano))} · modificado ${esc(hace(art.modificado))}` : ''}</small></div>
-      <div class="pestanas chicas" role="tablist" aria-label="${esc(nombre)}">
-        ${pest.map(([k, n]) => `<button type="button" role="tab" id="me-t-${k}" aria-controls="me-panel" aria-selected="${k === S.me.modo}"${k === S.me.modo ? '' : ' tabindex="-1"'} data-me="modo" data-modo="${k}">${k === 'editar' && sucio ? ic('i-aviso') : ''}${n}</button>`).join('')}</div>
-      <div role="tabpanel" id="me-panel" aria-labelledby="me-t-${S.me.modo}">${panelDocMem()}</div>`;
-    if (S.me.modo === 'editar') estadoEditor();
+    const partes = D.ruta.split('/'), nombre = partes.pop(), carpeta = partes.join('/');
+    const sucio = BORRADORES[D.ruta] !== undefined, editando = S.me.modo === 'editar';
+    const pest = [['ver', 'i-notas', 'Vista'], ['editar', 'i-lapiz', 'Editar'], ['historial', 'i-historial', `Historial (${D.historial.length})`]];
+    doc.innerHTML = `<div class="nt-barra me-barra">
+        <button type="button" class="nt-ib nt-solo-movil" data-me="volver" aria-label="Volver a la lista" title="Volver a la lista">${ic('i-atras')}</button>
+        <div class="nt-barra-t">${carpeta ? `<small>${esc(carpeta)}/</small>` : '<small>memoria</small>'}<h2 tabindex="-1">${esc(nombre)}</h2></div>
+        <div class="me-seg" role="tablist" aria-label="${esc(nombre)}">
+          ${pest.map(([k, i, n]) => `<button type="button" role="tab" id="me-t-${k}" aria-controls="me-panel" aria-selected="${k === S.me.modo}"${k === S.me.modo ? '' : ' tabindex="-1"'} data-me="modo" data-modo="${k}" title="${esc(n)}">${k === 'editar' && sucio ? ic('i-aviso') : ic(i)}<span>${esc(n)}</span></button>`).join('')}</div>
+        <div class="nt-acc">${editando
+          ? `<button type="submit" form="me-ed" class="boton chico nt-guardar">${ic('i-hecho')}Guardar</button>`
+          : `<button type="button" class="nt-ib" data-me="copiar" title="Copiar el texto" aria-label="Copiar el texto">${ic('i-copiar')}</button>
+             <button type="button" class="nt-ib" data-me="bajar" title="Descargar ${esc(nombre)}" aria-label="Descargar ${esc(nombre)}">${ic('i-descargar')}</button>`}</div>
+      </div>
+      <div class="nt-cont me-cont${editando ? ' me-editando' : ''}" role="tabpanel" id="me-panel" aria-labelledby="me-t-${S.me.modo}">${panelDocMem()}</div>`;
+    if (editando) estadoEditor();
   }
   function panelDocMem() {
     const D = S.me.doc;
+    const art = (S.me.archivos || []).find((a) => a.ruta === D.ruta);
     if (S.me.modo === 'editar') {
       const sucio = BORRADORES[D.ruta] !== undefined;
       return `<form id="me-ed" novalidate>
         <div class="error" role="alert" hidden></div>
-        <label class="campo"><span class="oculto">Texto de ${esc(D.ruta)}</span><textarea class="input mono me-ta" name="texto" rows="20" spellcheck="false">${esc(sucio ? BORRADORES[D.ruta] : D.texto)}</textarea></label>
-        <div class="acciones me-ed-pie"><p class="nota chica me-ed-estado" aria-live="polite"></p>
+        <label class="campo me-ta-c"><span class="oculto">Texto de ${esc(D.ruta)}</span><textarea class="input mono me-ta" name="texto" spellcheck="false">${esc(sucio ? BORRADORES[D.ruta] : D.texto)}</textarea></label>
+        <div class="me-ed-pie"><p class="nota chica me-ed-estado" aria-live="polite"></p>
           <button type="button" class="boton chico fantasma" data-me="descartar">Descartar cambios</button>
-          <button type="submit" class="boton chico primario">${ic('i-hecho')}Guardar</button></div>
+          <span class="nota chica me-ed-atajo">Ctrl+S guarda</span></div>
       </form>`;
     }
+    const info = `<div class="nt-info">${art ? `<span>Modificado ${esc(hace(art.modificado))}</span><span>${esc(tamanoTexto(art.tamano))}</span>` : ''}<code>/memoria/${esc(D.ruta)}</code></div>`;
     if (S.me.modo === 'historial') {
-      if (!D.historial.length) return '<p class="nota">Este archivo aún no tiene historial.</p>';
-      return `<ol class="me-hist">${D.historial.map((h) => histItem(h)).join('')}</ol>`;
+      if (!D.historial.length) return info + '<p class="nota">Este archivo aún no tiene historial.</p>';
+      return `${info}<ol class="me-hist">${D.historial.map((h) => histItem(h)).join('')}</ol>`;
     }
-    return D.texto.trim() ? `<div class="md">${md(D.texto)}</div>`
-      : `<div class="vacia"><span class="ico-v">${ic('i-notas')}</span><b>Archivo vacío</b><p>Ábrelo en Editar para escribir algo.</p></div>`;
+    return info + (D.texto.trim() ? `<article class="md nt-md">${md(D.texto)}</article>`
+      : `<div class="vacia"><span class="ico-v">${ic('i-notas')}</span><b>Archivo vacío</b><p>Ábrelo en Editar para escribir algo.</p></div>`);
   }
   function histItem(h) {
     const t = typeof h.momento === 'number' ? h.momento : Date.parse(h.momento) / 1000;
@@ -7174,7 +7411,7 @@
     $('.me-ed-estado', f).classList.toggle('sucio', sucio);
     $('[data-me=descartar]', f).hidden = !sucio;
     const tab = $('#me-t-editar');
-    if (tab) tab.innerHTML = (sucio ? ic('i-aviso') : '') + 'Editar';
+    if (tab) tab.innerHTML = (sucio ? ic('i-aviso') : ic('i-lapiz')) + '<span>Editar</span>';
   }
   async function cargarRecientesMem() {
     try {
@@ -7194,14 +7431,35 @@
     if (!b) return;
     const a = b.dataset.me;
     if (a === 'abrir') abrirArchivoMem(b.dataset.ruta);
-    else if (a === 'modo') {
+    else if (a === 'carpeta') { S.me.carpeta = b.dataset.carpeta; pintarArbol(); }
+    else if (a === 'chips-izq' || a === 'chips-der') { const f = $('#me-chips'); f.scrollBy({ left: (a === 'chips-der' ? 1 : -1) * Math.max(120, f.clientWidth * 0.7), behavior: 'smooth' }); }
+    else if (a === 'volver') {
+      S.me.ruta = ''; S.me.doc = null;
+      $$('.me-arch[aria-current]').forEach((x) => x.removeAttribute('aria-current'));
+      pintarDocMem();
+    } else if (a === 'copiar') copiarTexto(S.me.doc ? S.me.doc.texto : '').then((ok) => aviso(ok ? 'Texto copiado.' : 'No se pudo copiar.', !ok));
+    else if (a === 'bajar' && S.me.doc) {
+      const x = document.createElement('a');
+      x.href = URL.createObjectURL(new Blob([S.me.doc.texto], { type: 'text/markdown;charset=utf-8' }));
+      x.download = S.me.doc.ruta.split('/').pop();
+      document.body.appendChild(x); x.click(); document.body.removeChild(x);
+      setTimeout(() => URL.revokeObjectURL(x.href), 5000);
+    }
+    else if (a === 'pend-plegar') {
+      const abrir = b.getAttribute('aria-expanded') !== 'true';
+      b.setAttribute('aria-expanded', String(abrir));
+      $('#me-pend-l').hidden = !abrir;
+      b.closest('.me-pend').classList.toggle('plegado', !abrir);
+      localStorage.setItem('cd.me.pend', abrir ? 'abierto' : 'plegado');
+    } else if (a === 'pend-ver') {
+      const si = b.getAttribute('aria-expanded') !== 'true';
+      b.setAttribute('aria-expanded', String(si));
+      b.closest('.me-p').classList.toggle('entero', si);
+    } else if (a === 'modo') {
       if (!S.me.doc) return;
       S.me.modo = b.dataset.modo;
-      marcarPestanas(b.closest('[role=tablist]'), b);
-      const p = $('#me-panel');
-      p.setAttribute('aria-labelledby', b.id);
-      p.innerHTML = panelDocMem();
-      if (S.me.modo === 'editar') { estadoEditor(); $('#me-ed textarea').focus(); }
+      pintarDocMem();
+      if (S.me.modo === 'editar') $('#me-ed textarea').focus(); else $(`#me-t-${S.me.modo}`).focus();
     } else if (a === 'descartar') {
       delete BORRADORES[S.me.doc.ruta];
       marcarSucios();
@@ -7284,6 +7542,7 @@
     const guard = [];
     const meter = (h) => `\u0000${guard.push(h) - 1}\u0000`;
     let t = String(s).replace(/`([^`]+)`/g, (m, c) => meter(`<code>${esc(c)}</code>`));
+    t = t.replace(/!\[([^\]]*)\]\(imagenes\/([a-z0-9][a-z0-9-]{0,99}\.(?:png|jpe?g|webp))\)/g, (m, alt, n) => meter(`<img class="md-img" src="/api/notas/imagenes/${n}" alt="${esc(alt)}" loading="lazy" decoding="async">`));
     t = t.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (m, txt, url) => meter(`<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(txt)}</a>`));
     t = t.replace(/(^|[\s(])(https?:\/\/[^\s<>()]+[^\s<>().,;:!?])/g, (m, a, url) => a + meter(`<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(url)}</a>`));
     t = esc(t);
@@ -7370,6 +7629,59 @@
     clearTimeout(FJ.t);
     if (FJ.d.estado === 'preparando') FJ.t = setTimeout(() => { if ($('#rp-forgejo')) montarForgejo(); }, 3000);
     rpDestinoNota();
+    cargarRemotos();
+  }
+  // Lo que ya hay en el Forgejo de Crewdeck (2026-12-31): verlo aquí y pasarlo a los agentes con «Trabajar aquí».
+  async function cargarRemotos() {
+    const caja = $('#rp-remotos');
+    if (!caja || !S.rp) return;
+    if (!FJ.d || FJ.d.estado !== 'lista') { caja.hidden = true; return; }
+    try { S.rp.remotos = (await api('GET', '/api/forgejo/repos')).repos || []; S.rp.remError = ''; } catch (e) {
+      if (e.estado === 401) return sesionCaducada();
+      S.rp.remotos = []; S.rp.remError = e.message;
+    }
+    if ($('#rp-remotos')) pintarRemotos(true);
+  }
+  function pintarRemotos(entero) {
+    const caja = $('#rp-remotos');
+    if (!caja) return;
+    caja.hidden = false;
+    const todos = S.rp.remotos || [], q = (S.rp.remBuscar || '').trim().toLowerCase();
+    const l = q ? todos.filter((r) => `${r.ruta} ${r.descripcion || ''}`.toLowerCase().includes(q)) : todos;
+    const base = String((FJ.d && FJ.d.url) || '').replace(/\/?$/, '/');
+    const filas = l.map((r) => {
+      const trab = S.rp.remTrabajando === r.ruta;
+      const acc = r.local ? `<span class="chip bien">${ic('i-hecho')}${esc(tr('Ya está en la lista'))}</span>`
+        : r.vacio ? `<span class="chip">${esc(tr('Vacío'))}</span>`
+        : `<button type="button" class="boton chico" data-rp-rem="${esc(r.ruta)}"${trab ? ' disabled' : ''}>${ic(trab ? 'i-reloj' : 'i-bajar')}${esc(trab ? tr('Trayendo…') : tr('Trabajar aquí'))}</button>`;
+      return `<li><div class="rp-rem-info"><a class="enlace" href="${esc(hrefSeguro(base + r.ruta))}" target="_blank" rel="noopener"><b>${esc(r.ruta)}</b></a>
+          ${r.privado ? `<span class="chip">${ic('i-candado')}${esc(tr('Privado'))}</span>` : ''}
+          ${r.actualizado ? `<span class="dk-tenue">${esc(hace(Date.parse(r.actualizado) / 1000))}</span>` : ''}
+          ${r.descripcion ? `<small class="dk-tenue">${esc(r.descripcion)}</small>` : ''}</div>${acc}</li>`;
+    }).join('');
+    const lista = S.rp.remError ? `<div class="error" role="alert">${ic('i-aviso')}<span>${esc(S.rp.remError)}</span></div>`
+      : l.length ? `<ul class="rp-rem-lista">${filas}</ul>` : `<p class="nota">${esc(q ? tr('Ningún repositorio coincide con la búsqueda.') : tr('Aún no hay repositorios en Forgejo.'))}</p>`;
+    if (!entero && $('.rp-rem-cuerpo', caja)) { $('.rp-rem-cuerpo', caja).innerHTML = lista; return; }
+    caja.innerHTML = `<div class="tit">${ic('i-rama')}<h3 id="rp-rem-t">${esc(tr('En tu Forgejo'))}</h3><span class="der dk-tenue">${esc(num.format(todos.length))}</span></div>
+      <p class="nota">${esc(tr('Todos los repositorios de tu Forgejo. «Trabajar aquí» lo trae a la lista de arriba para que tus agentes trabajen en él; subir los cambios lo sigues decidiendo tú.'))}</p>
+      <label class="campo rp-rem-buscar"><span class="oculto">${esc(tr('Buscar repositorio'))}</span><input class="input" name="rp-rem-buscar" type="search" placeholder="${esc(tr('Buscar repositorio'))}" value="${esc(S.rp.remBuscar || '')}" autocomplete="off" spellcheck="false"></label>
+      <div class="rp-rem-cuerpo">${lista}</div>`;
+  }
+  async function trabajarRemoto(b) {
+    const ruta = b.dataset.rpRem;
+    if (!ruta || S.rp.remTrabajando) return;
+    S.rp.remTrabajando = ruta; pintarRemotos();
+    try {
+      const l = await api('POST', '/api/forgejo/repos/trabajar', { ruta });
+      S.rp.lista = Array.isArray(l) ? l : S.rp.lista;
+      pintarRepos();
+      aviso(tr('Listo: {ruta} ya está en la lista para tus agentes.', { ruta }));
+      S.rp.remTrabajando = '';
+      await cargarRemotos();
+    } catch (e) {
+      S.rp.remTrabajando = ''; pintarRemotos();
+      if (!e.cancelado) aviso(e.message, true);
+    }
   }
   // En el formulario de repositorio nuevo: con Forgejo como destino, «Solo local» lo crea también allí salvo que se marque lo contrario.
   function rpDestinoNota() {
@@ -7542,8 +7854,12 @@
         <div class="acciones"><button type="button" class="boton fantasma" data-rp="cancelar-alta">Cancelar</button><button type="submit" class="boton primario">Agregar repositorio</button></div>
       </form>
       <section id="rp-forgejo" class="tarjeta fj" aria-labelledby="fj-t" hidden></section>
-      <div id="rp-lista" class="rp-lista" aria-live="polite"><p class="esqueleto">Cargando repositorios…</p></div>`;
+      <div id="rp-lista" class="rp-lista" aria-live="polite"><p class="esqueleto">Cargando repositorios…</p></div>
+      <section id="rp-remotos" class="tarjeta rp-remotos" aria-labelledby="rp-rem-t" hidden></section>`;
     const f = $('#rp-form', c);
+    const rem = $('#rp-remotos', c);
+    rem.addEventListener('click', (ev) => { const b = ev.target.closest('[data-rp-rem]'); if (b) trabajarRemoto(b); });
+    rem.addEventListener('input', (ev) => { if (ev.target.name === 'rp-rem-buscar') { S.rp.remBuscar = ev.target.value; pintarRemotos(); } });
     c.addEventListener('click', clicRepos);
     c.addEventListener('keydown', teclasPestanas);
     f.addEventListener('submit', (ev) => { ev.preventDefault(); crearRepo(f); });
@@ -7870,17 +8186,36 @@
 
   function paginaChat(c) {
     const id = salaIdRuta();
-    S.ch = { salas: null, agentes: [], panel: {}, orden: [], id, sala: null, msgs: [], ids: new Set(), hayMas: false, vivo: {}, para: new Set(), pend: [], clave: 0, enviando: false, sug: null };
+    S.ch = { salas: null, agentes: [], panel: {}, orden: [], id, sala: null, msgs: [], ids: new Set(), hayMas: false, vivo: {}, tareas: {}, para: new Set(), pend: [], clave: 0, enviando: false, sug: null };
     c.classList.toggle('cuerpo-chat', !!id);
     if (id) return paginaSala(c, id);
     const adm = esAdmin();
-    c.innerHTML = `<div class="ag-barra"><p class="nota">${adm ? 'Conversa con tus agentes en salas.' : 'Estas son las salas que un administrador compartió contigo.'} Sin destinatario responde el primero de la sala; con <b>@Nombre</b> despiertas a quien quieras.</p>
-        ${adm ? `<div class="ch-botones">${APP_CHAT ? '' : `<button type="button" class="boton" data-ch="importar" aria-expanded="false" aria-controls="ch-imp">${ic('i-descargar')}Importar</button>`}
+    // En la app del chat lo demás (modo terminal, exportar, importar) va en el menú lateral: aquí solo las salas.
+    c.innerHTML = APP_CHAT ? `<div class="ag-barra ch-barra-app"><h2 class="ch-salas-t">Salas</h2>
+        ${adm ? `<button type="button" class="boton primario" data-ch="nueva" aria-haspopup="dialog">${ic('i-mas')}Nueva sala</button>` : ''}</div>
+      ${adm ? '' : '<p class="nota">Estas son las salas que un administrador compartió contigo.</p>'}
+      <div id="ch-lista" class="ch-lista" aria-live="polite"><p class="esqueleto">Cargando salas…</p></div>`
+      : `<div class="ag-barra"><p class="nota">${adm ? 'Conversa con tus agentes en salas.' : 'Estas son las salas que un administrador compartió contigo.'} Sin destinatario responde el primero de la sala; con <b>@Nombre</b> despiertas a quien quieras.</p>
+        ${adm ? `<div class="ch-botones"><button type="button" class="boton" data-ch="importar" aria-haspopup="dialog">${ic('i-descargar')}Importar</button>
         <a class="boton" href="/api/salas/exportar" download id="ch-exportar-todo" title="Descarga todas las salas en un archivo JSON">${ic('i-exportar')}Exportar todos</a>
-        <button type="button" class="boton primario" data-ch="nueva" aria-expanded="false" aria-controls="ch-form">${ic('i-mas')}Nueva sala</button></div>` : ''}</div>
-      ${adm ? `<form class="tarjeta ag-form ch-form" id="ch-form" data-ch-form="nueva" novalidate hidden></form>
-      <form class="tarjeta ag-form ch-imp" id="ch-imp" data-ch-form="importar" novalidate hidden>
-        <div class="tit">${ic('i-descargar')}<h3>Importar chats</h3></div>
+        <button type="button" class="boton primario" data-ch="nueva" aria-haspopup="dialog">${ic('i-mas')}Nueva sala</button></div>` : ''}</div>
+      <div id="ch-terminales" class="ch-terminales" aria-label="Agentes en modo terminal" hidden></div>
+      <div id="ch-lista" class="ch-lista" aria-live="polite"><p class="esqueleto">Cargando salas…</p></div>`;
+    c.addEventListener('click', clicChat);
+    c.addEventListener('submit', enviarFormChat);
+    c.addEventListener('input', entradaChat);
+    if (!c.chMenuSala) {   // una vez: #contenido no se rehace entre páginas
+      c.chMenuSala = true;
+      c.addEventListener('contextmenu', menuContextual);
+      c.addEventListener('pointerdown', presionInicio);
+      for (const t of ['pointerup', 'pointercancel', 'pointermove']) c.addEventListener(t, presionFin);
+      c.addEventListener('click', (e) => { if (CHM.suprimir && e.target.closest('.ch-tarj')) { e.preventDefault(); e.stopPropagation(); } CHM.suprimir = false; }, true);
+    }
+    cargarSalas();
+  }
+  // Importar chats, en ventana emergente.
+  function abrirImportar(volver) {
+    const capa = rpDialogo('Importar chats', `<form class="ag-form ch-imp" data-ch-form="importar" novalidate>
         <div class="error" role="alert" hidden></div>
         <p class="nota" style="margin-top:0">Elige un archivo de «Exportar todos» de otro Crewdeck (<code>crewdeck-chats-….json</code>) o el <code>mensajes.jsonl</code> de la Sala de casa (está en la carpeta <code>sala-datos</code>). Se crea una sala por canal o sala original; los adjuntos quedan pendientes hasta que los subas con <code>herramientas/exportar-sala.js</code>.</p>
         <div class="ag-form-campos">
@@ -7889,13 +8224,79 @@
         </div>
         <p class="nota ch-imp-res" role="status" hidden></p>
         <div class="acciones"><button type="button" class="boton fantasma" data-ch="cerrar-imp">Cerrar</button><button type="submit" class="boton primario">${ic('i-descargar')}Importar</button></div>
-      </form>` : ''}
-      <div id="ch-terminales" class="ch-terminales" aria-label="Agentes en modo terminal" hidden></div>
-      <div id="ch-lista" class="ch-lista" aria-live="polite"><p class="esqueleto">Cargando salas…</p></div>`;
-    c.addEventListener('click', clicChat);
-    c.addEventListener('submit', enviarFormChat);
-    c.addEventListener('input', entradaChat);
-    cargarSalas();
+      </form>`, volver);
+    $('input[name=archivo]', capa).focus();
+  }
+  // Nueva sala, editar o borrar, en ventana emergente (desde la lista de salas).
+  function dlgSala(s, p, volver) {
+    S.ch.orden = p === 'editar' ? (s.agentes || []).map((x) => x.id) : [];
+    const t = p === 'nueva' ? 'Nueva sala' : `${p === 'editar' ? 'Editar' : 'Borrar'} ${esc(s.nombre)}`;
+    const cuerpo = p === 'nueva' ? `<form class="ag-form ch-form" data-ch-form="nueva" novalidate>${formSalaHtml(null)}</form>` : panelSala(s, p);
+    const capa = rpDialogo(t, `<div class="ch-dlg"${s ? ` data-id="${esc(s.id)}"` : ''}>${cuerpo}</div>`, volver);
+    const i = $('input[name=nombre]', capa) || $('button[type=submit]', capa);
+    if (i) i.focus();
+  }
+  // Menú de una sala: pulsación larga (o clic derecho, o el botón de tres puntos).
+  function menuSala(s, x, y, volver) {
+    if (CHM.menu && CHM.menu.dataset.id === String(s.id) && Date.now() - CHM.abierto < 800) return;
+    cerrarMenuSala(false);
+    const fijada = (S.ch.fijadas || []).includes(String(s.id));
+    const m = document.createElement('div');
+    m.className = 'flota ch-menu'; m.setAttribute('role', 'menu'); m.dataset.id = String(s.id);
+    m.setAttribute('aria-label', `Opciones de ${s.nombre}`);
+    m.innerHTML = `<button type="button" class="fila" role="menuitem" data-ch="fijar" data-sala="${esc(s.id)}" aria-pressed="${fijada}">${ic('i-fijar')}${fijada ? 'Soltar' : 'Fijar arriba'}</button>
+      ${esAdmin() ? `<button type="button" class="fila" role="menuitem" data-ch="panel" data-panel="editar">${ic('i-ajustes')}Editar</button>
+      <button type="button" class="fila peligro" role="menuitem" data-ch="panel" data-panel="borrar">${ic('i-basura')}Borrar</button>` : ''}`;
+    document.body.appendChild(m);   // fuera de #contenido: ahí «fixed» se mueve con su desplazamiento
+    m.addEventListener('click', clicChat);
+    const w = m.offsetWidth, h = m.offsetHeight;
+    m.style.left = `${Math.max(8, Math.min(x, innerWidth - w - 8))}px`;
+    m.style.top = `${Math.max(8, Math.min(y, innerHeight - h - 8))}px`;
+    CHM.menu = m; CHM.volver = volver; CHM.abierto = Date.now();
+    const ac = CHM.ac = new AbortController(), o = { signal: ac.signal, capture: true };
+    document.addEventListener('pointerdown', (e) => { if (!m.contains(e.target)) cerrarMenuSala(false); }, o);
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cerrarMenuSala(true); return; }
+      const its = $$('[role=menuitem]', m), i = its.indexOf(document.activeElement);
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); its[(i + (e.key === 'ArrowDown' ? 1 : its.length - 1)) % its.length].focus(); }
+      if (e.key === 'Tab') cerrarMenuSala(false);
+    }, o);
+    window.addEventListener('resize', () => cerrarMenuSala(false), o);
+    $('#contenido').addEventListener('scroll', () => cerrarMenuSala(false), { signal: ac.signal, passive: true });
+    $('[role=menuitem]', m).focus({ preventScroll: true });
+    if (navigator.vibrate) try { navigator.vibrate(12); } catch (e) { /* sin vibración */ }
+  }
+  function cerrarMenuSala(devolver) {
+    if (!CHM.menu) return;
+    CHM.ac.abort(); CHM.menu.remove(); CHM.menu = null;
+    if (devolver && CHM.volver && CHM.volver.isConnected) CHM.volver.focus();
+  }
+  function menuContextual(ev) {
+    const card = ev.target.closest('.ch-tarj');
+    if (!card || !S.ch || S.ch.id) return;
+    const s = salaPorId(card.dataset.id);
+    if (!s) return;
+    ev.preventDefault();
+    clearTimeout(CHM.t);
+    menuSala(s, ev.clientX, ev.clientY, $('.ch-mas', card));
+  }
+  // iOS no lanza «contextmenu» al dejar pulsado: se mide aquí (en Android llega también contextmenu, y se abre una vez).
+  function presionInicio(ev) {
+    CHM.suprimir = false;
+    clearTimeout(CHM.t);
+    const card = ev.pointerType === 'touch' && ev.target.closest('.ch-tarj');
+    if (!card || ev.target.closest('.ch-mas') || !S.ch || S.ch.id) return;
+    CHM.x = ev.clientX; CHM.y = ev.clientY;
+    CHM.t = setTimeout(() => {
+      const s = salaPorId(card.dataset.id);
+      if (!s) return;
+      CHM.suprimir = true;
+      menuSala(s, CHM.x, CHM.y, $('.ch-mas', card));
+    }, 550);
+  }
+  function presionFin(ev) {
+    if (ev.type === 'pointermove' && Math.hypot(ev.clientX - CHM.x, ev.clientY - CHM.y) < 10) return;
+    clearTimeout(CHM.t);
   }
   function entradaChat(ev) {
     const g = ev.target.closest('form[data-ch-form]');
@@ -7911,6 +8312,7 @@
       S.ch.agentes = Array.isArray(ags) ? ags : [];
       pintarTerminalesCh();
       pintarSalas();
+      if (CJ.importar) { CJ.importar = false; abrirImportar($('#btn-cajon')); }
     } catch (e) {
       if (e.estado === 401) return sesionCaducada();
       const l = $('#ch-lista');
@@ -7953,7 +8355,7 @@
     }).join('');
   }
   function tarjetaSala(s) {
-    const u = s.ultimo, panel = S.ch.panel[s.id] || '';
+    const u = s.ultimo;
     const ags = s.agentes || [];
     const ocupados = ags.filter((a) => a.estado === 'pensando' || a.estado === 'ocupado');
     const autor = u ? (u.de && u.de.tipo === 'sistema' ? '' : `${esc(u.de ? u.de.nombre : '')}: `) : '';
@@ -7963,16 +8365,12 @@
     if (ocupados.length) chips.push(`<span class="chip acento">${ic('i-reloj')}${esc(ocupados.map((a) => a.nombre).join(', '))} ${ocupados.length === 1 ? 'trabajando' : 'trabajando'}</span>`);
     const fijada = (S.ch.fijadas || []).includes(String(s.id));
     return `<article class="tarjeta ch-tarj${fijada ? ' ch-fijada' : ''}" data-id="${esc(s.id)}" aria-labelledby="ch-n-${esc(s.id)}">
-      <button type="button" class="ib ch-fijar" data-ch="fijar" data-sala="${esc(s.id)}" aria-pressed="${fijada}" aria-label="${fijada ? 'Soltar' : 'Fijar'} ${esc(s.nombre)}" title="${fijada ? 'Soltar (deja de ir arriba)' : 'Fijar arriba'}">${ic('i-fijar')}</button>
+      <button type="button" class="ib ch-mas" data-ch="menu" aria-haspopup="menu" aria-label="Opciones de ${esc(s.nombre)}" title="Opciones (o deja pulsada la sala)">${ic('i-puntos')}</button>
       <a class="ch-abrir" href="#/chat/${encodeURIComponent(s.id)}">
         <span class="ch-ic">${ic('i-chat')}</span>
-        <span class="ch-tarj-t"><span class="ch-tarj-cab"><b id="ch-n-${esc(s.id)}">${esc(s.nombre)}</b>${chips.join('')}${u ? `<time class="ch-cuando" title="${esc(fechaMs(u.momento))}">${esc(cuandoMs(u.momento))}</time>` : ''}</span>
+        <span class="ch-tarj-t"><span class="ch-tarj-cab">${fijada ? `<span class="ch-pin" title="Fijada arriba">${ic('i-fijar')}<span class="oculto">Fijada</span></span>` : ''}<b id="ch-n-${esc(s.id)}">${esc(s.nombre)}</b>${chips.join('')}${u ? `<time class="ch-cuando" title="${esc(fechaMs(u.momento))}">${esc(cuandoMs(u.momento))}</time>` : ''}</span>
           <span class="ch-ult">${autor}${resumen}</span>
           <span class="ch-tarj-ags">${ags.map((a, i) => `<span class="chip${i === 0 ? ' acento' : ''}"${i === 0 ? ' title="Responde cuando no hay destinatario"' : ''}>${esc(a.nombre)}</span>`).join('') || '<span class="nota chica">Sin agentes</span>'}${miembrosChip(s)}</span></span></a>
-      ${esAdmin() ? `<div class="ch-tarj-acc">
-        <button type="button" class="boton chico fantasma" data-ch="panel" data-panel="editar" aria-expanded="${panel === 'editar'}" aria-label="Editar ${esc(s.nombre)}">${ic('i-ajustes')}Editar</button>
-        <button type="button" class="boton chico fantasma peligro" data-ch="panel" data-panel="borrar" aria-expanded="${panel === 'borrar'}" aria-label="Borrar ${esc(s.nombre)}">${ic('i-basura')}Borrar</button></div>` : ''}
-      ${panel && esAdmin() ? `<div class="rp-panel">${panelSala(s, panel)}</div>` : ''}
     </article>`;
   }
   // Selector de agentes con orden: el primero responde cuando nadie es mencionado.
@@ -8051,11 +8449,20 @@
     }
   }
   function clicChat(ev) {
+    if (clicAdjunto(ev)) return;
     const ap = ev.target.closest('[data-ap]');
     if (ap) return clicAprob(ap);
     const b = ev.target.closest('[data-ch]');
     if (!b) return;
     const a = b.dataset.ch;
+    const enMenu = CHM.menu && CHM.menu.contains(b), volverMenu = CHM.volver;
+    if (enMenu) cerrarMenuSala(false);
+    if (b.closest('.bk-capa') && (a === 'nueva' || a === 'cerrar' || a === 'cerrar-imp')) return rpCerrarDlg(true);
+    if (a === 'menu') {
+      const s = salaPorId((b.closest('[data-id]') || {}).dataset?.id), r = b.getBoundingClientRect();
+      if (s) menuSala(s, r.right - 200, r.bottom + 4, b);
+      return;
+    }
     if (a === 'terminal') {
       const ag = (S.ch.agentes || []).find((x) => String(x.id) === b.dataset.ag);
       if (ag) abrirTerminal({ titulo: `${ag.nombre} · modo terminal`, nombre: ag.nombre, ruta: `/api/agentes/${ag.id}/terminal`, vuelta: b });
@@ -8067,7 +8474,7 @@
       api('PUT', '/api/yo/fijadas', { sala: Number(id), fijada: si }).then((r) => {
         S.ch.fijadas = (r.salas || []).map(String);
         pintarSalas();
-        const nb = $(`[data-ch="fijar"][data-sala="${id}"]`); if (nb) nb.focus();
+        const nb = $(`[data-ch="fijar"][data-sala="${id}"]`) || (enMenu && $(`.ch-tarj[data-id="${id}"] .ch-mas`)); if (nb) nb.focus();
         aviso(si ? 'Sala fijada arriba.' : 'Sala soltada.');
       }).catch((e) => { b.disabled = false; if (e.estado === 401) return sesionCaducada(); aviso(e.message, true); });
       return;
@@ -8094,22 +8501,8 @@
       if (sig) sig.focus();
       return;
     }
-    if (a === 'nueva') {
-      const g = $('#ch-form'), abrir = g.hidden;
-      S.ch.orden = [];
-      g.innerHTML = abrir ? formSalaHtml(null) : '';
-      g.hidden = !abrir;
-      $('[data-ch="nueva"]', $('.ch-botones')).setAttribute('aria-expanded', String(abrir));
-      if (abrir) $('input[name=nombre]', g).focus(); else $('[data-ch="nueva"]', $('.ch-botones')).focus();
-      return;
-    }
-    if (a === 'importar' || a === 'cerrar-imp') {
-      const g = $('#ch-imp'), abrir = a === 'importar' ? g.hidden : false;
-      g.hidden = !abrir;
-      $('[data-ch="importar"]').setAttribute('aria-expanded', String(abrir));
-      if (abrir) { errorEn(g, ''); $('.ch-imp-res', g).hidden = true; $('input[name=archivo]', g).focus(); } else $('[data-ch="importar"]').focus();
-      return;
-    }
+    if (a === 'nueva') return dlgSala(null, 'nueva', b);
+    if (a === 'importar') return abrirImportar(b);
     if (a === 'reintentar') { $('#ch-lista').innerHTML = '<p class="esqueleto">Cargando salas…</p>'; return cargarSalas(); }
     if (a === 'reanudar') return reanudarSala(b);
     if (a === 'antes') return cargarAnteriores(b);
@@ -8118,6 +8511,7 @@
     const card = b.closest('[data-id]');
     const s = S.ch.id ? S.ch.sala : card && salaPorId(card.dataset.id);
     if (!s) return;
+    if (a === 'panel' && !S.ch.id) return dlgSala(s, b.dataset.panel, enMenu ? volverMenu : b);
     if (a === 'panel') {
       const p = b.dataset.panel;
       const abierto = S.ch.panel[s.id] === p;
@@ -8181,6 +8575,7 @@
       errorEn(f, ''); ocupado(f, true, 'Creando…');
       try {
         const s = await api('POST', '/api/salas', d);
+        rpCerrarDlg(false);
         location.hash = `#/chat/${s.id}`;
       } catch (e) {
         if (e.estado === 401) return sesionCaducada();
@@ -8199,7 +8594,7 @@
         const n = await api('PATCH', `/api/salas/${s.id}`, d);
         S.ch.panel[s.id] = '';
         aviso('Sala guardada.');
-        if (S.ch.id) { ponerEstadoSala(n); repintarPanel(n, '[data-ch="panel"][data-panel="editar"]'); } else { Object.assign(s, n); repintarPanel(s, '[data-ch="panel"][data-panel="editar"]'); }
+        if (S.ch.id) { ponerEstadoSala(n); repintarPanel(n, '[data-ch="panel"][data-panel="editar"]'); } else { Object.assign(s, n); rpCerrarDlg(true); pintarSalas(); }
       } catch (e) {
         if (e.estado === 401) return sesionCaducada();
         ocupado(f, false); errorEn(f, e.message);
@@ -8214,8 +8609,9 @@
         if (S.ch.id) { location.hash = '#/chat'; return; }
         S.ch.salas = S.ch.salas.filter((x) => x !== s);
         delete S.ch.panel[s.id];
+        rpCerrarDlg(false);
         pintarSalas();
-        $('[data-ch="nueva"]').focus();
+        const nv = $('[data-ch="nueva"]'); if (nv) nv.focus();
       } catch (e) {
         if (abierta) { abierta.perdida = false; evConectar(); }
         if (e.estado === 401) return sesionCaducada();
@@ -8358,7 +8754,11 @@
     oir('estado', ponerEstadoSala);
     oir('mensaje', (d) => meterMensajes([d]));
     oir('aprobacion', apEnMensajes);
-    oir('proceso', (d) => { (ch.vivo[d.agente] = ch.vivo[d.agente] || []).push(String(d.paso)); pintarVivo(); });
+    oir('proceso', (d) => {
+      if (Array.isArray(d.tareas)) ch.tareas[d.agente] = d.tareas;
+      else (ch.vivo[d.agente] = ch.vivo[d.agente] || []).push(String(d.paso));
+      pintarVivo();
+    });
     oir('cerrada', () => {   // el núcleo la borró o te sacaron de ella: el canal sigue solo con los avisos
       if (ch.cerrada || ch.perdida) return;
       ch.perdida = true;
@@ -8437,9 +8837,11 @@
       const ref = i < 0 ? null : $(`[data-id="${ch.msgs[i + 1].id}"]`, caja);
       caja.insertBefore(el, ref);
       if (m.de && m.de.tipo === 'agente' && ch.vivo[m.de.id]) delete ch.vivo[m.de.id];
+      if (m.de && m.de.tipo === 'agente') delete ch.tareas[m.de.id];
       if (i < 0 && !op.arriba && !op.inicial) { if (m.de && m.de.tipo === 'usuario') mio = true; else deOtros++; }
     }
     agruparCh();
+    activar3d($('#ch-msgs'));
     pintarVivo();
     if (op.inicial) return;
     if (op.arriba) { h.scrollTop = h.scrollHeight - alto; return; }
@@ -8462,16 +8864,395 @@
       prev = el;
     }
   }
+  // ---------- Adjuntos del chat: fotos, modelos 3D y documentos sin salir de Crewdeck (ene-2027) ----------
+  // Fotos → el visor de Notas (galería con todas las fotos de la sala). GLB/GLTF y STL → visor 3D en el mensaje
+  // (model-viewer, el de la Sala; el STL se pasa a GLB en el navegador). PDF, texto, código, JSON, XML, HTML, Markdown
+  // y CSV → visor de documentos a pantalla completa. Vídeo y audio, con su reproductor en el mensaje.
+  const EXT_TEXTO = new Set(('txt log md markdown json jsonl geojson xml html htm xhtml svg css scss js mjs cjs ts tsx jsx py rs go java kt kts c h cc cpp hpp cs '
+    + 'sh bash zsh ps1 bat yml yaml toml ini conf cfg properties csv tsv sql lua luau rb php pl swift dart vue gradle dockerfile makefile b3d sculta gitignore srt vtt').split(' '));
+  const extAdj = (n) => { const s = String(n || '').toLowerCase(), m = /\.([a-z0-9]{1,12})$/.exec(s); return m ? m[1] : (/^(dockerfile|makefile)$/.test(s) ? s : ''); };
+  function claseAdj(a) {
+    const t = String(a.tipo || '').toLowerCase(), x = extAdj(a.nombre);
+    if (/^image\//.test(t) && !/svg/.test(t)) return 'img';
+    if (x === 'glb' || x === 'gltf' || /gltf/.test(t)) return 'glb';
+    if (x === 'stl') return 'stl';
+    if (/^video\//.test(t) || /^(mp4|webm|mov|m4v)$/.test(x)) return 'video';
+    if (/^audio\//.test(t) || /^(mp3|ogg|oga|opus|wav|m4a|flac|aac)$/.test(x)) return 'audio';
+    if (x === 'pdf' || t === 'application/pdf') return 'pdf';
+    if (EXT_TEXTO.has(x) || /^text\//.test(t) || /json|xml|javascript|yaml|toml|svg/.test(t)) return 'doc';
+    return '';
+  }
+  const ICONO_DOC = { pdf: 'i-notas', doc: 'i-notas' };
   function htmlAdjuntoCh(a) {
     if (!a || !a.id) return '';
     const url = `/api/adjuntos/${encodeURIComponent(a.id)}`, nom = esc(a.nombre || 'archivo'), tipo = String(a.tipo || '');
-    const bajar = `<a class="chip" href="${url}" download="${nom}">${ic('i-descargar')}Descargar</a>`;
-    if (/^image\//.test(tipo) && !/svg/i.test(tipo)) {
-      return `<figure class="cm-img"><a href="${url}" target="_blank" rel="noopener" title="Abrir ${nom}"><img src="${url}" alt="${nom}" loading="lazy"></a><figcaption><span title="${nom}">${nom}</span>${bajar}</figcaption></figure>`;
+    const bajar = `<a class="chip cm-bajar" href="${url}" download="${nom}" title="Descargar ${nom}" aria-label="Descargar ${nom}">${ic('i-descargar')}</a>`;
+    const pie = (ico, extra = '') => `<figcaption>${ic(ico)}<span title="${nom}">${nom}</span><small>${esc(bytes(a.tam))}${extra}</small>${bajar}</figcaption>`;
+    const datos = `data-url="${url}" data-nom="${nom}" data-tam="${Number(a.tam) || 0}"`;
+    const clase = claseAdj(a);
+    if (clase === 'img') {
+      return `<figure class="cm-img"><button type="button" class="cm-img-ver" data-adj="img" ${datos} title="Ver ${nom}"><img src="${url}" alt="${nom}" loading="lazy"></button>${pie('i-imagen')}</figure>`;
     }
-    const modelo = /\.(glb|gltf|stl|3mf)$/i.test(a.nombre || '');
-    const ico = /^video\//.test(tipo) ? 'i-video' : /zip|tar|gzip|7z|rar/.test(tipo) ? 'i-zip' : /^image\//.test(tipo) ? 'i-imagen' : 'i-archivos';
-    return `<a class="cm-ficha" href="${url}" download="${nom}" title="Descargar ${nom}">${ic(ico)}<span class="cm-ficha-t"><b>${nom}</b><small>${esc(bytes(a.tam))}${modelo ? ' · Modelo 3D' : ''}</small></span>${ic('i-descargar', 'cm-ficha-b')}</a>`;
+    if (clase === 'glb' || clase === 'stl') {
+      return `<figure class="cm-3d"><div class="visor3d" data-modelo="${url}"${clase === 'stl' ? ' data-stl="1"' : ''}><div class="v3d-aviso">${ic('i-cubo')}<span>Cargando modelo 3D…</span></div></div>${pie('i-cubo', clase === 'stl' ? ' · STL' : '')}</figure>`;
+    }
+    if (clase === 'video') return `<figure class="cm-media"><video controls preload="metadata" src="${url}"></video>${pie('i-video')}</figure>`;
+    if (clase === 'audio') return `<figure class="cm-media cm-audio"><audio controls preload="none" src="${url}"></audio>${pie('i-volumen')}</figure>`;
+    if (clase) {
+      const x = extAdj(a.nombre).toUpperCase();
+      return `<div class="cm-ficha cm-ficha-ver"><button type="button" class="cm-ficha-abrir" data-adj="${clase}" ${datos} title="Ver ${nom}">${ic(ICONO_DOC[clase])}<span class="cm-ficha-t"><b>${nom}</b><small>${esc(bytes(a.tam))}${x ? ` · ${esc(x)}` : ''} · Ver</small></span></button>${bajar}</div>`;
+    }
+    const ico = /zip|tar|gzip|7z|rar/.test(tipo) ? 'i-zip' : /\.3mf$/i.test(a.nombre || '') ? 'i-cubo' : 'i-archivos';
+    return `<a class="cm-ficha" href="${url}" download="${nom}" title="Descargar ${nom}">${ic(ico)}<span class="cm-ficha-t"><b>${nom}</b><small>${esc(bytes(a.tam))}</small></span>${ic('i-descargar', 'cm-ficha-b')}</a>`;
+  }
+  // Clic en un adjunto del chat (antes que el resto de clicChat).
+  function clicAdjunto(ev) {
+    const b3 = ev.target.closest('[data-v3d]');
+    if (b3) { accion3d(b3); return true; }
+    const b = ev.target.closest('[data-adj]');
+    if (!b) return false;
+    ev.preventDefault();
+    const k = b.dataset.adj, it = { url: b.dataset.url, nombre: b.dataset.nom, tam: Number(b.dataset.tam) || 0, clase: k };
+    if (k === 'img') {
+      const todas = $$('.cm-img-ver', b.closest('#ch-msgs') || document);
+      abrirVisor(todas.map((x) => ({ src: x.dataset.url, alt: x.dataset.nom, nombre: x.dataset.nom })), Math.max(0, todas.indexOf(b)));
+    } else abrirDoc(it);
+    return true;
+  }
+
+  // ----- Visor 3D (model-viewer local, se descarga solo cuando aparece un modelo en pantalla) -----
+  const V3 = { carga: null, vigia: null, capa: null, blobs: new Map() };
+  const cargarMV = () => V3.carga || (V3.carga = import('/vendor/model-viewer/model-viewer.min.js').then(() => customElements.whenDefined('model-viewer')));
+  const botones3d = (grande) => `<div class="v3d-botones">`
+    + `<button type="button" data-v3d="giro" title="Parar o seguir girando" aria-label="Parar o seguir girando">${ic('i-pausa')}</button>`
+    + `<button type="button" data-v3d="centrar" title="Vista inicial" aria-label="Vista inicial">${ic('i-reiniciar')}</button>`
+    + `<button type="button" data-v3d="fondo" title="Fondo claro u oscuro" aria-label="Cambiar fondo">${ic('i-fondo')}</button>`
+    + `<button type="button" data-v3d="grande" title="${grande ? 'Cerrar (Esc)' : 'Pantalla completa'}" aria-label="${grande ? 'Cerrar' : 'Pantalla completa'}">${ic(grande ? 'i-cerrar' : 'i-pantalla')}</button></div>`;
+  function aviso3d(caja, texto) {
+    let av = $('.v3d-aviso', caja);
+    if (!av) { av = document.createElement('div'); av.className = 'v3d-aviso'; caja.append(av); }
+    av.innerHTML = `${ic('i-aviso')}<span></span>`; $('span', av).textContent = texto;
+  }
+  // STL (binario o de texto) → GLB con normales planas y un material gris, para que model-viewer lo abra.
+  function stlAGlb(buf) {
+    const dv = new DataView(buf), n = buf.byteLength >= 84 ? dv.getUint32(80, true) : 0;
+    let pos, nor;
+    if (n && 84 + n * 50 === buf.byteLength) {
+      pos = new Float32Array(n * 9); nor = new Float32Array(n * 9);
+      for (let i = 0; i < n; i++) {
+        const o = 84 + i * 50;
+        for (let v = 0; v < 3; v++) for (let c = 0; c < 3; c++) pos[i * 9 + v * 3 + c] = dv.getFloat32(o + 12 + v * 12 + c * 4, true);
+      }
+    } else {
+      const txt = new TextDecoder().decode(buf), vs = [];
+      for (const m of txt.matchAll(/vertex\s+(\S+)\s+(\S+)\s+(\S+)/g)) vs.push(+m[1], +m[2], +m[3]);
+      if (vs.length < 9) throw new Error('STL vacío');
+      pos = new Float32Array(vs.slice(0, vs.length - (vs.length % 9))); nor = new Float32Array(pos.length);
+    }
+    const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+    for (let i = 0; i < pos.length; i += 9) {
+      const a = pos.subarray(i, i + 3), b = pos.subarray(i + 3, i + 6), c = pos.subarray(i + 6, i + 9);
+      const u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], w = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+      let x = u[1] * w[2] - u[2] * w[1], y = u[2] * w[0] - u[0] * w[2], z = u[0] * w[1] - u[1] * w[0];
+      const l = Math.hypot(x, y, z) || 1; x /= l; y /= l; z /= l;
+      for (let v = 0; v < 3; v++) {
+        nor[i + v * 3] = x; nor[i + v * 3 + 1] = y; nor[i + v * 3 + 2] = z;
+        for (let k = 0; k < 3; k++) { const p = pos[i + v * 3 + k]; if (p < min[k]) min[k] = p; if (p > max[k]) max[k] = p; }
+      }
+    }
+    // El STL viene con Z hacia arriba (impresión 3D); glTF usa Y: se gira con el nodo.
+    const cuenta = pos.length / 3, bin = new Uint8Array(pos.byteLength * 2);
+    bin.set(new Uint8Array(pos.buffer, pos.byteOffset, pos.byteLength), 0); bin.set(new Uint8Array(nor.buffer, nor.byteOffset, nor.byteLength), pos.byteLength);
+    const gltf = { asset: { version: '2.0', generator: 'Crewdeck' }, scene: 0, scenes: [{ nodes: [0] }],
+      nodes: [{ mesh: 0, rotation: [-Math.SQRT1_2, 0, 0, Math.SQRT1_2] }],
+      meshes: [{ primitives: [{ attributes: { POSITION: 0, NORMAL: 1 }, material: 0 }] }],
+      materials: [{ pbrMetallicRoughness: { baseColorFactor: [0.72, 0.7, 0.66, 1], metallicFactor: 0.1, roughnessFactor: 0.6 } }],
+      buffers: [{ byteLength: bin.byteLength }],
+      bufferViews: [{ buffer: 0, byteOffset: 0, byteLength: pos.byteLength, target: 34962 }, { buffer: 0, byteOffset: pos.byteLength, byteLength: nor.byteLength, target: 34962 }],
+      accessors: [{ bufferView: 0, componentType: 5126, count: cuenta, type: 'VEC3', min, max }, { bufferView: 1, componentType: 5126, count: cuenta, type: 'VEC3' }] };
+    let js = new TextEncoder().encode(JSON.stringify(gltf));
+    const jl = (js.length + 3) & ~3, bl = (bin.length + 3) & ~3, total = 12 + 8 + jl + 8 + bl;
+    const out = new Uint8Array(total), o = new DataView(out.buffer);
+    o.setUint32(0, 0x46546C67, true); o.setUint32(4, 2, true); o.setUint32(8, total, true);
+    o.setUint32(12, jl, true); o.setUint32(16, 0x4E4F534A, true); out.fill(0x20, 20, 20 + jl); out.set(js, 20);
+    o.setUint32(20 + jl, bl, true); o.setUint32(24 + jl, 0x004E4942, true); out.set(bin, 28 + jl);
+    js = null;
+    return new Blob([out], { type: 'model/gltf-binary' });
+  }
+  async function fuente3d(caja) {
+    const url = caja.dataset.modelo;
+    if (!caja.dataset.stl) return url;
+    if (V3.blobs.has(url)) return V3.blobs.get(url);
+    const r = await fetch(url, { credentials: 'same-origin' });
+    if (!r.ok) throw new Error('descarga');
+    const u = URL.createObjectURL(stlAGlb(await r.arrayBuffer()));
+    V3.blobs.set(url, u);
+    return u;
+  }
+  function crear3d(caja, src, grande = false) {
+    const mv = document.createElement('model-viewer');
+    const attrs = { src, 'camera-controls': '', 'auto-rotate': '', 'auto-rotate-delay': '0', 'rotation-per-second': '25deg', 'shadow-intensity': '1',
+      exposure: '1.05', 'interaction-prompt': 'none', 'touch-action': grande ? 'none' : 'pan-y', alt: 'Modelo 3D', loading: 'eager', reveal: 'auto' };
+    for (const [k, v] of Object.entries(attrs)) mv.setAttribute(k, v);
+    mv.addEventListener('load', () => { const av = $('.v3d-aviso', caja); if (av) av.remove(); caja.classList.add('listo'); });
+    mv.addEventListener('error', () => aviso3d(caja, 'No pude abrir el modelo (usa Descargar)'));
+    caja.append(mv); caja.insertAdjacentHTML('beforeend', botones3d(grande));
+  }
+  async function montar3d(caja) {
+    if (!caja.isConnected || $('model-viewer', caja)) return;
+    try { await cargarMV(); } catch { V3.carga = null; return aviso3d(caja, 'No se pudo cargar el visor 3D (usa Descargar)'); }
+    let src;
+    try { src = await fuente3d(caja); } catch { return aviso3d(caja, 'No pude leer el modelo (usa Descargar)'); }
+    if (caja.isConnected && !$('model-viewer', caja)) crear3d(caja, src);
+  }
+  function activar3d(raiz) {
+    if (!V3.vigia && 'IntersectionObserver' in window) {
+      V3.vigia = new IntersectionObserver((es) => es.forEach((e) => { if (e.isIntersecting) { V3.vigia.unobserve(e.target); montar3d(e.target); } }), { rootMargin: '300px' });
+    }
+    for (const c of $$('.visor3d:not([data-listo])', raiz)) { c.dataset.listo = '1'; V3.vigia ? V3.vigia.observe(c) : montar3d(c); }
+  }
+  function abrir3dGrande(origen) {
+    if (!V3.capa) {
+      V3.capa = document.createElement('div');
+      V3.capa.className = 'v3d-capa'; V3.capa.hidden = true;
+      V3.capa.setAttribute('role', 'dialog'); V3.capa.setAttribute('aria-modal', 'true'); V3.capa.setAttribute('aria-label', 'Modelo 3D');
+      V3.capa.innerHTML = '<div class="visor3d"></div>';
+      V3.capa.addEventListener('click', (e) => { const b = e.target.closest('[data-v3d]'); if (b) accion3d(b); });
+      document.body.appendChild(V3.capa);
+      document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !V3.capa.hidden) { e.preventDefault(); e.stopPropagation(); cerrar3dGrande(); } }, true);
+    }
+    const caja = $('.visor3d', V3.capa), mv = $('model-viewer', origen);
+    caja.className = 'visor3d' + (origen.classList.contains('claro') ? ' claro' : '');
+    caja.innerHTML = `<div class="v3d-aviso">${ic('i-cubo')}<span>Cargando…</span></div>`;
+    V3.capa.hidden = false; document.body.classList.add('con-visor');
+    cargarMV().then(() => crear3d(caja, mv ? mv.getAttribute('src') : origen.dataset.modelo, true)).catch(() => aviso3d(caja, 'No se pudo cargar el visor 3D'));
+    $('[data-v3d]', caja) && $('[data-v3d]', caja).focus();
+  }
+  function cerrar3dGrande() {
+    if (!V3.capa || V3.capa.hidden) return false;
+    V3.capa.hidden = true; $('.visor3d', V3.capa).innerHTML = ''; document.body.classList.remove('con-visor');
+    return true;
+  }
+  function accion3d(b) {
+    const caja = b.closest('.visor3d'), mv = $('model-viewer', caja), acc = b.dataset.v3d;
+    if (acc === 'grande') return caja.closest('.v3d-capa') ? cerrar3dGrande() : abrir3dGrande(caja);
+    if (acc === 'fondo') return caja.classList.toggle('claro');
+    if (!mv) return;
+    if (acc === 'giro') {
+      const gira = mv.hasAttribute('auto-rotate'); gira ? mv.removeAttribute('auto-rotate') : mv.setAttribute('auto-rotate', '');
+      b.innerHTML = ic(gira ? 'i-reanudar' : 'i-pausa');
+    }
+    if (acc === 'centrar') { mv.cameraOrbit = 'auto auto auto'; mv.fieldOfView = 'auto'; mv.cameraTarget = 'auto auto auto'; if (mv.jumpCameraToGoal) mv.jumpCameraToGoal(); }
+  }
+
+  // ----- Visor de documentos -----
+  const DV = { capa: null, cuerpo: null, it: null, texto: '', modo: '', pdf: null, zoom: 1, hist: false, vuelta: null, gen: 0 };
+  const MAX_TEXTO = 5 * 1024 * 1024;
+  let pdfjsLib = null;
+  async function cargarPdfjs() {
+    if (pdfjsLib) return pdfjsLib;
+    const lib = await import('/vendor/pdfjs/pdf.min.mjs');
+    lib.GlobalWorkerOptions.workerSrc = '/vendor/pdfjs/pdf.worker.min.mjs';
+    return (pdfjsLib = lib);
+  }
+  function dvCrear() {
+    const capa = document.createElement('div');
+    capa.className = 'dv'; capa.hidden = true;
+    capa.setAttribute('role', 'dialog'); capa.setAttribute('aria-modal', 'true'); capa.setAttribute('aria-label', 'Visor de documentos');
+    const b = (acc, i, t, cl = '') => `<button type="button" class="vs-ib ${cl}" data-dv="${acc}" title="${t}" aria-label="${t}">${ic(i)}</button>`;
+    capa.innerHTML = `<div class="dv-barra">${b('cerrar', 'i-atras', 'Cerrar (Esc)', 'dv-volver')}
+        <span class="dv-ico">${ic('i-notas')}</span><span class="dv-tit"><b></b><small></small></span>
+        <div class="dv-modos" role="tablist"></div><span class="dv-zoom" hidden>${b('menos', 'i-reducir', 'Alejar')}<span class="dv-pct">100 %</span>${b('mas', 'i-ampliar', 'Acercar')}</span>
+        ${b('copiar', 'i-copiar', 'Copiar el texto', 'dv-copiar')}<a class="vs-ib dv-bajar" title="Descargar" aria-label="Descargar">${ic('i-descargar')}</a>${b('cerrar', 'i-cerrar', 'Cerrar (Esc)', 'dv-x')}</div>
+      <div class="dv-cuerpo" tabindex="-1"></div>`;
+    document.body.appendChild(capa);
+    Object.assign(DV, { capa, cuerpo: $('.dv-cuerpo', capa) });
+    capa.addEventListener('click', (e) => {
+      const bt = e.target.closest('[data-dv]');
+      if (!bt) return;
+      const a = bt.dataset.dv;
+      if (a === 'cerrar') dvCerrar();
+      else if (a === 'copiar') copiarTexto(DV.texto).then((ok) => aviso(ok ? 'Texto copiado.' : 'No se pudo copiar.', !ok));
+      else if (a === 'mas' || a === 'menos') dvZoom(DV.zoom * (a === 'mas' ? 1.25 : 0.8));
+      else if (a.startsWith('modo-')) dvModo(a.slice(5));
+    });
+    document.addEventListener('keydown', (e) => {
+      if (DV.capa.hidden) return;
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); dvCerrar(); }
+      else if (DV.pdf && (e.ctrlKey || e.metaKey) && (e.key === '+' || e.key === '=' || e.key === '-')) { e.preventDefault(); dvZoom(DV.zoom * (e.key === '-' ? 0.8 : 1.25)); }
+    }, true);
+    window.addEventListener('popstate', () => { if (!DV.capa.hidden) { DV.hist = false; dvCerrar(); } });
+    // Pellizco en el PDF (con un dedo se desplaza normal).
+    let p = null;
+    const d2 = (t) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+    DV.cuerpo.addEventListener('touchstart', (e) => { if (DV.pdf && e.touches.length === 2) p = { d: d2(e.touches), z: DV.zoom }; }, { passive: true });
+    DV.cuerpo.addEventListener('touchmove', (e) => { if (p && e.touches.length === 2) { e.preventDefault(); dvZoom(p.z * d2(e.touches) / p.d, true); } }, { passive: false });
+    DV.cuerpo.addEventListener('touchend', (e) => { if (e.touches.length < 2) p = null; });
+  }
+  const MODOS_DOC = { md: [['vista', 'Vista'], ['codigo', 'Texto']], markdown: [['vista', 'Vista'], ['codigo', 'Texto']],
+    html: [['vista', 'Vista'], ['codigo', 'Código']], htm: [['vista', 'Vista'], ['codigo', 'Código']], xhtml: [['vista', 'Vista'], ['codigo', 'Código']],
+    svg: [['vista', 'Imagen'], ['codigo', 'Código']], csv: [['vista', 'Tabla'], ['codigo', 'Texto']], tsv: [['vista', 'Tabla'], ['codigo', 'Texto']],
+    json: [['vista', 'Ordenado'], ['codigo', 'Original']], geojson: [['vista', 'Ordenado'], ['codigo', 'Original']] };
+  async function abrirDoc(it) {
+    if (!DV.capa) dvCrear();
+    const gen = ++DV.gen;
+    dvLimpiar();
+    DV.it = it; DV.texto = ''; DV.zoom = 1;
+    const x = extAdj(it.nombre);
+    $('.dv-tit b', DV.capa).textContent = it.nombre;
+    $('.dv-tit small', DV.capa).textContent = [bytes(it.tam), (x || 'archivo').toUpperCase()].filter(Boolean).join(' · ');
+    $('.dv-ico', DV.capa).innerHTML = ic('i-notas');
+    const baj = $('.dv-bajar', DV.capa); baj.href = it.url; baj.download = it.nombre;
+    const modos = it.clase === 'pdf' ? [] : (MODOS_DOC[x] || []);
+    $('.dv-modos', DV.capa).innerHTML = modos.map(([k, t]) => `<button type="button" role="tab" data-dv="modo-${k}" aria-selected="false">${t}</button>`).join('');
+    $('.dv-zoom', DV.capa).hidden = it.clase !== 'pdf';
+    $('.dv-copiar', DV.capa).hidden = it.clase === 'pdf';
+    DV.cuerpo.className = 'dv-cuerpo'; DV.cuerpo.innerHTML = `<p class="dv-cargando">${ic('i-reloj')}Abriendo ${esc(it.nombre)}…</p>`;
+    if (DV.capa.hidden) {
+      DV.vuelta = document.activeElement;
+      DV.capa.hidden = false; document.body.classList.add('con-visor');
+      history.pushState({ visorDoc: 1 }, '', location.href); DV.hist = true;
+      $('.dv-x', DV.capa).focus({ preventScroll: true });
+    }
+    try {
+      const r = await fetch(it.url, { credentials: 'same-origin' });
+      if (!r.ok) throw new Error(r.status === 404 ? 'Ese archivo ya no existe.' : `No se pudo descargar (${r.status}).`);
+      if (it.clase === 'pdf') return await dvPdf(await r.arrayBuffer(), gen);
+      const buf = await r.arrayBuffer();
+      if (gen !== DV.gen) return;
+      const corto = buf.byteLength > MAX_TEXTO;
+      DV.texto = new TextDecoder('utf-8').decode(corto ? buf.slice(0, MAX_TEXTO) : buf);
+      DV.corto = corto;
+      dvModo(modos.length ? modos[0][0] : 'codigo');
+    } catch (e) {
+      if (gen !== DV.gen) return;
+      DV.cuerpo.innerHTML = `<div class="dv-error">${ic('i-aviso')}<p>No se pudo abrir el documento.</p><small></small><a class="boton" href="${it.url}" download="${esc(it.nombre)}">${ic('i-descargar')}Descargarlo</a></div>`;
+      $('.dv-error small', DV.cuerpo).textContent = e.message && !/pdf|worker|import/i.test(e.message) ? e.message : '';
+    }
+  }
+  function dvLimpiar() {
+    if (DV.pdf) { try { DV.pdf.destroy(); } catch { /* ya cerrado */ } DV.pdf = null; }
+    if (DV.blob) { URL.revokeObjectURL(DV.blob); DV.blob = null; }
+  }
+  function dvCerrar() {
+    if (!DV.capa || DV.capa.hidden) return false;
+    DV.gen++; dvLimpiar();
+    DV.capa.hidden = true; DV.cuerpo.innerHTML = ''; DV.texto = '';
+    if (!(VS.abierto || (V3.capa && !V3.capa.hidden))) document.body.classList.remove('con-visor');
+    if (DV.hist) { DV.hist = false; history.back(); }
+    if (DV.vuelta && DV.vuelta.isConnected) DV.vuelta.focus({ preventScroll: true });
+    return true;
+  }
+  // Resaltado sencillo: JSON (claves, textos, números) y etiquetas de XML/HTML. Siempre sobre texto ya escapado.
+  // Texto → base64 (UTF-8), por trozos para no pasar de los argumentos que admite una llamada.
+  function textoBase64(t) {
+    const b = new TextEncoder().encode(t);
+    let s = '';
+    for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000));
+    return btoa(s);
+  }
+  function dvColorear(t, x) {
+    const e = esc(t);
+    if (/^(json|jsonl|geojson)$/.test(x)) {
+      return e.replace(/(&quot;(?:[^&\\]|\\.|&(?!quot;))*?&quot;)(\s*:)?|\b(true|false|null)\b|(-?\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b)/g,
+        (m, s, dos, lit, num) => (s ? `<span class="${dos ? 'dv-k' : 'dv-s'}">${s}</span>${dos || ''}` : lit ? `<span class="dv-l">${lit}</span>` : `<span class="dv-n">${num}</span>`));
+    }
+    if (/^(xml|html|htm|xhtml|svg|vue)$/.test(x)) {
+      return e.replace(/(&lt;!--[\s\S]*?--&gt;)|(&lt;\/?)([\w:.-]+)((?:[^&]|&(?!gt;))*?)(\/?&gt;)/g, (m, com, a, tag, attrs, c) => {
+        if (com) return `<span class="dv-c">${com}</span>`;
+        const at = attrs.replace(/([\w:.-]+)(=)(&quot;.*?&quot;|&#39;.*?&#39;)/g, '<span class="dv-a">$1</span>$2<span class="dv-s">$3</span>');
+        return `<span class="dv-t">${a}${tag}</span>${at}<span class="dv-t">${c}</span>`;
+      });
+    }
+    return e;
+  }
+  function dvCodigo(t, x) {
+    const lineas = dvColorear(t, x).split('\n');
+    if (lineas.length > 1 && lineas[lineas.length - 1] === '') lineas.pop();
+    return `<pre class="dv-cod"><code>${lineas.map((l) => `<span class="dv-ln">${l || ' '}</span>`).join('')}</code></pre>`;
+  }
+  function dvCsv(t, sep) {
+    const filas = []; let f = [], c = '', q = false;
+    for (let i = 0; i < t.length && filas.length <= 2000; i++) {
+      const ch = t[i];
+      if (q) { if (ch === '"') { if (t[i + 1] === '"') { c += '"'; i++; } else q = false; } else c += ch; }
+      else if (ch === '"') q = true;
+      else if (ch === sep) { f.push(c); c = ''; }
+      else if (ch === '\n' || ch === '\r') { if (ch === '\r' && t[i + 1] === '\n') i++; f.push(c); filas.push(f); f = []; c = ''; }
+      else c += ch;
+    }
+    if (c || f.length) { f.push(c); filas.push(f); }
+    if (!filas.length) return '<p class="dv-cargando">Sin datos.</p>';
+    const [cab, ...resto] = filas, mas = filas.length > 2000;
+    return `<div class="dv-tabla"><table><thead><tr>${cab.map((h) => `<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${resto.slice(0, 1999).map((r) => `<tr>${r.map((v) => `<td>${esc(v)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>${mas ? '<p class="dv-nota">Se muestran las primeras 2000 filas.</p>' : ''}`;
+  }
+  function dvModo(modo) {
+    const it = DV.it, x = extAdj(it.nombre), t = DV.texto;
+    DV.modo = modo;
+    for (const b of $$('.dv-modos [data-dv]', DV.capa)) b.setAttribute('aria-selected', String(b.dataset.dv === `modo-${modo}`));
+    if (DV.blob) { URL.revokeObjectURL(DV.blob); DV.blob = null; }
+    const nota = DV.corto ? `<p class="dv-nota">El archivo es muy grande: se muestran los primeros ${bytes(MAX_TEXTO)}. Descárgalo para verlo entero.</p>` : '';
+    let h;
+    DV.cuerpo.className = `dv-cuerpo dv-${modo}`;
+    if (modo === 'vista' && (x === 'md' || x === 'markdown')) h = `<article class="md dv-md">${md(t)}</article>`;
+    else if (modo === 'vista' && /^(html|htm|xhtml)$/.test(x)) {
+      // Sin scripts ni formularios (iframe aislado): se ve el diseño, nada se ejecuta en Crewdeck.
+      h = '<iframe class="dv-html" sandbox="" referrerpolicy="no-referrer" title="Vista del HTML"></iframe>';
+    } else if (modo === 'vista' && x === 'svg') {
+      // data: y no blob: (auditoría 2027-01-01): un blob: es de este origen y, abierto en otra pestaña, los scripts del
+      // SVG (de un agente, por ejemplo) correrían con la sesión de Crewdeck. Un data: tiene origen propio.
+      h = `<div class="dv-img"><img src="data:image/svg+xml;base64,${textoBase64(t)}" alt="${esc(it.nombre)}"></div>`;
+    } else if (modo === 'vista' && (x === 'csv' || x === 'tsv')) h = dvCsv(t, x === 'tsv' ? '\t' : (t.split('\n')[0].split(';').length > t.split('\n')[0].split(',').length ? ';' : ','));
+    else if (modo === 'vista' && /json$/.test(x)) {
+      let bonito = t;
+      try { bonito = JSON.stringify(JSON.parse(t), null, 2); } catch { /* no es JSON válido: se muestra tal cual */ }
+      h = dvCodigo(bonito, x);
+    } else h = dvCodigo(t, x);
+    DV.cuerpo.innerHTML = nota + h;
+    const fr = $('.dv-html', DV.cuerpo);
+    if (fr) fr.srcdoc = t;
+    DV.cuerpo.scrollTop = 0;
+  }
+  async function dvPdf(datos, gen) {
+    const lib = await cargarPdfjs();
+    if (gen !== DV.gen) return;
+    const doc = await lib.getDocument({ data: datos, isEvalSupported: false, standardFontDataUrl: '/vendor/pdfjs/fuentes/' }).promise;
+    if (gen !== DV.gen) { doc.destroy(); return; }
+    DV.pdf = doc;
+    $('.dv-tit small', DV.capa).textContent = `${bytes(DV.it.tam)} · PDF · ${doc.numPages} ${doc.numPages === 1 ? 'página' : 'páginas'}`;
+    DV.cuerpo.className = 'dv-cuerpo dv-pdf'; DV.cuerpo.innerHTML = '<div class="dv-paginas"></div>';
+    const pags = $('.dv-paginas', DV.cuerpo);
+    const ancho = Math.min(DV.cuerpo.clientWidth - 24, 980), dpr = Math.min(devicePixelRatio || 1, 2);
+    // Se crean todas las hojas con su tamaño y se dibujan al acercarse a la pantalla.
+    const vigia = new IntersectionObserver((es) => es.forEach(async (e) => {
+      if (!e.isIntersecting || e.target.dataset.hecha) return;
+      e.target.dataset.hecha = '1'; vigia.unobserve(e.target);
+      try {
+        const pag = await doc.getPage(Number(e.target.dataset.n)), v1 = pag.getViewport({ scale: 1 });
+        const vp = pag.getViewport({ scale: (ancho / v1.width) * dpr * 2 });
+        const cv = document.createElement('canvas'); cv.width = vp.width; cv.height = vp.height;
+        await pag.render({ canvasContext: cv.getContext('2d'), viewport: vp }).promise;
+        if (gen === DV.gen) e.target.replaceChildren(cv);
+      } catch { /* documento cerrado mientras dibujaba */ }
+    }), { root: DV.cuerpo, rootMargin: '600px 0px' });
+    for (let n = 1; n <= doc.numPages; n++) {
+      const pag = await doc.getPage(n);
+      if (gen !== DV.gen) return;
+      const v1 = pag.getViewport({ scale: 1 }), h = document.createElement('div');
+      h.className = 'dv-hoja'; h.dataset.n = n; h.style.aspectRatio = `${v1.width} / ${v1.height}`; h.setAttribute('aria-label', `Página ${n}`);
+      pags.append(h); vigia.observe(h);
+    }
+    dvZoom(1);
+  }
+  function dvZoom(z, pellizco) {
+    const pags = $('.dv-paginas', DV.cuerpo);
+    if (!pags) return;
+    const ant = DV.zoom, c = DV.cuerpo;
+    DV.zoom = Math.min(4, Math.max(0.5, z));
+    const fy = (c.scrollTop + c.clientHeight / 2) / (c.scrollHeight || 1), fx = (c.scrollLeft + c.clientWidth / 2) / (c.scrollWidth || 1);
+    pags.style.width = `${Math.round(Math.min(980, c.clientWidth - 24) * DV.zoom)}px`;
+    $('.dv-pct', DV.capa).textContent = `${Math.round(DV.zoom * 100)} %`;
+    if (ant !== DV.zoom || pellizco) { c.scrollTop = fy * c.scrollHeight - c.clientHeight / 2; c.scrollLeft = fx * c.scrollWidth - c.clientWidth / 2; }
   }
   // Proceso del turno como en la Sala (25-dic): resumen «Trabajó 7 min · 113 pasos» con chips (leyó, buscó, editó, ejecutó),
   // y al abrirlo las etapas (los textos intermedios del agente) con cada acción en lenguaje normal; el comando real solo
@@ -8661,9 +9442,62 @@
     return '';
   }
 
+  // ----- Comandos partidos en pasos (idea de WaveMascot, ene-2027): un renglón por &&, ||, ; o | fuera de comillas y
+  // de $( ), y la lista de programas que usa. Mismo criterio que telegram.rs::pasos. -----
+  function cmdPasos(c) {
+    const v = [];
+    let cur = '', op = '', q = null, esc_ = false, prof = 0;
+    for (let i = 0; i < c.length; i++) {
+      const x = c[i];
+      if (esc_) { cur += x; esc_ = false; continue; }
+      if (x === '\\' && q !== "'") { cur += x; esc_ = true; continue; }
+      if (q) { cur += x; if (x === q) q = null; continue; }
+      if (x === "'" || x === '"' || x === '`') { q = x; cur += x; continue; }
+      if (x === '(') prof++;
+      else if (x === ')' && prof) prof--;
+      if (!prof) {
+        const d = c.slice(i, i + 2);
+        const sep = d === '&&' || d === '||' ? d : x === ';' || x === '|' || x === '\n' ? x : '';
+        if (sep) {
+          if (cur.trim()) v.push({ op, t: cur.trim() });
+          op = sep === '\n' ? ';' : sep; cur = ''; i += sep.length - 1;
+          continue;
+        }
+      }
+      cur += x;
+    }
+    if (cur.trim()) v.push({ op, t: cur.trim() });
+    return v;
+  }
+  const CMD_ANTES = new Set(['sudo', 'env', 'nohup', 'nice', 'time', 'exec', 'command', 'doas']);
+  const CMD_CLAVE = new Set(['if', 'then', 'else', 'elif', 'fi', 'for', 'while', 'until', 'do', 'done', 'case', 'esac', '!', '{', '}', 'in']);
+  function cmdPrograma(t) {
+    const w = t.replace(/^[({\s]+/, '').split(/\s+/);
+    let i = 0, tras = false;
+    while (i < w.length) {
+      const x = w[i], base = x.split('/').pop();
+      if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(x) || CMD_ANTES.has(base) || CMD_CLAVE.has(x)) { tras = CMD_ANTES.has(base) || tras; i++; continue; }
+      if (tras && x.startsWith('-')) { i += /^-[ugnCDpT]$/.test(x) ? 2 : 1; continue; }
+      break;
+    }
+    const p = (w[i] || '').replace(/^["'(]+|["');]+$/g, '').split('/').pop();
+    return /^[\w.+-]+$/.test(p) && !CMD_CLAVE.has(p) ? p : '';
+  }
+  function apCmdsHtml(l) {
+    return (l || []).map((c) => {
+      const ps = cmdPasos(String(c));
+      if (ps.length < 2) return `<span class="ap-l">${esc(c)}</span>`;
+      return `<span class="ap-l ap-varios" title="${esc(c)}">${ps.map((p, i) => `<span class="ap-p">${i ? `<b class="ap-op" title="${esc(AP_OP[p.op] || '')}">${esc(p.op)}</b> ` : ''}${esc(p.t)}</span>`).join('')}</span>`;
+    }).join('');
+  }
+  const AP_OP = { '&&': 'Sigue solo si el paso anterior salió bien', '||': 'Sigue solo si el paso anterior falló', ';': 'Sigue pase lo que pase', '|': 'Recibe lo que escribe el paso anterior' };
+  function apProgramasHtml(l) {
+    const ps = [...new Set((l || []).flatMap((c) => cmdPasos(String(c)).map((p) => cmdPrograma(p.t))).filter(Boolean))];
+    return ps.length ? `<p class="ap-tipos ap-progs">${ic('i-terminal')}<span>${ps.length === 1 ? 'Programa' : 'Programas'}: ${ps.map((p) => `<code>${esc(p)}</code>`).join(' ')}</span></p>` : '';
+  }
   function htmlAprobacion(a) {
     const pel = Array.isArray(a.peligros) && a.peligros.length > 0, pend = a.estado === 'pendiente', eq = (a.equipo && a.equipo.nombre) || 'equipo';
-    const cmds = (a.comandos || []).map((c) => `<span class="ap-l">${esc(c)}</span>`).join('\n');
+    const cmds = apCmdsHtml(a.comandos);
     let pie;
     if (pend) {
       const caduca = Number(a.creada) ? horaMs((Number(a.creada) + 600) * 1000) : '';
@@ -8702,6 +9536,7 @@
       ${origenAprob(a)}
       ${pel ? `<p class="ap-pel">${ic('i-aviso')}<span><b>Peligroso:</b> ${esc(a.peligros.join(', '))}. Se aprueba de una en una.</span></p>` : ''}
       <pre class="ap-cmds" aria-label="Comandos">${cmds}</pre>
+      ${apProgramasHtml(a.comandos)}
       ${guionesAprob(a)}
       ${Array.isArray(a.tipos) && a.tipos.length ? `<p class="ap-tipos">${ic('i-etiqueta')}<span>Tipo: ${esc(tiposTxt(a.tipos))}</span></p>` : ''}
       ${pend && Array.isArray(a.quince_carpetas) && a.quince_carpetas.length ? `<p class="ap-tipos">${ic('i-carpeta')}<span>«Aprobar 15 min» deja tocar archivos solo en: ${a.quince_carpetas.map((c) => `<code>${esc(c)}</code>`).join(', ')}</span></p>` : ''}
@@ -8801,6 +9636,7 @@
     $('#ch-sub').textContent = n ? `${n} ${n === 1 ? 'agente' : 'agentes'} · pausa tras ${s.max_seguidos} turnos seguidos` : 'Sin agentes';
     ponerTitulo('Chat', s.nombre, `${s.nombre} · Chat`);
     for (const a of s.agentes || []) if (a.estado !== 'pensando' && ch.vivo[a.id] && !ch.vivo[a.id].fin) delete ch.vivo[a.id];
+    for (const a of s.agentes || []) if (a.estado !== 'pensando') delete ch.tareas[a.id];
     const ids = new Set((s.agentes || []).map((a) => a.id));
     for (const id of [...ch.para]) if (!ids.has(id)) ch.para.delete(id);
     pintarAgentesSala();
@@ -8932,8 +9768,11 @@
       const pasos = ch.vivo[a.id] || [];
       const ult = pasos[pasos.length - 1] || a.detalle || '';
       const previos = pasos.slice(-4, -1).reverse();
-      return `<div class="ch-trabajo" data-ag="${esc(a.id)}"><div class="ch-trabajo-cab">${icAgCh(a)}<span><b>${esc(a.nombre)}</b> <span class="puntos">está trabajando</span></span>${pasos.length ? `<small>paso ${pasos.length}</small>` : ''}</div>
-        <div class="ch-trabajo-barra"><i></i></div>
+      const tl = ch.tareas[a.id] || [], hechas = tl.filter((t) => t.estado === 'hecha').length;
+      const tareasHtml = tl.length ? `<ol class="ch-tareas" aria-label="Lista de tareas de ${esc(a.nombre)}: ${hechas} de ${tl.length} hechas">${tl.map((t) => `<li class="t-${esc(t.estado)}">${ic(t.estado === 'hecha' ? 'i-hecho' : t.estado === 'haciendo' ? 'i-reloj' : t.estado === 'cancelada' ? 'i-cerrar' : 'i-punto')}<span>${esc(t.texto)}</span></li>`).join('')}</ol>` : '';
+      return `<div class="ch-trabajo" data-ag="${esc(a.id)}"><div class="ch-trabajo-cab">${icAgCh(a)}<span><b>${esc(a.nombre)}</b> <span class="puntos">está trabajando</span></span>${tl.length ? `<small class="ch-tareas-n">${hechas} de ${tl.length} tareas</small>` : pasos.length ? `<small>paso ${pasos.length}</small>` : ''}</div>
+        ${tl.length ? `<div class="ch-trabajo-barra fija" role="progressbar" aria-valuemin="0" aria-valuemax="${tl.length}" aria-valuenow="${hechas}"><i style="width:${Math.max(4, Math.round((hechas / tl.length) * 100))}%"></i></div>` : '<div class="ch-trabajo-barra"><i></i></div>'}
+        ${tareasHtml}
         ${ult ? `<div class="ch-trabajo-ahora">${ic('i-terminal')}<span>${esc(ult)}</span></div>` : ''}
         ${previos.length ? `<div class="ch-trabajo-antes">Antes: ${previos.map(esc).join(' · ')}</div>` : ''}</div>`;
     }).join('');
@@ -9774,7 +10613,11 @@
           <nav class="ruta-pill" aria-label="Ruta"></nav>
           <span class="seg" role="group" aria-label="Vista">
             <button type="button" class="ib" data-ar-vista="cuadros" aria-label="Cuadrícula" title="Cuadrícula">${ic('i-cuadricula')}</button>
-            <button type="button" class="ib" data-ar-vista="lista" aria-label="Lista" title="Lista">${ic('i-lista')}</button></span>
+            <button type="button" class="ib" data-ar-vista="lista" aria-label="Lista" title="Lista">${ic('i-lista')}</button>
+            <button type="button" class="ib" data-ar-vista="fotos" aria-label="Fotos por meses" title="Fotos por meses">${ic('i-imagen')}</button></span>
+          <button type="button" class="boton chico ar-estante-b" data-ar="estante" title="Estante: lo que juntaste para copiar o mover" hidden>${ic('i-estante')}<span>Estante</span><b class="ar-estante-n">0</b></button>
+          <button type="button" class="ib" data-ar="deshacer" aria-label="Deshacer" title="Deshacer (Ctrl+Z)" hidden>${ic('i-deshacer')}</button>
+          <button type="button" class="ib" data-ar="rehacer" aria-label="Rehacer" title="Rehacer (Ctrl+Y)" hidden>${ic('i-rehacer')}</button>
           <button type="button" class="ib" data-ar="orden" aria-label="Ordenar y mostrar" title="Ordenar" aria-haspopup="menu" aria-expanded="false">${ic('i-orden')}</button>
           <label class="ar-buscar">${ic('i-buscar')}<input type="search" id="ar-filtro" placeholder="Buscar aquí" aria-label="Buscar en esta carpeta" autocomplete="off"></label>
           <button type="button" class="boton chico ar-escribe" data-ar="nueva">${ic('i-mas')}<span>Nueva carpeta</span></button>
@@ -9784,7 +10627,7 @@
         <div class="ar-cuerpo" id="ar-cuerpo" tabindex="-1"><p class="esqueleto">Cargando…</p></div>
         <div class="ar-soltar" hidden>${ic('i-exportar')}<b>Suelta para subir aquí</b></div>
         <div class="selbar" role="toolbar" aria-label="Selección" hidden></div>
-        <div class="subida" role="status" hidden></div>
+        <div class="ar-pila"><div class="ar-copias" role="region" aria-label="Copias en marcha" hidden></div><div class="subida" role="status" hidden></div></div>
       </section>
       <button type="button" class="ar-fab ar-escribe" data-ar="subir" aria-label="Subir archivos">${ic('i-exportar')}</button>
     </div>`;
@@ -9797,7 +10640,8 @@
     k.addEventListener('touchstart', arToqueIni, { passive: true });
     k.addEventListener('touchmove', arToqueFin, { passive: true });
     k.addEventListener('touchend', arToqueFin);
-    $('#ar-filtro', k).addEventListener('input', (e) => { AR.filtro = e.target.value; arPintarLista(); });
+    $('#ar-filtro', k).addEventListener('input', (e) => { AR.filtro = e.target.value; if (AR.global && AR.filtro.trim() !== AR.global.q) AR.global = null; arPintarLista(); });
+    $('#ar-filtro', k).addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.value.trim().length >= 2) { e.preventDefault(); arBuscarTodo(e.target.value.trim()); } });
     $('#ar-archivo', k).addEventListener('change', (e) => { const l = [...e.target.files]; e.target.value = ''; arSubir(l); });
     const zona = $('.zona', k);
     let dentro = 0;
@@ -9811,8 +10655,464 @@
       if (arEscritura()) arSubir([...e.dataTransfer.files]);
     });
     arCargarFuentes(true);
+    arPintarEstante();
+    arCopiasPedir();
   }
   const arEscritura = () => !!(AR.r && AR.r.escritura);
+
+  // ----- Comparar dos carpetas (ideas de Arke, ene-2027): lado a lado, qué falta en cada una y qué es distinto; lo
+  // que falta se copia al otro lado con las copias del estante (nunca pisa). Se puede bajar por las subcarpetas. -----
+  function arCompElegirHtml(st) {
+    const fs = AR.fuentes || [], f = fs.find((x) => x.id === st.f);
+    const p = st.ruta.split('/').filter(Boolean);
+    return `<div class="ar-comp-fuentes" role="list">${fs.filter((x) => x.existe).map((x) => `<button type="button" class="chip${x.id === st.f ? ' on' : ''}" data-ce-f="${esc(x.id)}">${ic(arIcono(x))}${esc(x.nombre)}</button>`).join('')}</div>
+      <nav class="ruta-pill ar-mv-ruta" aria-label="Carpeta">${f ? `<button type="button" class="rp" data-ce-ir="/">${ic(arIcono(f))}${esc(f.nombre)}</button>` : ''}${p.map((x, i) => `<span class="sep" aria-hidden="true">›</span><button type="button" class="rp" data-ce-ir="${esc('/' + p.slice(0, i + 1).join('/'))}">${esc(x)}</button>`).join('')}</nav>`;
+  }
+  function arCompararElegir() {
+    const st = { f: AR.f, ruta: AR.ruta };
+    const yo = `${arFuente()?.nombre || AR.f}${AR.ruta === '/' ? '' : ' › ' + AR.ruta.split('/').filter(Boolean).join(' › ')}`;
+    const capa = arDialogo(esc(tr('Comparar con otra carpeta')), `<p class="desc">${esc(tr('Elige con qué comparar «{1}».', { 1: yo }))}</p>
+      <div class="ar-ce-cab"></div><div class="ar-mv-lista" role="list"><p class="esqueleto">…</p></div>
+      <p class="error" role="alert" hidden></p>
+      <div class="acciones"><button type="button" class="boton fantasma" data-ar-dlg="cerrar">${tr('Cancelar')}</button><button type="button" class="boton primario" data-ce="ok">${ic('i-capas')}${tr('Comparar con esta')}</button></div>`);
+    const pinta = async () => {
+      $('.ar-ce-cab', capa).innerHTML = arCompElegirHtml(st);
+      const mismo = st.f === AR.f && st.ruta === AR.ruta;
+      $('[data-ce=ok]', capa).disabled = mismo;
+      errorEn(capa, mismo ? tr('Es la misma carpeta: elige otra.') : '');
+      const caja = $('.ar-mv-lista', capa), pedida = st.f + st.ruta;
+      try {
+        const r = await api('GET', `/api/archivos/lista?${arQ({ fuente: st.f, ruta: st.ruta })}`);
+        if (!capa.isConnected || st.f + st.ruta !== pedida) return;
+        const cs = r.elementos.filter((e) => e.tipo === 'carpeta' && (AR.ocultos || !e.oculto));
+        caja.innerHTML = cs.length ? cs.map((e) => `<button type="button" class="ar-mv-c" role="listitem" data-ce-ir="${esc(arUnir(st.ruta, e.nombre))}">${ic('i-carpeta')}${esc(e.nombre)}</button>`).join('') : `<p class="cap">${tr('Sin subcarpetas.')}</p>`;
+      } catch (e) { if (e.estado === 401) return sesionCaducada(); if (capa.isConnected) caja.innerHTML = `<p class="error">${esc(e.message)}</p>`; }
+    };
+    capa.addEventListener('click', (ev) => {
+      const b = ev.target.closest('[data-ce-f], [data-ce-ir], [data-ce]');
+      if (!b) return;
+      if (b.dataset.ceF) { st.f = b.dataset.ceF; st.ruta = '/'; return pinta(); }
+      if (b.dataset.ceIr) { st.ruta = b.dataset.ceIr; return pinta(); }
+      const fb = (AR.fuentes || []).find((x) => x.id === st.f);
+      arCerrarDialogo();
+      AR.comp = { a: { f: AR.f, ruta: AR.ruta, fn: arFuente()?.nombre || AR.f }, b: { f: st.f, ruta: st.ruta, fn: fb ? fb.nombre : st.f }, la: null, lb: null, filtro: 'todo', sel: new Set() };
+      arCompCargar();
+    });
+    pinta();
+  }
+  async function arCompCargar() {
+    const c = AR.comp;
+    if (!c) return;
+    c.la = c.lb = null; c.error = null;
+    arPintarComp();
+    try {
+      const [ra, rb] = await Promise.all([c.a, c.b].map((x) => api('GET', `/api/archivos/lista?${arQ({ fuente: x.f, ruta: x.ruta })}`)));
+      if (AR.comp !== c) return;
+      c.la = ra; c.lb = rb;
+    } catch (e) { if (e.estado === 401) return sesionCaducada(); if (AR.comp === c) c.error = e.message; }
+    arPintarComp();
+  }
+  function arCompFilas(c) {
+    const vis = (l) => new Map((l.elementos || []).filter((e) => AR.ocultos || !e.oculto).map((e) => [e.nombre, e]));
+    const A = vis(c.la), B = vis(c.lb), nombres = [...new Set([...A.keys(), ...B.keys()])];
+    return nombres.map((n) => {
+      const a = A.get(n), b = B.get(n);
+      let est;
+      if (!b) est = 'solo_a'; else if (!a) est = 'solo_b';
+      else if (a.tipo !== b.tipo) est = 'distinto';
+      else if (a.tipo === 'carpeta') est = 'carpeta';
+      else est = a.tam === b.tam && Math.abs((a.modificado || 0) - (b.modificado || 0)) <= 2 ? 'igual' : 'distinto';
+      return { n, a, b, est, carp: (a || b).tipo === 'carpeta' };
+    }).sort((x, y) => (y.carp - x.carp) || x.n.localeCompare(y.n, 'es', { numeric: true }));
+  }
+  function arCompLado(x) { return `${x.fn}${x.ruta === '/' ? '' : ' › ' + x.ruta.split('/').filter(Boolean).join(' › ')}`; }
+  function arPintarComp() {
+    const cuerpo = $('#ar-cuerpo', AR.caja), c = AR.comp;
+    if (!cuerpo || !c) return;
+    AR.vis = [];
+    const puedeSubir = c.a.ruta !== '/' && c.b.ruta !== '/';
+    const cab = `<div class="ar-comp-cab"><button type="button" class="boton chico fantasma" data-ar="comp-salir">${ic('i-atras')}${tr('Terminar de comparar')}</button>
+      ${puedeSubir ? `<button type="button" class="boton chico fantasma" data-ar="comp-arriba">${ic('i-subir')}${tr('Subir un nivel en las dos')}</button>` : ''}
+      <span class="espacio"></span><button type="button" class="ib" data-ar="comp-cambiar" title="${esc(tr('Cambiar de lado'))}" aria-label="${esc(tr('Cambiar de lado'))}">${ic('i-mover')}</button></div>
+      <div class="ar-comp-lados"><span class="ar-comp-a">${ic('i-carpeta')}<b>A</b>${esc(arCompLado(c.a))}</span><span class="ar-comp-b">${ic('i-carpeta')}<b>B</b>${esc(arCompLado(c.b))}</span></div>`;
+    if (c.error) { cuerpo.innerHTML = cab + `<div class="vacia"><span class="ico-v">${ic('i-aviso')}</span><b>${esc(tr('No se pudo leer una de las carpetas'))}</b><p>${esc(c.error)}</p></div>`; return; }
+    if (!c.la || !c.lb) { cuerpo.innerHTML = cab + '<p class="esqueleto">…</p>'; return; }
+    const filas = arCompFilas(c), cuenta = (k) => filas.filter((f) => f.est === k).length;
+    const tabs = [['todo', tr('Todo'), filas.length], ['solo_a', tr('Solo en A'), cuenta('solo_a')], ['solo_b', tr('Solo en B'), cuenta('solo_b')], ['distinto', tr('Distintos'), cuenta('distinto')], ['igual', tr('Iguales'), cuenta('igual')]];
+    const vis = c.filtro === 'todo' ? filas : filas.filter((f) => f.est === c.filtro);
+    c.vis = vis;
+    const info = (e) => e ? `<span class="ar-comp-i">${e.tipo === 'carpeta' ? `<span class="cap">${tr('carpeta')}</span>` : `<span>${esc(bytes(e.tam))}</span><span class="cap">${e.modificado ? esc(fecha(e.modificado)) : ''}</span>`}</span>` : `<span class="ar-comp-i falta">${tr('no está')}</span>`;
+    const etq = { solo_a: tr('solo en A'), solo_b: tr('solo en B'), distinto: tr('distinto'), igual: tr('igual'), carpeta: tr('en las dos') };
+    const masNuevo = (f) => f.est === 'distinto' && f.a && f.b && f.a.tipo === 'archivo' && f.b.tipo === 'archivo' ? ((f.a.modificado || 0) > (f.b.modificado || 0) ? ' · ' + tr('A es más nuevo') : (f.b.modificado || 0) > (f.a.modificado || 0) ? ' · ' + tr('B es más nuevo') : '') : '';
+    cuerpo.innerHTML = cab + `<div class="seg ar-comp-tabs" role="tablist">${tabs.map(([k, t, n]) => `<button type="button" role="tab" aria-selected="${c.filtro === k}" data-comp-filtro="${k}">${t}<small>${num.format(n)}</small></button>`).join('')}</div>
+      ${vis.length ? `<ul class="ar-comp-l" role="list">${vis.map((f) => {
+        const marcable = f.est === 'solo_a' || f.est === 'solo_b';
+        return `<li class="e-${f.est}">
+          ${marcable ? `<input type="checkbox" class="ar-comp-check" data-n="${esc(f.n)}" aria-label="${esc(tr('Marcar «{1}»', { 1: f.n }))}"${c.sel.has(f.n) ? ' checked' : ''}>` : '<span></span>'}
+          <span class="ar-comp-n">${ic(f.carp ? 'i-carpeta' : 'i-archivos')}${f.est === 'carpeta' ? `<button type="button" class="ar-comp-entrar" data-comp-entrar="${esc(f.n)}" title="${esc(tr('Comparar lo de dentro'))}">${esc(f.n)}</button>` : `<span title="${esc(f.n)}">${esc(f.n)}</span>`}</span>
+          ${info(f.a)}<span class="ar-comp-e">${esc(etq[f.est])}${esc(masNuevo(f))}</span>${info(f.b)}</li>`;
+      }).join('')}</ul>` : `<div class="vacia"><span class="ico-v">${ic('i-hecho')}</span><b>${esc(c.filtro === 'todo' ? tr('Las dos carpetas están vacías') : tr('Nada en este grupo'))}</b></div>`}
+      <div class="ar-comp-barra" hidden></div>`;
+    arPintarCompBarra();
+  }
+  function arPintarCompBarra() {
+    const c = AR.comp, bar = c && $('.ar-comp-barra', AR.caja);
+    if (!bar) return;
+    const filas = (c.vis || []).filter((f) => c.sel.has(f.n));
+    const aB = filas.filter((f) => f.est === 'solo_a').length, aA = filas.filter((f) => f.est === 'solo_b').length;
+    const escB = c.lb && c.lb.escritura, escA = c.la && c.la.escritura;
+    bar.hidden = !filas.length;
+    bar.innerHTML = `<b>${esc(tr(filas.length === 1 ? '1 marcado' : '{1} marcados', { 1: filas.length }))}</b>
+      ${aB ? `<button type="button" class="boton chico primario" data-ar="comp-copiar" data-lado="b" ${escB ? '' : `disabled title="${esc(tr('En B no se puede escribir'))}"`}>${ic('i-copiar')}${esc(tr('Copiar {1} a B', { 1: aB }))}</button>` : ''}
+      ${aA ? `<button type="button" class="boton chico primario" data-ar="comp-copiar" data-lado="a" ${escA ? '' : `disabled title="${esc(tr('En A no se puede escribir'))}"`}>${ic('i-copiar')}${esc(tr('Copiar {1} a A', { 1: aA }))}</button>` : ''}`;
+  }
+  async function arCompCopiar(lado) {
+    const c = AR.comp, de = lado === 'b' ? c.a : c.b, a = lado === 'b' ? c.b : c.a, est = lado === 'b' ? 'solo_a' : 'solo_b';
+    const nombres = (c.vis || []).filter((f) => c.sel.has(f.n) && f.est === est).map((f) => f.n);
+    if (!nombres.length) return;
+    try {
+      await api('POST', '/api/archivos/estante', { origenes: nombres.map((n) => ({ fuente: de.f, ruta: arUnir(de.ruta, n) })), destino: { fuente: a.f, ruta: a.ruta }, mover: false });
+      c.sel.clear(); arPintarCompBarra();
+      aviso(tr('Copiando a {1}: mira el progreso abajo.', { 1: lado.toUpperCase() }));
+      arCopiasPedir();
+    } catch (e) { if (e.estado === 401) return sesionCaducada(); aviso(e.message, true); }
+  }
+  function arCompEntrar(n) {
+    const c = AR.comp;
+    const baja = (r) => n == null ? (r.replace(/\/[^/]+$/, '') || '/') : arUnir(r, n);
+    c.a.ruta = baja(c.a.ruta); c.b.ruta = baja(c.b.ruta); c.sel.clear(); c.filtro = 'todo';
+    arCompCargar();
+  }
+
+  // ----- Etiquetas (ideas de Arke, ene-2027): cada quien las suyas; puntos de color en la lista, grupo en la barra
+  // lateral y una vista con todo lo que lleva una etiqueta. -----
+  async function arCargarEtiquetas(pedida) {
+    try {
+      const r = await api('GET', `/api/archivos/etiquetas?${arQ({ fuente: AR.f, ruta: AR.ruta })}`);
+      if (!AR.caja || AR.f + AR.ruta !== pedida) return;
+      const antes = JSON.stringify(AR.etq?.etiquetas || []), enAntes = JSON.stringify(AR.etq?.en || {});
+      AR.etq = r;
+      if (JSON.stringify(r.etiquetas) !== antes) arPintarFuentes();
+      if (JSON.stringify(r.en || {}) !== enAntes && !AR.global && !AR.comp) arPintarLista();
+    } catch { /* sin etiquetas: no pasa nada */ }
+  }
+  const arEtqDef = (n) => (AR.etq?.etiquetas || []).find((x) => x.nombre === n);
+  const arPuntoEtq = (n) => `<i class="ar-punto c-${esc(arEtqDef(n)?.color || 'gris')}" aria-hidden="true"></i>`;
+  function arPuntos(nombre) {
+    const l = AR.etq?.en?.[nombre];
+    if (!l || !l.length || AR.global || AR.comp) return '';
+    return `<span class="ar-etq" title="${esc(l.join(', '))}"><span class="sr">${esc(tr('Etiquetas: {1}', { 1: l.join(', ') }))}</span>${l.slice(0, 5).map(arPuntoEtq).join('')}</span>`;
+  }
+  function arEtiquetasLado() {
+    const l = AR.etq?.etiquetas || [];
+    if (!l.length) return '';
+    return `<div class="g">${tr('Etiquetas')}</div>` + l.map((x) => `<button type="button" class="fuente ar-etq-f${AR.global?.etiqueta === x.nombre ? ' on' : ''}" data-ar-etq="${esc(x.nombre)}">${arPuntoEtq(x.nombre)}<span class="fn">${esc(x.nombre)}</span><span class="cap">${num.format(x.n)}</span></button>`).join('');
+  }
+  function arEtiquetar(l, volver) {
+    const defs = AR.etq?.etiquetas || [], colores = AR.etq?.colores || ['rojo', 'naranja', 'amarillo', 'verde', 'azul', 'morado', 'gris'];
+    const tienen = (n) => l.filter((e) => (AR.etq?.en?.[e.nombre] || []).includes(n)).length;
+    const estado = new Map(defs.map((d) => [d.nombre, tienen(d.nombre) === l.length ? 'si' : tienen(d.nombre) ? 'algunos' : 'no']));
+    const inicial = new Map(estado);
+    let color = colores[defs.length % colores.length];
+    const capa = arDialogo(l.length === 1 ? esc(tr('Etiquetas de «{1}»', { 1: l[0].nombre })) : esc(tr('Etiquetas de {1} elementos', { 1: l.length })), `<form class="ar-form ar-etq-form" novalidate>
+      <div class="ar-etq-lista" role="group" aria-label="${esc(tr('Tus etiquetas'))}"></div>
+      <label class="campo"><span>${tr('Nueva etiqueta')}</span><span class="ar-etq-nueva"><input class="input" name="nueva" maxlength="30" autocomplete="off" placeholder="${esc(tr('Por ejemplo: Facturas'))}"><span class="ar-etq-colores" role="group" aria-label="${esc(tr('Color'))}">${colores.map((c) => `<button type="button" class="ar-etq-c c-${c}" data-col="${c}" aria-label="${esc(tr('Color {1}', { 1: tr(c) }))}"></button>`).join('')}</span><button type="button" class="boton chico" data-etq="crear">${ic('i-mas')}${tr('Añadir')}</button></span></label>
+      <p class="error" role="alert" hidden></p>
+      <div class="acciones"><button type="button" class="boton fantasma" data-ar-dlg="cerrar">${tr('Cancelar')}</button><button type="submit" class="boton primario">${tr('Guardar')}</button></div></form>`, { volver });
+    const f = $('form', capa), nuevos = new Map();
+    const pinta = () => {
+      const todas = [...defs.map((d) => [d.nombre, d.color]), ...[...nuevos].map(([n, c]) => [n, c])];
+      $('.ar-etq-lista', f).innerHTML = todas.length ? todas.map(([n, c]) => { const st = estado.get(n); return `<button type="button" class="ar-etq-chip${st === 'si' ? ' on' : st === 'algunos' ? ' medio' : ''}" data-etq-t="${esc(n)}" aria-pressed="${st === 'si' ? 'true' : st === 'algunos' ? 'mixed' : 'false'}"><i class="ar-punto c-${c}"></i>${esc(n)}${st === 'si' ? ic('i-hecho') : st === 'algunos' ? '<span class="cap">–</span>' : ''}</button>`; }).join('') : `<p class="cap">${tr('Todavía no tienes etiquetas: crea la primera abajo.')}</p>`;
+      $$('.ar-etq-nueva .ar-etq-c', f).forEach((b) => { b.classList.toggle('on', b.dataset.col === color); b.setAttribute('aria-pressed', String(b.dataset.col === color)); });
+    };
+    const crear = () => {
+      const n = f.nueva.value.trim();
+      if (!n) return;
+      if (n.length > 30) return errorEn(f, tr('Hasta 30 letras.'));
+      if (!estado.has(n)) nuevos.set(n, color);
+      estado.set(n, 'si'); f.nueva.value = ''; errorEn(f, ''); pinta(); f.nueva.focus();
+    };
+    capa.addEventListener('click', (ev) => {
+      const t = ev.target.closest('[data-etq-t]');
+      if (t) { const n = t.dataset.etqT; estado.set(n, estado.get(n) === 'si' ? 'no' : 'si'); return pinta(); }
+      const c = ev.target.closest('[data-col]');
+      if (c) { color = c.dataset.col; return pinta(); }
+      if (ev.target.closest('[data-etq=crear]')) crear();
+    });
+    f.nueva.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); crear(); } });
+    f.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      if (f.nueva.value.trim()) crear();
+      const poner = [...estado].filter(([n, st]) => st === 'si' && inicial.get(n) !== 'si').map(([n]) => n);
+      const quitar = [...estado].filter(([n, st]) => st === 'no' && inicial.get(n) && inicial.get(n) !== 'no').map(([n]) => n);
+      if (!poner.length && !quitar.length) return arCerrarDialogo(true);
+      ocupado(f, true, tr('Guardando…'));
+      try {
+        const rutas = l.map((e) => arUnir(AR.ruta, e.nombre));
+        // Las nuevas, cada una con su color.
+        for (const [n, c] of nuevos) if (poner.includes(n)) await api('POST', '/api/archivos/etiquetas', { fuente: AR.f, rutas, poner: [n], color: c });
+        const resto = poner.filter((n) => !nuevos.has(n));
+        if (resto.length || quitar.length) await api('POST', '/api/archivos/etiquetas', { fuente: AR.f, rutas, poner: resto, quitar });
+        arCerrarDialogo();
+        aviso(tr('Etiquetas guardadas.'));
+        AR.sel.clear(); arPintarSel();
+        arCargarEtiquetas(AR.f + AR.ruta);
+      } catch (e) { if (e.estado === 401) return sesionCaducada(); ocupado(f, false); errorEn(f, e.message); }
+    });
+    pinta();
+    const pr = $('.ar-etq-chip', f) || f.nueva; pr.focus();
+  }
+  async function arVerEtiqueta(n) {
+    const gen = (AR.gGen = (AR.gGen || 0) + 1);
+    AR.comp = null;
+    AR.global = { q: '', etiqueta: n, r: null };
+    arPintarFuentes(); arPintarLista();
+    try {
+      const r = await api('GET', `/api/archivos/etiquetas/con?${arQ({ etiqueta: n })}`);
+      if (gen !== AR.gGen || !AR.global) return;
+      AR.global.r = r;
+      if (r.olvidados) arCargarEtiquetas(AR.f + AR.ruta);
+    } catch (e) { if (e.estado === 401) return sesionCaducada(); if (gen === AR.gGen && AR.global) AR.global.error = e.message; }
+    arPintarGlobal();
+  }
+  async function arEtqCambiar(cambio, nombre = AR.global?.etiqueta) {
+    if (nombre == null) return;
+    try {
+      const r = await api('PATCH', '/api/archivos/etiquetas', { nombre, ...cambio });
+      AR.etq = { ...(AR.etq || {}), etiquetas: r.etiquetas };
+      if (cambio.borrar) { AR.global = null; arPintarFuentes(); return arIr(AR.ruta, false); }
+      if (cambio.nuevo && AR.global) AR.global.etiqueta = cambio.nuevo.trim();
+      arPintarFuentes(); arPintarGlobal();
+    } catch (e) { if (e.estado === 401) return sesionCaducada(); aviso(e.message, true); }
+  }
+  function arEtqRenombrar() {
+    const n = AR.global?.etiqueta;
+    if (n == null) return;
+    arFormNombre(esc(tr('Renombrar la etiqueta «{1}»', { 1: n })), tr('Nombre nuevo'), n, tr('Renombrar'), async (nuevo) => { arCerrarDialogo(); await arEtqCambiar({ nuevo }, n); });
+  }
+  function arEtqBorrar(b) {
+    const n = AR.global?.etiqueta;
+    if (n == null) return;
+    if (b.dataset.seguro !== '1') { b.dataset.seguro = '1'; b.classList.add('seguro'); aviso(tr('Pulsa otra vez para borrar la etiqueta «{1}» (los archivos no se tocan).', { 1: n })); setTimeout(() => { b.dataset.seguro = ''; b.classList.remove('seguro'); }, 4000); return; }
+    arEtqCambiar({ borrar: true }, n);
+  }
+
+  // ----- Buscar por nombre en todos los discos (ideas de Arke, ene-2027): usa el índice del núcleo. -----
+  async function arBuscarTodo(q) {
+    if (q.length < 2) return;
+    const gen = (AR.gGen = (AR.gGen || 0) + 1);
+    AR.global = { q, r: null };
+    arPintarLista();
+    try {
+      const r = await api('GET', `/api/archivos/buscar?${arQ({ q, limite: 300 })}`);
+      if (gen !== AR.gGen || !AR.global) return;
+      AR.global.r = r;
+    } catch (e) {
+      if (e.estado === 401) return sesionCaducada();
+      if (gen !== AR.gGen || !AR.global) return;
+      AR.global.error = e.message;
+    }
+    arPintarGlobal();
+  }
+  function arResaltar(nombre, q) {
+    const pl = sinAcentos(nombre), palabras = sinAcentos(q).split(/\s+/).filter(Boolean);
+    const marca = new Array(nombre.length).fill(false);
+    for (const w of palabras) { let i = pl.indexOf(w); while (i >= 0) { for (let j = i; j < i + w.length && j < marca.length; j++) marca[j] = true; i = pl.indexOf(w, i + w.length); } }
+    let out = '', dentro = false;
+    [...nombre].forEach((c, i) => { if (marca[i] !== dentro) { out += marca[i] ? '<mark>' : '</mark>'; dentro = marca[i]; } out += esc(c); });
+    return out + (dentro ? '</mark>' : '');
+  }
+  function arPintarGlobal() {
+    const cuerpo = $('#ar-cuerpo', AR.caja), g = AR.global;
+    if (!cuerpo || !g) return;
+    AR.vis = [];
+    const dEtq = g.etiqueta != null && arEtqDef(g.etiqueta);
+    const cab = (extra) => `<div class="ar-g-cab"><button type="button" class="boton chico fantasma" data-ar="global-salir">${ic('i-atras')}${tr('Volver a la carpeta')}</button>
+      <span class="ar-g-tit">${extra}</span>
+      ${dEtq ? `<span class="ar-etq-herr"><span class="ar-etq-colores" role="group" aria-label="${esc(tr('Color'))}">${(AR.etq?.colores || []).map((c) => `<button type="button" class="ar-etq-c c-${c}${c === dEtq.color ? ' on' : ''}" data-ar="etq-color" data-color="${c}" aria-label="${esc(tr('Color {1}', { 1: tr(c) }))}" aria-pressed="${c === dEtq.color}"></button>`).join('')}</span>
+        <button type="button" class="ib" data-ar="etq-renombrar" title="${esc(tr('Renombrar la etiqueta'))}" aria-label="${esc(tr('Renombrar la etiqueta'))}">${ic('i-lapiz')}</button>
+        <button type="button" class="ib peligro" data-ar="etq-borrar" title="${esc(tr('Borrar la etiqueta (los archivos no se tocan)'))}" aria-label="${esc(tr('Borrar la etiqueta'))}">${ic('i-basura')}</button></span>` : ''}
+      ${g.r && g.etiqueta == null ? `<button type="button" class="ib" data-ar="global-reindexar" title="${esc(tr('Volver a leer los discos ahora (tarda según cuántos archivos haya)'))}" aria-label="${esc(tr('Actualizar el índice'))}">${ic('i-reiniciar')}</button>` : ''}</div>`;
+    if (!g.r && !g.error) { cuerpo.innerHTML = cab(esc(tr('Buscando «{1}» en todos los discos…', { 1: g.q }))) + '<p class="esqueleto">…</p>'; return; }
+    if (g.error) { cuerpo.innerHTML = cab('') + `<div class="vacia"><span class="ico-v">${ic('i-aviso')}</span><b>${esc(tr('No se pudo buscar'))}</b><p>${esc(g.error)}</p></div>`; return; }
+    const r = g.r, l = r.resultados || [];
+    if (g.etiqueta != null) {
+      const titE = `<b>${arPuntoEtq(g.etiqueta)}${esc(tr(r.total === 1 ? '1 con la etiqueta «{2}»' : '{1} con la etiqueta «{2}»', { 1: num.format(r.total), 2: g.etiqueta }))}</b><small>${esc(tr('En todos los discos y carpetas que puedes ver.'))}</small>`;
+      if (!l.length) { cuerpo.innerHTML = cab(titE) + `<div class="vacia"><span class="ico-v">${ic('i-etiqueta')}</span><b>${esc(tr('Nada con esta etiqueta'))}</b><p>${esc(tr('Marca archivos o carpetas y usa «Etiquetas».'))}</p></div>`; return; }
+      return arPintarResultados(cuerpo, cab(titE), l, '');
+    }
+    const estado = !r.indexado ? tr('El índice todavía se está preparando (el primero tarda unos minutos después de arrancar).') : `${tr('Índice de {1}', { 1: hace(r.indexado) })}${r.en_curso ? ' · ' + tr('actualizándose…') : ''}${r.cortado ? ' · ' + tr('hay tantos archivos que no cupieron todos') : ''}`;
+    const tit = `<b>${esc(tr(r.total === 1 ? '1 resultado para «{2}»' : '{1} resultados para «{2}»', { 1: num.format(r.total), 2: g.q }))}</b><small>${esc(estado)}${r.total > l.length ? ' · ' + esc(tr('se muestran los {1} mejores', { 1: l.length })) : ''}</small>`;
+    if (!l.length) { cuerpo.innerHTML = cab(tit) + `<div class="vacia"><span class="ico-v">${ic('i-buscar')}</span><b>${esc(tr('Nada con ese nombre'))}</b><p>${esc(tr('Prueba con otra palabra o con parte del nombre.'))}</p></div>`; return; }
+    arPintarResultados(cuerpo, cab(tit), l, g.q);
+  }
+  function arPintarResultados(cuerpo, cab, l, q) {
+    cuerpo.innerHTML = cab + `<ul class="ar-g-l" role="list">${l.map((x, i) => {
+      const cl = x.tipo === 'carpeta' ? 'carp' : arClaseNombre(x);
+      const donde = [x.fuente_nombre, ...x.carpeta.split('/').filter(Boolean)].join(' › ');
+      return `<li><button type="button" class="ar-g-i" data-ar-g="${i}" title="${esc(tr('Abrir su carpeta'))}">
+        <span class="mini m-${cl}">${ic(AR_ICONO[cl] || 'i-archivos')}</span>
+        <span class="ar-g-t"><span class="nom">${q ? arResaltar(x.nombre, q) : esc(x.nombre)}</span><span class="det">${esc(donde)}</span></span>
+        <span class="tam">${x.tipo === 'archivo' ? esc(bytes(x.tam)) : ''}</span><span class="fec">${x.modificado ? esc(fecha(x.modificado)) : ''}</span></button></li>`;
+    }).join('')}</ul>`;
+  }
+  function arClaseNombre(x) {
+    const n = x.nombre.toLowerCase();
+    if (x.sensible) return 'bloq';
+    if (/\.(png|jpe?g|gif|webp|avif|heic|bmp)$/.test(n)) return 'img';
+    if (/\.(mp4|webm|mkv|mov|avi|m4v)$/.test(n)) return 'vid';
+    if (/\.(mp3|ogg|opus|flac|wav|m4a|aac)$/.test(n)) return 'aud';
+    if (/\.pdf$/.test(n)) return 'pdf';
+    if (/\.(zip|tar|tgz|gz|7z|rar|xz|bz2)$/.test(n)) return 'zip';
+    if (/\.(txt|md|json|csv|log|xml|html?|js|ts|py|rs|sh|ya?ml|toml|ini|conf)$/.test(n)) return 'doc';
+    return 'otro';
+  }
+  async function arIrResultado(i) {
+    const x = AR.global && AR.global.r && AR.global.r.resultados[i];
+    if (!x) return;
+    if (!(AR.fuentes || []).some((f) => f.id === x.fuente)) return aviso(tr('Esa fuente ya no está disponible.'), true);
+    const otra = x.fuente !== AR.f;
+    if (otra) { AR.atras.push([AR.f, AR.ruta]); AR.adelante = []; AR.f = x.fuente; AR.r = null; arPintarFuentes(); }
+    await arIr(x.carpeta || '/', !otra);
+    const j = (AR.vis || []).findIndex((e) => e.nombre === x.nombre);
+    if (j < 0) return aviso(tr('Ya no está ahí (el índice es de {1}).', { 1: hace(AR.global?.r?.indexado || 0) || '…' }), true);
+    AR.sel.clear(); AR.sel.add(x.nombre); AR.ultimo = j; arPintarSel();
+    const d = $(`.cuadro[data-i="${j}"]`, AR.caja);
+    if (d) { d.scrollIntoView({ block: 'center' }); d.classList.add('ar-destacado'); setTimeout(() => d.classList.remove('ar-destacado'), 2200); const bt = $('.ar-abrir', d); if (bt) bt.focus({ preventScroll: true }); }
+  }
+  async function arReindexar(b) {
+    b.disabled = true;
+    try { await api('POST', '/api/archivos/buscar/reindexar'); aviso(tr('Leyendo los discos otra vez: vuelve a buscar en un rato.')); } catch (e) { if (e.estado === 401) return sesionCaducada(); aviso(e.message, true); }
+  }
+
+  // ----- Estante (ideas de Arke, ene-2027): juntar archivos de varias carpetas (y discos) y luego copiarlos o
+  // moverlos todos de una vez a la carpeta abierta. Se guarda en esta pestaña hasta que se usa o se vacía. -----
+  function arEstanteLista() {
+    if (!AR.estante) { try { AR.estante = JSON.parse(sessionStorage.getItem('crewdeck.ar.estante') || '[]'); } catch { AR.estante = []; } }
+    return AR.estante;
+  }
+  function arEstanteGuardar() { try { sessionStorage.setItem('crewdeck.ar.estante', JSON.stringify(AR.estante || [])); } catch { /* sin almacenamiento */ } arPintarEstante(); }
+  function arPintarEstante() {
+    const b = AR.caja && $('[data-ar=estante]', AR.caja);
+    if (!b) return;
+    const n = arEstanteLista().length;
+    b.hidden = !n;
+    $('.ar-estante-n', b).textContent = num.format(n);
+  }
+  function arAlEstante(l) {
+    const est = arEstanteLista(), f = arFuente();
+    let nuevos = 0;
+    for (const e of l) {
+      const ruta = arUnir(AR.ruta, e.nombre);
+      if (est.some((x) => x.f === AR.f && x.ruta === ruta)) continue;
+      est.push({ f: AR.f, fn: f ? f.nombre : AR.f, ruta, nombre: e.nombre, tipo: e.tipo, tam: e.tipo === 'archivo' ? e.tam || 0 : null });
+      nuevos++;
+    }
+    arEstanteGuardar();
+    AR.sel.clear(); arPintarSel();
+    aviso(nuevos ? tr(est.length === 1 ? 'Al estante (1 en total). Ve a otra carpeta y usa «Estante».' : 'Al estante ({1} en total). Ve a otra carpeta y usa «Estante».', { 1: est.length }) : tr('Ya estaban en el estante.'));
+  }
+  function arEstante() {
+    const est = arEstanteLista(), f = arFuente(), w = arEscritura();
+    const donde = `${f ? f.nombre : AR.f}${AR.ruta === '/' ? '' : ' › ' + AR.ruta.split('/').filter(Boolean).join(' › ')}`;
+    const porCarpeta = new Map();
+    est.forEach((x, i) => { const k = `${x.fn} › ${x.ruta.replace(/\/[^/]*$/, '').split('/').filter(Boolean).join(' › ') || '/'}`; if (!porCarpeta.has(k)) porCarpeta.set(k, []); porCarpeta.get(k).push([x, i]); });
+    const tam = est.reduce((t, x) => t + (x.tam || 0), 0), carpetas = est.filter((x) => x.tipo === 'carpeta').length;
+    const capa = arDialogo(tr('Estante'), `<div class="ar-est">
+      <p class="desc">${tr(est.length === 1 ? '1 elemento' : '{1} elementos', { 1: num.format(est.length) })}${tam ? ` · ${esc(bytes(tam))}` : ''}${carpetas ? ` ${tr(carpetas === 1 ? '(y 1 carpeta con lo de dentro)' : '(y {1} carpetas con lo de dentro)', { 1: carpetas })}` : ''}</p>
+      <div class="ar-est-l">${[...porCarpeta].map(([k, l]) => `<p class="ar-est-g">${ic('i-carpeta')}<span>${esc(k)}</span></p><ul>${l.map(([x, i]) => `<li>${ic(x.tipo === 'carpeta' ? 'i-carpeta' : 'i-archivos')}<span class="n" title="${esc(x.nombre)}">${esc(x.nombre)}</span>${x.tam != null ? `<small>${esc(bytes(x.tam))}</small>` : ''}<button type="button" class="ib" data-est-quitar="${i}" aria-label="${esc(tr('Quitar «{1}» del estante', { 1: x.nombre }))}" title="Quitar del estante">${ic('i-cerrar')}</button></li>`).join('')}</ul>`).join('')}</div>
+      <p class="ar-est-dest">${ic('i-flecha')}<span>${tr('A la carpeta abierta:')} <b>${esc(donde)}</b></span></p>
+      ${w ? '' : `<p class="dc-nota">${ic('i-candado')}<span>${tr('Aquí no se puede escribir: abre la carpeta de destino y vuelve a abrir el estante.')}</span></p>`}
+      <p class="error" role="alert" hidden></p>
+      <div class="acciones"><button type="button" class="boton fantasma peligro" data-est="vaciar">${tr('Vaciar')}</button><span class="espacio"></span>
+        <button type="button" class="boton" data-est="mover" ${w ? '' : 'disabled'}>${ic('i-mover')}${tr('Mover aquí')}</button>
+        <button type="button" class="boton primario" data-est="copiar" ${w ? '' : 'disabled'}>${ic('i-copiar')}${tr('Copiar aquí')}</button></div></div>`);
+    capa.addEventListener('click', async (ev) => {
+      const q = ev.target.closest('[data-est-quitar]');
+      if (q) { est.splice(+q.dataset.estQuitar, 1); arEstanteGuardar(); return est.length ? arEstante() : arCerrarDialogo(); }
+      const b = ev.target.closest('[data-est]');
+      if (!b) return;
+      if (b.dataset.est === 'vaciar') { AR.estante = []; arEstanteGuardar(); arCerrarDialogo(); return aviso(tr('Estante vacío.')); }
+      const mover = b.dataset.est === 'mover';
+      ocupado(capa, true, mover ? tr('Empezando a mover…') : tr('Empezando a copiar…'));
+      try {
+        await api('POST', '/api/archivos/estante', { origenes: est.map((x) => ({ fuente: x.f, ruta: x.ruta })), destino: { fuente: AR.f, ruta: AR.ruta }, mover });
+        AR.estante = []; arEstanteGuardar();
+        arCerrarDialogo();
+        aviso(mover ? tr('Moviendo: mira el progreso abajo.') : tr('Copiando: mira el progreso abajo.'));
+        arCopiasPedir();
+      } catch (e) {
+        if (e.estado === 401) return sesionCaducada();
+        ocupado(capa, false); errorEn(capa, e.message);
+      }
+    });
+    const x = $('[data-est=copiar]:not([disabled])', capa) || $('[data-ar-dlg=cerrar]', capa); x.focus();
+  }
+  // ----- Copias en marcha (estante): progreso por elemento; pausar, seguir, cancelar -----
+  async function arCopiasPedir() {
+    clearTimeout(AR.tCopias);
+    const k = AR.caja;
+    if (!k || !k.isConnected) return;
+    let r;
+    try { r = await api('GET', '/api/archivos/estante'); } catch (e) { if (e.estado === 401) return; AR.tCopias = setTimeout(arCopiasPedir, 5000); return; }
+    if (!k.isConnected) return;
+    const antes = AR.copias || [];
+    AR.copias = r.copias || [];
+    // Al terminar una copia, se refresca la carpeta abierta (puede ser el destino o el origen).
+    const acaban = AR.copias.filter((c) => c.fin && antes.some((a) => a.id === c.id && !a.fin));
+    if (acaban.length && AR.comp) arCompCargar();
+    else if (acaban.length && !AR.global) arIr(AR.ruta, false);
+    arPintarCopias();
+    if (AR.copias.some((c) => !c.fin)) AR.tCopias = setTimeout(arCopiasPedir, 1200);
+  }
+  function arPintarCopias() {
+    const p = AR.caja && $('.ar-copias', AR.caja);
+    if (!p) return;
+    const l = AR.copias || [];
+    p.hidden = !l.length;
+    AR.copiaAbierta = AR.copiaAbierta || new Set();
+    const pct = (c) => c.total ? Math.min(100, Math.floor(100 * c.hechos / c.total)) : (c.fin ? 100 : 0);
+    const pie = (c) => {
+      const ok = c.elementos.filter((x) => x.estado === 'hecho').length, mal = c.elementos.filter((x) => x.estado === 'error').length;
+      return `${c.fin ? tr('{1} bien', { 1: ok }) + (mal ? ' · ' + tr('{1} con error', { 1: mal }) : '') : c.actual || ''} · ${bytes(c.hechos)} / ${bytes(c.total)}`;
+    };
+    // Mientras no cambie el estado, solo se tocan la barra y los números (así un toque no cae en un botón que se
+    // está redibujando).
+    const clave = l.map((c) => `${c.id}:${c.estado}:${AR.copiaAbierta.has(c.id) ? c.elementos.map((x) => x.estado[0]).join('') : ''}`).join('|');
+    if (clave === AR.copiasClave && p.children.length === l.length) {
+      for (const c of l) {
+        const d = $(`[data-cp="${c.id}"]`, p);
+        if (!d) continue;
+        $('.barra i', d).style.width = `${pct(c)}%`; $('.barra', d).setAttribute('aria-valuenow', pct(c));
+        $('.sub-cab .cap', d).textContent = `${pct(c)} %`; $('.ar-cp-det .cap', d).textContent = pie(c);
+      }
+      return;
+    }
+    AR.copiasClave = clave;
+    p.innerHTML = l.slice().reverse().map((c) => {
+      const n = c.elementos.length, pc = pct(c);
+      const dest = `${c.fuente_destino === 'personal' ? tr('Mi carpeta') : (AR.fuentes || []).find((f) => f.id === c.fuente_destino)?.nombre || c.fuente_destino}${c.ruta_destino === '/' ? '' : ' › ' + c.ruta_destino.split('/').filter(Boolean).join(' › ')}`;
+      const tit = { copiando: c.mover ? 'Moviendo {1} a {2}' : 'Copiando {1} a {2}', pausado: 'En pausa: {1} a {2}', hecho: 'Hecho: {1} a {2}', con_errores: 'Terminó con errores: {1} a {2}', cancelado: 'Cancelado: {1} a {2}' }[c.estado] || '{1} a {2}';
+      const abierta = AR.copiaAbierta.has(c.id);
+      const ico = { hecho: 'i-hecho', error: 'i-aviso', cancelado: 'i-cerrar', copiando: 'i-reloj', pendiente: 'i-reloj' };
+      return `<div class="ar-cp ar-cp-${c.estado}" data-cp="${c.id}">
+        <div class="sub-cab"><b>${esc(tr(tit, { 1: tr(n === 1 ? '1 elemento' : '{1} elementos', { 1: n }), 2: dest }))}</b><span class="cap">${pc} %</span>
+          ${!c.fin ? (c.estado === 'pausado' ? `<button type="button" class="ib" data-cp-acc="seguir" aria-label="${tr('Seguir')}" title="${tr('Seguir')}">${ic('i-reanudar')}</button>` : `<button type="button" class="ib" data-cp-acc="pausar" aria-label="${tr('Pausar')}" title="${tr('Pausar')}">${ic('i-pausa')}</button>`)
+            + `<button type="button" class="ib" data-cp-acc="cancelar" aria-label="${tr('Cancelar')}" title="${tr('Cancelar (lo ya copiado se queda)')}">${ic('i-cerrar')}</button>`
+            : `<button type="button" class="ib" data-cp-acc="quitar" aria-label="${tr('Quitar de la lista')}" title="${tr('Quitar de la lista')}">${ic('i-cerrar')}</button>`}</div>
+        <div class="barra" role="progressbar" aria-label="${esc(tr('Progreso'))}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pc}"><i style="width:${pc}%"></i></div>
+        <button type="button" class="ar-cp-det" data-cp-acc="detalle" aria-expanded="${abierta}"><span class="cap">${esc(pie(c))}</span>${ic('i-bajar')}</button>
+        ${abierta ? `<ul class="ar-cp-l">${c.elementos.map((x) => `<li class="e-${x.estado}">${ic(ico[x.estado] || 'i-reloj')}<span class="n" title="${esc(x.nombre)}">${esc(x.como ? `${x.nombre} → ${x.como}` : x.nombre)}</span>${x.error ? `<small>${esc(x.error)}</small>` : ''}</li>`).join('')}</ul>` : ''}
+      </div>`;
+    }).join('');
+  }
+  async function arCopiaAccion(b) {
+    const id = +b.closest('[data-cp]').dataset.cp, acc = b.dataset.cpAcc;
+    if (acc === 'detalle') { AR.copiaAbierta.has(id) ? AR.copiaAbierta.delete(id) : AR.copiaAbierta.add(id); return arPintarCopias(); }
+    b.disabled = true;
+    try { await api('POST', `/api/archivos/estante/${id}/${acc}`); } catch (e) { if (e.estado === 401) return sesionCaducada(); aviso(e.message, true); }
+    arCopiasPedir();
+  }
 
   async function arCargarFuentes(elegir) {
     const k = AR.caja;
@@ -9843,16 +11143,18 @@
       if (!l.length) return '';
       return `<div class="g">${titulo}</div>` + l.map((f) => {
         const uso = f.total ? Math.round(100 * (f.total - f.libre) / f.total) : null;
-        const cap = !f.existe ? 'no existe' : !f.escritura ? 'solo lectura' : f.libre != null ? `${bytes(f.libre)} libres` : '';
+        const cap = !f.existe ? 'no existe' : f.tipo === 'montaje' || f.tipo === 'sistema' ? 'solo mirar' : !f.escritura ? 'solo lectura' : f.libre != null ? `${bytes(f.libre)} libres` : '';
         return `<button type="button" class="fuente${f.id === AR.f ? ' on' : ''}${f.existe ? '' : ' apagado'}" data-ar-fuente="${esc(f.id)}"${f.id === AR.f ? ' aria-current="true"' : ''} title="${esc(f.ruta)}">
           ${ic(arIcono(f))}<span class="fn">${esc(f.nombre)}</span><span class="cap">${esc(cap)}</span></button>
-          ${f.existe && uso != null && f.tipo === 'disco' ? `<div class="fuente-barra" aria-hidden="true"><div class="barra"><i class="${uso > 90 ? 'ma' : uso > 80 ? 'av' : ''}" style="width:${uso}%"></i></div></div>` : ''}`;
+          ${f.existe && uso != null && (f.tipo === 'disco' || f.tipo === 'montaje') ? `<div class="fuente-barra" aria-hidden="true"><div class="barra"><i class="${uso > 90 ? 'ma' : uso > 80 ? 'av' : ''}" style="width:${uso}%"></i></div></div>` : ''}`;
       }).join('');
     };
     $('.fuentes', AR.caja).innerHTML = grupo('personal', 'Tuyo') + grupo('disco', 'Discos') + grupo('carpeta', 'Carpetas') + grupo('nube', 'Nubes')
-      + (esAdmin() && hayRuta('nubes') ? `<a class="fuente fuente-mas" href="#/nubes">${ic('i-mas')}<span class="fn">Conectar una nube</span></a>` : '');
+      + grupo('montaje', 'Otros discos') + grupo('sistema', 'Sistema')
+      + (esAdmin() && hayRuta('nubes') ? `<a class="fuente fuente-mas" href="#/nubes">${ic('i-mas')}<span class="fn">Conectar una nube</span></a>` : '')
+      + arEtiquetasLado();
   }
-  const arIcono = (f) => (f && f.tipo === 'personal' ? 'i-usuario' : f && f.tipo === 'disco' ? 'i-disco' : f && f.tipo === 'nube' ? 'i-nube' : 'i-carpeta');
+  const arIcono = (f) => (f && f.tipo === 'personal' ? 'i-usuario' : f && (f.tipo === 'disco' || f.tipo === 'montaje') ? 'i-disco' : f && f.tipo === 'sistema' ? 'i-monitor' : f && f.tipo === 'nube' ? 'i-nube' : 'i-carpeta');
   function arVacio(i, t, p, extra = '') {
     $('#ar-cuerpo', AR.caja).innerHTML = `<div class="vacia"><span class="ico-v">${ic(i)}</span><b>${esc(t)}</b>${p ? `<p>${esc(p)}</p>` : ''}${extra}</div>`;
   }
@@ -9863,7 +11165,7 @@
     if (!f) return;
     if (historia && (ruta !== AR.ruta || f.id !== AR.r?.fuente)) { AR.atras.push([AR.f, AR.ruta]); AR.adelante = []; }
     AR.ruta = ruta || '/';
-    AR.sel.clear(); AR.ultimo = -1; AR.filtro = '';
+    AR.sel.clear(); AR.ultimo = -1; AR.filtro = ''; AR.global = null; AR.comp = null;
     $('#ar-filtro', k).value = '';
     arPintarRuta(); arPintarSel();
     if (!f.existe) { AR.r = null; arEstadoHerr(); return arVacio('i-carpeta', 'Esta carpeta ya no existe', `${f.ruta} no está en el servidor. Si es un disco, móntalo otra vez desde Discos.`); }
@@ -9875,6 +11177,7 @@
       AR.ruta = r.ruta || AR.ruta;
       arPintarRuta(); arEstadoHerr(); arPintarLista();
       if (foco) { const x = $(foco, k); if (x) x.focus(); }
+      arCargarEtiquetas(pedida);
     } catch (e) {
       if (!k.isConnected) return;
       if (e.estado === 401) return sesionCaducada();
@@ -9897,6 +11200,7 @@
     n.scrollLeft = n.scrollWidth;
     $('[data-ar=atras]', k).disabled = !AR.atras.length;
     $('[data-ar=adelante]', k).disabled = !AR.adelante.length;
+    arPintarHist();
     $$('[data-ar-vista]', k).forEach((b) => { b.setAttribute('aria-pressed', String(b.dataset.arVista === AR.vista)); b.classList.toggle('on', b.dataset.arVista === AR.vista); });
   }
   function arEstadoHerr() {
@@ -9913,13 +11217,18 @@
   }
   function arPintarLista() {
     const k = AR.caja, cuerpo = $('#ar-cuerpo', k), f = arFuente();
+    if (AR.global) return arPintarGlobal();
+    if (AR.comp) return arPintarComp();
     if (!AR.r) return;
     AR.vis = arVisibles();
     const notas = [];
-    if (!AR.r.escritura) notas.push(`<p class="dc-nota">${ic('i-candado')}<span>${f && f.tipo === 'carpeta' ? 'Solo lectura: Crewdeck no puede escribir en esta carpeta. Para subir o mover, usa un disco montado desde Discos.' : 'Solo lectura: Crewdeck no tiene permiso para escribir aquí.'}</span></p>`);
+    if (f && (f.tipo === 'montaje' || f.tipo === 'sistema')) notas.push(`<p class="dc-nota">${ic('i-candado')}<span>${f.tipo === 'sistema' ? 'Todo el sistema, solo para mirar y descargar. Los datos de Crewdeck y las carpetas del núcleo no se abren desde aquí.' : 'Disco montado fuera de Crewdeck: solo para mirar y descargar. Para subir, mover o borrar, móntalo desde Discos.'}</span></p>`);
+    else if (!AR.r.escritura) notas.push(`<p class="dc-nota">${ic('i-candado')}<span>${f && f.tipo === 'carpeta' ? 'Solo lectura: Crewdeck no puede escribir en esta carpeta. Para subir o mover, usa un disco montado desde Discos.' : 'Solo lectura: Crewdeck no tiene permiso para escribir aquí.'}</span></p>`);
     if (f && f.tipo === 'personal' && AR.r.ruta === '/') notas.push(`<p class="dc-nota">${ic('i-candado')}<span>Tu carpeta personal: solo tú la ves${esAdmin() ? ', también entre administradores' : ''}.</span></p>`);
     if (AR.r.cortada) notas.push(`<p class="dc-nota aviso">${ic('i-aviso')}<span>Esta carpeta tiene muchísimos elementos: solo se muestran los primeros ${num.format(AR.r.elementos.length)}.</span></p>`);
     const ocultos = AR.r.elementos.filter((e) => e.oculto).length;
+    const q = AR.filtro.trim();
+    if (q.length >= 2) notas.push(`<button type="button" class="ar-global-b" data-ar="global">${ic('i-buscar')}<span>${esc(tr('Buscar «{1}» en todos los discos', { 1: q }))}</span><kbd>Enter</kbd></button>`);
     if (!AR.vis.length) {
       const vacia = !AR.r.elementos.length;
       cuerpo.innerHTML = notas.join('') + `<div class="vacia"><span class="ico-v">${ic(AR.filtro ? 'i-buscar' : 'i-carpeta')}</span>
@@ -9927,9 +11236,43 @@
         <p>${AR.filtro ? 'Prueba con otra palabra.' : vacia ? (AR.r.escritura ? 'Arrastra archivos aquí o usa Subir.' : '') : `Hay ${ocultos} oculto${ocultos === 1 ? '' : 's'}. Actívalos en Ordenar.`}</p></div>`;
       return;
     }
+    if (AR.vista === 'fotos') { cuerpo.innerHTML = notas.join('') + arFotosHtml(); return arPintarSel(); }
     const cab = AR.vista === 'lista' ? '<div class="ar-cab" aria-hidden="true"><span></span><span>Nombre</span><span>Tamaño</span><span>Modificado</span></div>' : '';
     cuerpo.innerHTML = notas.join('') + `<div class="${AR.vista === 'lista' ? 'ar-filas' : 'cuadros'}" role="list">${cab}${AR.vis.map((e, i) => arElemento(e, i)).join('')}</div>`;
     arPintarSel();
+  }
+  // Vista «Fotos por meses» (ideas de Arke, ene-2027): fotos y vídeos agrupados por mes y año (fecha del archivo),
+  // enteros, sin recortar; las carpetas arriba y el resto de archivos abajo. Las fotos se cargan al aparecer.
+  function arFotosHtml() {
+    const carp = [], medios = [], otros = [];
+    AR.vis.forEach((e, i) => { const c = arClase(e); (c === 'carp' ? carp : c === 'img' || c === 'vid' ? medios : otros).push([e, i]); });
+    const meses = new Map();
+    medios.sort((a, b) => (b[0].modificado || 0) - (a[0].modificado || 0)).forEach((x) => {
+      const d = new Date((x[0].modificado || 0) * 1000), k = x[0].modificado ? `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}` : 'sin';
+      if (!meses.has(k)) meses.set(k, []);
+      meses.get(k).push(x);
+    });
+    const nomMes = (k) => k === 'sin' ? tr('Sin fecha') : new Date(+k.slice(0, 4), +k.slice(5) - 1, 1).toLocaleDateString(document.documentElement.lang === 'en' ? 'en' : 'es', { month: 'long', year: 'numeric' });
+    let anio = '', html = '';
+    if (carp.length) html += `<div class="cuadros ar-f-carp" role="list">${carp.map(([e, i]) => arElemento(e, i)).join('')}</div>`;
+    if (!medios.length) html += `<div class="vacia"><span class="ico-v">${ic('i-imagen')}</span><b>No hay fotos ni vídeos aquí</b><p>${carp.length ? 'Entra en una carpeta o cambia a la cuadrícula.' : ''}</p></div>`;
+    for (const [k, l] of meses) {
+      if (k !== 'sin' && k.slice(0, 4) !== anio) { anio = k.slice(0, 4); html += `<h3 class="ar-f-anio">${anio}</h3>`; }
+      html += `<section class="ar-f-mes"><h4>${esc(nomMes(k))} <small>${tr(l.length === 1 ? '1 elemento' : '{1} elementos', { 1: num.format(l.length) })}</small></h4>
+        <div class="ar-f-rejilla" role="list">${l.map(([e, i]) => arFoto(e, i)).join('')}</div></section>`;
+    }
+    if (otros.length) html += `<h3 class="ar-f-anio">${tr('Otros archivos')}</h3><div class="cuadros" role="list">${otros.map(([e, i]) => arElemento(e, i)).join('')}</div>`;
+    return `<div class="ar-fotos">${html}</div>`;
+  }
+  function arFoto(e, i) {
+    const sel = AR.sel.has(e.nombre), vid = arClase(e) === 'vid', url = arUrl(arUnir(AR.ruta, e.nombre), true);
+    return `<div class="cuadro ar-f${sel ? ' sel' : ''}${vid ? ' ar-f-vid' : ''}" role="listitem" data-i="${i}">
+      <input type="checkbox" class="ar-check" aria-label="Seleccionar ${esc(e.nombre)}"${sel ? ' checked' : ''}>
+      <button type="button" class="ar-abrir" data-ar-abrir="${i}" title="${esc(e.nombre)} · ${esc(bytes(e.tam))}${e.modificado ? ' · ' + esc(fecha(e.modificado)) : ''}">
+        ${vid ? `<span class="ar-f-v">${ic('i-video')}<span>${esc(e.nombre)}</span></span>` : `<img src="${esc(url)}" alt="${esc(e.nombre)}" loading="lazy" decoding="async">`}
+      </button>${arPuntos(e.nombre)}
+      <button type="button" class="ib ar-mas" data-ar-menu="${i}" aria-label="Acciones de ${esc(e.nombre)}" aria-haspopup="menu">${ic('i-menu')}</button>
+    </div>`;
   }
   function arElemento(e, i) {
     const cl = arClase(e), sel = AR.sel.has(e.nombre), ext = arExt(e.nombre);
@@ -9940,7 +11283,7 @@
       <input type="checkbox" class="ar-check" aria-label="Seleccionar ${esc(e.nombre)}"${sel ? ' checked' : ''}>
       <button type="button" class="ar-abrir" data-ar-abrir="${i}" title="${esc(tit)}">
         ${mini}<span class="ar-txt"><span class="nom">${esc(e.nombre)}</span>
-        <span class="det${e.sensible || cl === 'raro' ? ' mal' : ''}">${esc(det)}</span></span>
+        <span class="det${e.sensible || cl === 'raro' ? ' mal' : ''}">${esc(det)}</span>${arPuntos(e.nombre)}</span>
         ${AR.vista === 'lista' ? `<span class="tam">${e.tipo === 'archivo' ? bytes(e.tam) : ''}</span><span class="fec">${e.modificado ? esc(fecha(e.modificado)) : ''}</span>` : ''}
       </button>
       <button type="button" class="ib ar-mas" data-ar-menu="${i}" aria-label="Acciones de ${esc(e.nombre)}" aria-haspopup="menu">${ic('i-menu')}</button>
@@ -9955,8 +11298,10 @@
     const w = arEscritura(), archivos = l.filter((e) => e.tipo === 'archivo' && !e.sensible).length;
     bar.innerHTML = `<b>${l.length} seleccionado${l.length === 1 ? '' : 's'}</b>
       <button type="button" class="ib" data-ar-acc="descargar" ${archivos ? '' : 'disabled'} title="Descargar">${ic('i-descargar')}<span>Descargar</span></button>
+      <button type="button" class="ib" data-ar-acc="estante" title="Al estante: júntalos para copiarlos o moverlos a otra carpeta">${ic('i-estante')}<span>Al estante</span></button>
+      <button type="button" class="ib" data-ar-acc="etiquetas" title="${esc(tr('Etiquetas'))}">${ic('i-etiqueta')}<span>${tr('Etiquetas')}</span></button>
       ${w ? `<button type="button" class="ib" data-ar-acc="mover" title="Mover">${ic('i-mover')}<span>Mover</span></button>
-      ${l.length === 1 ? `<button type="button" class="ib" data-ar-acc="renombrar" title="Renombrar">${ic('i-notas')}<span>Renombrar</span></button>` : ''}
+      ${l.length === 1 ? `<button type="button" class="ib" data-ar-acc="renombrar" title="Renombrar">${ic('i-notas')}<span>Renombrar</span></button>` : `<button type="button" class="ib" data-ar-acc="lote" title="Renombrar en lote">${ic('i-notas')}<span>Renombrar</span></button>`}
       <button type="button" class="ib peligro" data-ar-acc="papelera" title="A la papelera">${ic('i-basura')}<span>Papelera</span></button>` : ''}
       <button type="button" class="ib" data-ar-acc="ninguno" aria-label="Quitar selección" title="Quitar selección">${ic('i-cerrar')}</button>`;
     bar.hidden = false;
@@ -9997,9 +11342,11 @@
     if (AR.pulsado && Date.now() - AR.pulsado < 700) { AR.pulsado = null; ev.preventDefault(); return; }
     const menu = t.closest('.menu-ctx');
     if (!menu && !t.closest('[data-ar=orden]')) arCerrarMenu();
-    const b = t.closest('button, input.ar-check, a');
+    const b = t.closest('button, input.ar-check, input.ar-comp-check, a');
     if (!b) return;
     if (b.matches('.ar-check')) return arElegir(+b.closest('.cuadro').dataset.i, ev);
+    if (b.dataset.cpAcc) return arCopiaAccion(b);
+    if (b.matches('.ar-comp-check')) { const n = b.dataset.n; b.checked ? AR.comp.sel.add(n) : AR.comp.sel.delete(n); return arPintarCompBarra(); }
     if (b.dataset.arFuente) {
       if (b.dataset.arFuente === AR.f) return arIr('/', true);
       AR.atras.push([AR.f, AR.ruta]); AR.adelante = [];
@@ -10025,6 +11372,23 @@
       arCerrarMenu(); arPintarLista(); return $('[data-ar=orden]', AR.caja).focus();
     }
     const a = b.dataset.ar;
+    if (a === 'deshacer' || a === 'rehacer') return arDeshacer(a === 'rehacer');
+    if (a === 'estante') return arEstante();
+    if (a === 'global') return arBuscarTodo(AR.filtro.trim());
+    if (a === 'comparar') { arCerrarMenu(); return arCompararElegir(); }
+    if (b.dataset.arEtq != null) return arVerEtiqueta(b.dataset.arEtq);
+    if (a === 'etq-color') return arEtqCambiar({ color: b.dataset.color });
+    if (a === 'etq-renombrar') return arEtqRenombrar();
+    if (a === 'etq-borrar') return arEtqBorrar(b);
+    if (a === 'comp-salir') { AR.comp = null; return arIr(AR.ruta, false, '#ar-cuerpo'); }
+    if (a === 'comp-cambiar') { const c = AR.comp; [c.a, c.b] = [c.b, c.a]; [c.la, c.lb] = [c.lb, c.la]; c.sel.clear(); return arPintarComp(); }
+    if (a === 'comp-copiar') return arCompCopiar(b.dataset.lado);
+    if (a === 'comp-arriba') return arCompEntrar(null);
+    if (b.dataset.compFiltro) { AR.comp.filtro = b.dataset.compFiltro; AR.comp.sel.clear(); return arPintarComp(); }
+    if (b.dataset.compEntrar != null) return arCompEntrar(b.dataset.compEntrar);
+    if (a === 'global-salir') { AR.global = null; AR.filtro = ''; $('#ar-filtro', AR.caja).value = ''; return arPintarLista(); }
+    if (a === 'global-reindexar') return arReindexar(b);
+    if (b.dataset.arG != null) return arIrResultado(+b.dataset.arG);
     if (a === 'atras' || a === 'adelante') {
       const de = a === 'atras' ? AR.atras : AR.adelante, a2 = a === 'atras' ? AR.adelante : AR.atras;
       const x = de.pop(); if (!x) return;
@@ -10068,6 +11432,8 @@
       it('descargar', 'i-descargar', 'Descargar', l.some((x) => x.tipo === 'archivo' && !x.sensible) ? '' : 'disabled'),
       w && uno ? it('renombrar', 'i-notas', 'Renombrar') : '',
       w ? it('mover', 'i-mover', 'Mover a…') : '',
+      it('estante', 'i-estante', tr('Al estante')),
+      it('etiquetas', 'i-etiqueta', tr('Etiquetas…')),
       w ? '<hr>' + it('papelera', 'i-basura', 'Mover a la papelera', 'class="peligro"') : '',
     ].join('');
     arMostrarMenu(`<div class="menu-ctx" role="menu" aria-label="${uno ? esc(e.nombre) : `${l.length} elementos`}">${items}</div>`, x, y, volver);
@@ -10078,7 +11444,8 @@
     const op = (o, t) => `<button type="button" role="menuitemradio" aria-checked="${AR.orden === o}" data-ar-orden="${o}">${ic(AR.orden === o ? 'i-hecho' : 'i-orden', AR.orden === o ? '' : 'invis')}${t}${AR.orden === o ? `<span class="cap">${AR.desc ? 'descendente' : 'ascendente'}</span>` : ''}</button>`;
     const r = b.getBoundingClientRect();
     arMostrarMenu(`<div class="menu-ctx" role="menu" aria-label="Ordenar">${op('nombre', 'Nombre')}${op('modificado', 'Fecha')}${op('tam', 'Tamaño')}<hr>
-      <button type="button" role="menuitemcheckbox" aria-checked="${AR.ocultos}" data-ar-orden="ocultos">${ic('i-hecho', AR.ocultos ? '' : 'invis')}Mostrar ocultos</button></div>`, r.right, r.bottom, b);
+      <button type="button" role="menuitemcheckbox" aria-checked="${AR.ocultos}" data-ar-orden="ocultos">${ic('i-hecho', AR.ocultos ? '' : 'invis')}Mostrar ocultos</button><hr>
+      <button type="button" role="menuitem" data-ar="comparar">${ic('i-capas')}${tr('Comparar con otra carpeta…')}</button></div>`, r.right, r.bottom, b);
     b.setAttribute('aria-expanded', 'true');
   }
   function arMostrarMenu(html, x, y, volver) {
@@ -10115,7 +11482,11 @@
     if (d && (ev.key === 'ContextMenu' || (ev.shiftKey && ev.key === 'F10'))) { ev.preventDefault(); const r = d.getBoundingClientRect(); return arAbrirMenu(+d.dataset.i, r.left + 20, r.top + 20, ev.target); }
     if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'a' && ev.target.closest('#ar-cuerpo')) { ev.preventDefault(); (AR.vis || []).forEach((e) => AR.sel.add(e.nombre)); return arPintarSel(); }
     if (ev.key === 'Delete' && AR.sel.size && arEscritura()) { ev.preventDefault(); return arAccion('papelera'); }
-    if (ev.key === 'F2' && AR.sel.size === 1 && arEscritura()) { ev.preventDefault(); return arAccion('renombrar'); }
+    if (ev.key === 'F2' && AR.sel.size && arEscritura()) { ev.preventDefault(); return arAccion(AR.sel.size === 1 ? 'renombrar' : 'lote'); }
+    if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && (ev.key.toLowerCase() === 'z' || ev.key.toLowerCase() === 'y')) {
+      const rehacer = ev.key.toLowerCase() === 'y' || ev.shiftKey;
+      if ((rehacer ? AR.rehacer : AR.deshacer || []).length) { ev.preventDefault(); return arDeshacer(rehacer); }
+    }
     if (ev.key === 'Backspace' && ev.altKey === false && AR.ruta !== '/' && ev.target.closest('#ar-cuerpo')) {
       ev.preventDefault(); return arIr(AR.ruta.replace(/\/[^/]+$/, '') || '/');
     }
@@ -10128,7 +11499,10 @@
     if (!l.length) return;
     if (acc === 'abrir') { AR.sel.clear(); arPintarSel(); return arAbrir(l[0]); }
     if (acc === 'descargar') return arDescargar(l);
-    if (acc === 'renombrar') return arRenombrar(l[0], volver);
+    if (acc === 'renombrar') return l.length > 1 ? arLote(l, volver) : arRenombrar(l[0], volver);
+    if (acc === 'lote') return arLote(l, volver);
+    if (acc === 'estante') return arAlEstante(l);
+    if (acc === 'etiquetas') return arEtiquetar(l, volver);
     if (acc === 'mover') return arMover(l, volver);
     if (acc === 'papelera') return arPapelera(l);
   }
@@ -10163,7 +11537,7 @@
   }
   function arFormNombre(titulo, etiqueta, valor, boton, enviar, volver) {
     const capa = arDialogo(titulo, `<form class="ar-form" novalidate>
-      <label class="campo"><span>${etiqueta}</span><input name="nombre" type="text" maxlength="255" autocomplete="off" spellcheck="false" value="${esc(valor)}" required></label>
+      <label class="campo"><span>${etiqueta}</span><input class="input" name="nombre" type="text" maxlength="255" autocomplete="off" spellcheck="false" value="${esc(valor)}" required></label>
       <p class="error" role="alert" hidden></p>
       <div class="acciones"><button type="button" class="boton fantasma" data-ar-dlg="cerrar">Cancelar</button><button type="submit" class="boton primario">${boton}</button></div></form>`, { volver });
     const f = $('form', capa), inp = $('input', f);
@@ -10194,10 +11568,168 @@
     arFormNombre(`Renombrar «${esc(e.nombre)}»`, 'Nombre nuevo', e.nombre, 'Renombrar', async (n) => {
       if (n === e.nombre) return arCerrarDialogo(true);
       await api('POST', '/api/archivos/renombrar', { fuente: AR.f, ruta: arUnir(AR.ruta, e.nombre), nuevo: n });
+      arHist({ tipo: 'renombrar', carpeta: AR.ruta, pares: [[e.nombre, n]] });
       arCerrarDialogo(); aviso(`Ahora se llama «${n}».`);
       await arIr(AR.ruta, false);
       arEnfocar(n);
     }, volver);
+  }
+  // ----- Renombrar en lote (ideas de Arke, ene-2027): reemplazar texto, numerar o añadir delante/detrás, con vista
+  // previa y sin pisar nada (si un nombre nuevo choca, no se hace ninguno). Se deshace de una vez. -----
+  function arLoteNombres(l, o) {
+    const parte = (n, carp) => { const p = carp ? -1 : n.lastIndexOf('.'); return p > 0 ? [n.slice(0, p), n.slice(p)] : [n, '']; };
+    return l.map((e, i) => {
+      const [base, ext] = parte(e.nombre, e.tipo === 'carpeta');
+      let b = base;
+      if (o.modo === 'reemplazar') {
+        if (o.buscar) b = o.mayus ? b.split(o.buscar).join(o.poner) : b.replace(new RegExp(o.buscar.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), () => o.poner);
+      } else if (o.modo === 'numerar') {
+        const nn = String((Number(o.desde) || 0) + i).padStart(Math.max(1, Math.min(8, Number(o.cifras) || 1)), '0');
+        b = `${o.base || base}${o.sep}${nn}`;
+      } else if (o.modo === 'anadir') b = `${o.antes || ''}${b}${o.despues || ''}`;
+      if (o.caja === 'min') b = b.toLowerCase(); else if (o.caja === 'may') b = b.toUpperCase();
+      return [e.nombre, (b + (o.caja === 'min' ? ext.toLowerCase() : ext)).trim()];
+    });
+  }
+  function arLoteProblema(pares) {
+    const nuevos = new Map(), cambian = new Set(pares.filter(([a, b]) => a !== b).map(([a]) => a));
+    const existen = new Set((AR.r ? AR.r.elementos : []).map((e) => e.nombre));
+    return pares.map(([a, b]) => {
+      if (a === b) return '';
+      if (!b || b === '.' || b === '..' || b.includes('/')) return 'nombre no válido';
+      if (b.length > 255) return 'demasiado largo';
+      if (nuevos.has(b)) return 'repetido';
+      nuevos.set(b, a);
+      if (existen.has(b) && !cambian.has(b)) return 'ya existe';
+      if (existen.has(b)) return 'choca con otro de la lista';
+      return '';
+    });
+  }
+  function arLote(l, volver) {
+    const capa = arDialogo(`Renombrar ${l.length} elementos`, `<form class="ar-form ar-lote" novalidate>
+      <div class="seg ar-lote-modo" role="tablist" aria-label="Cómo renombrar">
+        <button type="button" role="tab" data-lote="reemplazar" aria-selected="true">Reemplazar</button>
+        <button type="button" role="tab" data-lote="numerar" aria-selected="false">Numerar</button>
+        <button type="button" role="tab" data-lote="anadir" aria-selected="false">Añadir</button></div>
+      <div class="ar-lote-c" data-m="reemplazar"><label class="campo"><span>Buscar</span><input class="input" name="buscar" type="text" autocomplete="off" spellcheck="false"></label>
+        <label class="campo"><span>Cambiar por</span><input class="input" name="poner" type="text" autocomplete="off" spellcheck="false"></label>
+        <label class="chk"><input type="checkbox" name="mayus"> Distinguir mayúsculas</label></div>
+      <div class="ar-lote-c" data-m="numerar" hidden><label class="campo"><span>Nombre (vacío = el de cada uno)</span><input class="input" name="base" type="text" autocomplete="off" spellcheck="false" placeholder="Vacaciones"></label>
+        <div class="ar-lote-fila"><label class="campo"><span>Separador</span><input class="input" name="sep" type="text" value=" " maxlength="3" autocomplete="off"></label>
+        <label class="campo"><span>Empieza en</span><input class="input" name="desde" type="number" value="1" min="0" max="999999"></label>
+        <label class="campo"><span>Cifras</span><input class="input" name="cifras" type="number" value="3" min="1" max="8"></label></div></div>
+      <div class="ar-lote-c" data-m="anadir" hidden><div class="ar-lote-fila"><label class="campo"><span>Delante</span><input class="input" name="antes" type="text" autocomplete="off" spellcheck="false"></label>
+        <label class="campo"><span>Detrás (antes de la extensión)</span><input class="input" name="despues" type="text" autocomplete="off" spellcheck="false"></label></div></div>
+      <label class="campo"><span>Mayúsculas y minúsculas</span><select class="input" name="caja"><option value="">Dejar como está</option><option value="min">todo en minúsculas</option><option value="may">TODO EN MAYÚSCULAS</option></select></label>
+      <p class="cap">Vista previa (en el orden en que se ven)</p>
+      <ol class="ar-lote-prev" aria-live="polite"></ol>
+      <p class="error" role="alert" hidden></p>
+      <div class="acciones"><button type="button" class="boton fantasma" data-ar-dlg="cerrar">Cancelar</button><button type="submit" class="boton primario">Renombrar</button></div></form>`, { volver });
+    const f = $('form', capa);
+    let modo = 'reemplazar', pares = [], mal = [];
+    const opciones = () => { const d = Object.fromEntries(new FormData(f)); return { ...d, modo, mayus: !!f.mayus.checked }; };
+    const pinta = () => {
+      pares = arLoteNombres(l, opciones()); mal = arLoteProblema(pares);
+      const cambian = pares.filter(([a, b]) => a !== b).length, malos = mal.filter(Boolean).length;
+      $('.ar-lote-prev', f).innerHTML = pares.slice(0, 200).map(([a, b], i) => `<li class="${mal[i] ? 'mal' : a === b ? 'igual' : ''}"><span class="de" title="${esc(a)}">${esc(a)}</span>${ic('i-flecha')}<span class="a" title="${esc(b)}">${esc(b)}</span>${mal[i] ? `<small>${esc(tr(mal[i]))}</small>` : ''}</li>`).join('') + (pares.length > 200 ? `<li class="igual">… y ${pares.length - 200} más</li>` : '');
+      const bt = $('[type=submit]', f);
+      bt.disabled = !cambian || malos > 0;
+      bt.textContent = cambian ? tr(cambian === 1 ? 'Renombrar 1' : 'Renombrar {1}', { 1: cambian }) : tr('Renombrar');
+      errorEn(f, malos ? tr(malos === 1 ? 'Hay 1 nombre que no sirve: corrígelo para seguir.' : 'Hay {1} nombres que no sirven: corrígelos para seguir.', { 1: malos }) : '');
+    };
+    capa.addEventListener('click', (ev) => {
+      const b = ev.target.closest('[data-lote]');
+      if (!b) return;
+      modo = b.dataset.lote;
+      $$('[data-lote]', f).forEach((x) => x.setAttribute('aria-selected', String(x === b)));
+      $$('.ar-lote-c', f).forEach((x) => { x.hidden = x.dataset.m !== modo; });
+      pinta();
+      const p = $(`.ar-lote-c[data-m="${modo}"] input`, f); if (p) p.focus();
+    });
+    f.addEventListener('input', pinta);
+    f.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      pinta();
+      const hacer = pares.filter(([a, b]) => a !== b);
+      if (!hacer.length || mal.some(Boolean)) return;
+      ocupado(f, true, 'Renombrando…');
+      const hechos = await arLoteAplicar(hacer);
+      if (hechos === null) return;
+      if (hechos.hechos.length) arHist({ tipo: 'renombrar', carpeta: AR.ruta, pares: hechos.hechos });
+      arCerrarDialogo();
+      if (hechos.fallo) aviso(`${hechos.hechos.length ? `${hechos.hechos.length} renombrados. ` : ''}${tr('No se pudo con «{1}»: {2}', { 1: hechos.fallo[0], 2: hechos.fallo[1] })}`, true);
+      else aviso(tr('{1} renombrados. Ctrl+Z para deshacer.', { 1: hechos.hechos.length }));
+      AR.sel.clear();
+      await arIr(AR.ruta, false, '#ar-cuerpo');
+    });
+    pinta();
+    $('input[name=buscar]', f).focus();
+  }
+  // Renombra por pares [viejo, nuevo] dentro de la carpeta actual. Si uno choca con otro de la lista (a→b, b→a), va
+  // primero a un nombre temporal. Devuelve {hechos, fallo} o null si caducó la sesión.
+  async function arLoteAplicar(pares, carpeta = AR.ruta) {
+    const viejos = new Set(pares.map(([a]) => a)), hechos = [], tmp = [];
+    const ren = (de, a) => api('POST', '/api/archivos/renombrar', { fuente: AR.f, ruta: arUnir(carpeta, de), nuevo: a });
+    try {
+      for (const [a, b] of pares) {
+        if (viejos.has(b)) { const t = `.crewdeck-ren-${Date.now().toString(36)}-${tmp.length}`; await ren(a, t); tmp.push([t, b, a]); }
+        else { await ren(a, b); hechos.push([a, b]); }
+      }
+      for (const [t, b, a] of tmp) { await ren(t, b); hechos.push([a, b]); }
+      return { hechos };
+    } catch (e) {
+      if (e.estado === 401) { sesionCaducada(); return null; }
+      for (const [t, , a] of tmp) { try { await ren(t, a); } catch { /* se queda con el nombre temporal */ } }
+      return { hechos, fallo: [pares[hechos.length] ? pares[hechos.length][0] : '', e.message] };
+    }
+  }
+  // ----- Deshacer y rehacer (renombrar y mover), por fuente; hasta 30 pasos -----
+  function arHist(op) {
+    op.fuente = AR.f;
+    (AR.deshacer = AR.deshacer || []).push(op);
+    if (AR.deshacer.length > 30) AR.deshacer.shift();
+    AR.rehacer = [];
+    arPintarHist();
+  }
+  function arPintarHist() {
+    const k = AR.caja;
+    if (!k) return;
+    const d = (AR.deshacer || []).filter((o) => o.fuente === AR.f), r = (AR.rehacer || []).filter((o) => o.fuente === AR.f);
+    const bd = $('[data-ar=deshacer]', k), br = $('[data-ar=rehacer]', k);
+    if (bd) { bd.hidden = !d.length && !r.length; bd.disabled = !d.length; bd.title = d.length ? tr('Deshacer: {1} (Ctrl+Z)', { 1: arHistTexto(d[d.length - 1]) }) : tr('Nada que deshacer'); }
+    if (br) { br.hidden = !d.length && !r.length; br.disabled = !r.length; br.title = r.length ? tr('Rehacer: {1} (Ctrl+Y)', { 1: arHistTexto(r[r.length - 1]) }) : tr('Nada que rehacer'); }
+  }
+  function arHistTexto(o) {
+    if (o.tipo === 'mover') return o.nombres.length === 1 ? tr('mover «{1}»', { 1: o.nombres[0] }) : tr('mover {1} elementos', { 1: o.nombres.length });
+    return o.pares.length === 1 ? tr('renombrar «{1}»', { 1: o.pares[0][0] }) : tr('renombrar {1} elementos', { 1: o.pares.length });
+  }
+  async function arDeshacer(rehacer) {
+    const de = rehacer ? AR.rehacer : AR.deshacer, a = rehacer ? AR.deshacer : AR.rehacer;
+    let i = -1;
+    for (let j = (de || []).length - 1; j >= 0; j--) if (de[j].fuente === AR.f) { i = j; break; }
+    if (i < 0 || AR.histOcupado) return;
+    const o = de[i];
+    AR.histOcupado = true;
+    try {
+      let ok = true, msj = '';
+      if (o.tipo === 'renombrar') {
+        const pares = rehacer ? o.pares : o.pares.map(([x, y]) => [y, x]);
+        const r = await arLoteAplicar(pares, o.carpeta);
+        if (r === null) return;
+        ok = !r.fallo; msj = r.fallo ? r.fallo[1] : '';
+      } else {
+        const [desde, hacia] = rehacer ? [o.desde, o.hacia] : [o.hacia, o.desde];
+        const r = await api('POST', '/api/archivos/mover', { fuente: o.fuente, rutas: o.nombres.map((n) => arUnir(desde, n)), destino: hacia });
+        ok = !(r.fallos || []).length; msj = ok ? '' : r.fallos[0].error;
+      }
+      de.splice(i, 1);
+      if (ok) a.push(o);
+      aviso(ok ? tr(rehacer ? 'Rehecho: {1}.' : 'Deshecho: {1}.', { 1: arHistTexto(o) }) : tr('No se pudo del todo: {1}', { 1: msj }), !ok);
+      await arIr(AR.ruta, false, '#ar-cuerpo');
+    } catch (e) {
+      if (e.estado === 401) return sesionCaducada();
+      aviso(e.message, true);
+    } finally { AR.histOcupado = false; arPintarHist(); }
   }
   function arEnfocar(nombre) {
     const i = (AR.vis || []).findIndex((x) => x.nombre === nombre);
@@ -10240,6 +11772,8 @@
       b.disabled = true;
       try {
         const r = await api('POST', '/api/archivos/mover', { fuente: AR.f, rutas: nombres, destino: dest });
+        const hechos = (r.movidos || []).map((x) => String(x).split('/').pop());
+        if (hechos.length) arHist({ tipo: 'mover', desde: AR.ruta, hacia: dest, nombres: hechos });
         arCerrarDialogo();
         arResultado(r.movidos, r.fallos, (n) => `${n === 1 ? 'Movido' : `${n} movidos`} a ${dest === '/' ? arFuente().nombre : dest}.`);
         arIr(AR.ruta, false, '#ar-cuerpo');
@@ -10273,7 +11807,61 @@
   }
 
   // Vista previa: imágenes (con flechas), video, audio, PDF y texto.
+  // Vista previa (ideas de Arke, ene-2027): los mismos visores que el Chat. Fotos en la galería con zoom (todas las de
+  // la carpeta), PDF con pdf.js, textos y código con colores (JSON ordenado, Markdown, CSV en tabla, HTML aislado),
+  // modelos 3D, y los comprimidos por dentro (sin extraer). Vídeo y audio, en el visor de siempre.
+  const AR_COMPRIMIDO = /\.(zip|jar|apk|docx|xlsx|odt|3mf|tar|tgz)$|\.tar\.gz$/i;
   function arVisor(e) {
+    const ver = arUrl(arUnir(AR.ruta, e.nombre), true), k = claseAdj({ tipo: e.mime, nombre: e.nombre });
+    if (k === 'img') {
+      const fotos = (AR.vis || []).filter((x) => x.tipo === 'archivo' && !x.sensible && claseAdj({ tipo: x.mime, nombre: x.nombre }) === 'img');
+      if (AR.vista === 'fotos') fotos.sort((a, b) => (b.modificado || 0) - (a.modificado || 0));   // el orden que se ve
+      return abrirVisor(fotos.map((x) => ({ src: arUrl(arUnir(AR.ruta, x.nombre), true), alt: x.nombre, nombre: x.nombre })), Math.max(0, fotos.findIndex((x) => x.nombre === e.nombre)));
+    }
+    if (k === 'pdf' || k === 'doc') return abrirDoc({ url: ver, nombre: e.nombre, tam: e.tam, clase: k });
+    if (k === 'glb' || k === 'stl') return arVisor3d(e, ver, k === 'stl');
+    if (AR_COMPRIMIDO.test(e.nombre)) return arVisorComprimido(e);
+    return arVisorSimple(e);
+  }
+  function arPieVisor(e) {
+    const url = arUrl(arUnir(AR.ruta, e.nombre));
+    return `<div class="ar-visor-pie"><span class="cap">${esc(bytes(e.tam))}${e.modificado ? ' · ' + esc(fecha(e.modificado)) : ''}</span>
+        <a class="boton chico" href="${esc(url)}" download="${esc(e.nombre)}">${ic('i-descargar')}Descargar</a></div>`;
+  }
+  function arVisor3d(e, ver, stl) {
+    const capa = arDialogo(esc(e.nombre), `<div class="ar-visor-cuerpo ar-3d"><div class="visor3d" data-modelo="${esc(ver)}"${stl ? ' data-stl="1"' : ''}><div class="v3d-aviso">${ic('i-cubo')}<span>Cargando modelo 3D…</span></div></div></div>${arPieVisor(e)}`, { clase: 'ar-visor' });
+    AR.visor = e;
+    capa.addEventListener('click', (ev) => { const b = ev.target.closest('[data-v3d]'); if (b) accion3d(b); });
+    activar3d(capa);
+    $('[data-ar-dlg=cerrar]', capa).focus();
+  }
+  async function arVisorComprimido(e) {
+    const capa = arDialogo(esc(e.nombre), `<div class="ar-visor-cuerpo ar-zip"><p class="esqueleto">Leyendo lo que hay dentro…</p></div>${arPieVisor(e)}`, { clase: 'ar-visor' });
+    AR.visor = e;
+    const cuerpo = $('.ar-zip', capa);
+    $('[data-ar-dlg=cerrar]', capa).focus();
+    let r;
+    try { r = await api('GET', `/api/archivos/comprimido?fuente=${encodeURIComponent(AR.f)}&ruta=${encodeURIComponent(arUnir(AR.ruta, e.nombre))}`); } catch (x) {
+      if (x.estado === 401) return sesionCaducada();
+      if (cuerpo.isConnected) cuerpo.innerHTML = `<div class="vacia"><span class="ico-v">${ic('i-zip')}</span><b>No se puede ver por dentro</b><p>${esc(x.message)}</p></div>`;
+      return;
+    }
+    if (!cuerpo.isConnected) return;
+    const l = r.entradas || [], archivos = l.filter((x) => !x.carpeta).length, MAX = 1500;
+    const fila = (x) => `<li class="${x.carpeta ? 'carp' : ''}">${ic(x.carpeta ? 'i-carpeta' : 'i-archivos')}<span class="ar-zip-n" title="${esc(x.nombre)}">${esc(x.nombre)}</span>${x.tam != null ? `<small>${esc(bytes(x.tam))}</small>` : ''}</li>`;
+    const pinta = (q) => {
+      const v = q ? l.filter((x) => sinAcentos(x.nombre.toLowerCase()).includes(sinAcentos(q.toLowerCase()))) : l;
+      $('.ar-zip-l', cuerpo).innerHTML = v.slice(0, MAX).map(fila).join('') || '<li class="vacio">Nada coincide.</li>';
+      $('.ar-zip-mas', cuerpo).hidden = v.length <= MAX;
+    };
+    cuerpo.innerHTML = `<p class="ar-zip-res">${ic('i-zip')}<span><b>${esc(String(r.formato).toUpperCase())}</b> · ${tr(archivos === 1 ? '1 archivo' : '{1} archivos', { 1: num.format(archivos) })}${r.tam_total ? ` · ${esc(bytes(r.tam_total))} sin comprimir` : ''}${r.cortado ? ` · ${tr('se muestran los primeros {1} de {2}', { 1: num.format(l.length), 2: num.format(r.total) })}` : ''}</span></p>
+      ${l.length > 30 ? '<input class="input ar-zip-q" type="search" placeholder="Buscar dentro…" aria-label="Buscar dentro del comprimido" autocomplete="off">' : ''}
+      <ul class="ar-zip-l"></ul><p class="cap ar-zip-mas" hidden>Hay más: busca por nombre para encontrarlos.</p>`;
+    pinta('');
+    const q = $('.ar-zip-q', cuerpo);
+    if (q) q.addEventListener('input', () => pinta(q.value.trim()));
+  }
+  function arVisorSimple(e) {
     const imgs = (AR.vis || []).filter((x) => arClase(x) === 'img');
     const puede = AR_VER.test(e.mime || '');
     const url = arUrl(arUnir(AR.ruta, e.nombre));
@@ -13069,6 +14657,7 @@
       SM.r = r || {};
       smPintar();
       nfsCargar();
+      rdCargar();
       if (foco) { const x = $(foco, caja); if (x) x.focus(); }
     }).catch((e) => {
       if (!caja.isConnected) return;
@@ -13115,7 +14704,8 @@
         </form>
         ${us.length ? `<ul class="sm-us">${us.map((u) => smUsuario(u, puede)).join('')}</ul>` : '<p class="nota">Todavía no hay usuarios SMB. Crea uno para poder entrar a tus carpetas compartidas.</p>'}
       </section>
-      <section class="tarjeta sm-nfs" id="sm-nfs" aria-labelledby="sm-nfs-t">${nfsHtml()}</section>`;
+      <section class="tarjeta sm-nfs" id="sm-nfs" aria-labelledby="sm-nfs-t">${nfsHtml()}</section>
+      <section class="tarjeta sm-nfs sm-rd" id="sm-rd" aria-labelledby="sm-rd-t">${rdHtml()}</section>`;
   }
   function smClaves() {
     return `<label class="campo">Contraseña<input class="input" type="password" name="contrasena" autocomplete="new-password" minlength="8" maxlength="128" required><small>De 8 a 128 caracteres.</small></label>
@@ -13157,6 +14747,7 @@
     if (!b || b.disabled) return;
     const d = b.dataset;
     if (d.nfs) return nfsClic(b);
+    if (d.rd) return rdClic(b);
     if (d.sm === 'otra') return smCargar();
     if (d.sm === 'nueva') return smEditar(null, null, b);
     if (d.sm === 'nuevo-u') { SM.abierto = SM.abierto === 'nuevo' ? '' : 'nuevo'; smPintar(); return $(SM.abierto ? '#sm-nuevo-u [name=nombre]' : '[data-sm=nuevo-u]', SM.caja).focus(); }
@@ -13332,6 +14923,136 @@
     await pinta(st.ruta);
     if (c) f.elements.nombre.value = c.nombre;
     f.elements.fuente.focus();
+  }
+  // ---- Carpetas de otros equipos (SMB/NFS, ene-2027): se montan en /mnt/crewdeck/<nombre> y se ven en Archivos ----
+  function rdHtml() {
+    const n = SM.rd;
+    const cab = `<div class="tit">${ic('i-nube')}<h3 id="sm-rd-t">Carpetas de otros equipos</h3></div>`;
+    if (!n) return `${cab}<p class="esqueleto">Cargando…</p>`;
+    if (n.error) return `${cab}<p class="nota">${esc(n.error)}</p>`;
+    if (n.ayudante === false) return `${cab}<p class="nota">Sin el ayudante del sistema no se pueden conectar carpetas de red.</p>`;
+    const desc = '<p class="desc">Conecta una carpeta compartida de otro equipo de tu red (un NAS, una PC con Windows o un Linux con NFS). Queda en <code>/mnt/crewdeck/&lt;nombre&gt;</code>: la ves en Archivos → Otros discos y se la puedes dar a tus agentes. La contraseña se guarda cifrada con la llave de la bóveda.</p>';
+    if (!n.cliente_smb && !n.cliente_nfs) return `${cab}${desc}<p class="nota">Falta el cliente de carpetas de red (cifs-utils y nfs-common).</p>${instBoton('red')}`;
+    const l = n.carpetas || [];
+    const fila = (x) => {
+      const origen = x.tipo === 'nfs' ? `${x.servidor}:${x.recurso}` : `\\\\${x.servidor}\\${String(x.recurso).replace(/\//g, '\\')}`;
+      const estado = x.montada ? '<span class="chip bien">Conectada</span>' : `<span class="chip ${x.error ? 'aviso' : ''}">${x.error ? ic('i-aviso') : ''}Sin conectar</span>`;
+      return `<li class="rd-f" data-rd-n="${esc(x.nombre)}"><div class="sm-nfs-q">${ic(x.montada ? 'i-carpeta' : 'i-nube')}<b>${esc(x.nombre)}</b>
+          <span class="chip">${x.tipo === 'nfs' ? 'NFS' : 'SMB'}</span>${estado}<span class="chip">${x.solo_lectura ? 'Solo lectura' : 'Lectura y escritura'}</span>
+          <span class="der rd-acc">${x.montada
+            ? `<a class="boton chico fantasma" href="#/archivos">${ic('i-archivos')}Abrir</a><button type="button" class="boton chico fantasma" data-rd="desmontar" data-n="${esc(x.nombre)}">${ic('i-detener')}Desconectar</button>`
+            : `<button type="button" class="boton chico" data-rd="montar" data-n="${esc(x.nombre)}">${ic('i-enchufe')}Conectar</button>`}
+          <button type="button" class="boton chico fantasma" data-rd="quitar" data-n="${esc(x.nombre)}" aria-label="Quitar ${esc(x.nombre)}">${ic('i-basura')}</button></span></div>
+        <p class="nota chica rd-det"><code>${esc(origen)}</code> → <code>${esc(x.punto)}</code>${x.usuario ? ` · usuario ${esc(x.usuario)}` : x.tipo === 'smb' ? ' · como invitado' : ''}${x.al_arrancar ? ' · se conecta sola al arrancar' : ''}</p>
+        ${x.error && !x.montada ? `<p class="nota chica aviso rd-err">${ic('i-aviso')}${esc(x.error)}</p>` : ''}</li>`;
+    };
+    return `${cab}${desc}
+      ${l.length ? `<ul class="sm-nfs-l rd-l">${l.map(fila).join('')}</ul>` : '<p class="nota">Todavía no has conectado ninguna carpeta de otro equipo.</p>'}
+      <div class="acciones izq"><button type="button" class="boton chico" data-rd="nueva">${ic('i-mas')}Conectar carpeta de red</button></div>`;
+  }
+  async function rdCargar(foco, forzar) {
+    const caja = SM.caja;
+    try { SM.rd = await api('GET', '/api/carpetas-red'); } catch (e) {
+      if (e.estado === 401) return sesionCaducada();
+      SM.rd = { error: e.message };
+    }
+    const z = caja && caja.isConnected && $('#sm-rd', caja);
+    if (!z || (!forzar && z.querySelector('[data-inst-f], .inst-va'))) return;
+    z.innerHTML = rdHtml();
+    const x = foco && $(foco, caja); if (x) x.focus();
+  }
+  async function rdClic(b) {
+    const d = b.dataset;
+    if (d.rd === 'nueva') return rdNueva(b);
+    const x = ((SM.rd && SM.rd.carpetas) || []).find((y) => y.nombre === d.n);
+    if (!x) return;
+    if (d.rd === 'quitar' && !confirm(`¿Quitar la carpeta de red «${x.nombre}»? Se desconecta y se olvida su contraseña (en el otro equipo no se borra nada).`)) return;
+    if (d.rd === 'desmontar' && !confirm(`¿Desconectar «${x.nombre}»? Lo que la esté usando (agentes, apps) dejará de verla.`)) return;
+    b.disabled = true;
+    const txt = b.innerHTML;
+    if (d.rd === 'montar') b.textContent = 'Conectando…';
+    try {
+      if (d.rd === 'quitar') await api('DELETE', `/api/carpetas-red/${encodeURIComponent(x.nombre)}`);
+      else await api('POST', `/api/carpetas-red/${encodeURIComponent(x.nombre)}/${d.rd}`);
+    } catch (e) {
+      if (e.estado === 401) return sesionCaducada();
+      b.disabled = false; b.innerHTML = txt;
+      aviso(e.message, true);
+      return rdCargar();
+    }
+    aviso(d.rd === 'quitar' ? 'Carpeta de red quitada.' : d.rd === 'montar' ? `«${x.nombre}» conectada.` : `«${x.nombre}» desconectada.`);
+    rdCargar('#sm-rd [data-rd=nueva]');
+  }
+  function rdNueva(act) {
+    const n = SM.rd || {};
+    const cuerpo = `<form class="sm-dlg rd-dlg" novalidate><input type="text" autocomplete="username" value="${esc((S.yo && S.yo.usuario) || '')}" hidden>
+        <div class="campo"><span>Tipo</span><div class="rd-tipos" role="radiogroup">
+          <label class="rp-ag"><input type="radio" name="tipo" value="smb" ${n.cliente_smb === false ? 'disabled' : 'checked'}><span><b>SMB</b> · Windows, NAS, Samba</span></label>
+          <label class="rp-ag"><input type="radio" name="tipo" value="nfs" ${n.cliente_nfs === false ? 'disabled' : ''} ${n.cliente_smb === false ? 'checked' : ''}><span><b>NFS</b> · Linux</span></label></div></div>
+        <label class="campo">Equipo<input class="input mono" name="servidor" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="192.168.0.20 o nas.local" required>
+          <small>Su IP o su nombre en la red.</small></label>
+        <label class="campo"><span class="rd-et-rec">Carpeta compartida</span><input class="input mono" name="recurso" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="Fotos" required>
+          <small class="rd-ay-rec">El nombre con que la comparte el otro equipo (puede llevar subcarpeta: Fotos/2026).</small></label>
+        <div class="rd-smb sm-campos">
+          <label class="campo">Usuario<input class="input" name="usuario" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="64"><small>Vacío: entra como invitado.</small></label>
+          <label class="campo">Contraseña<input class="input" type="password" name="clave" autocomplete="new-password" maxlength="256"></label>
+          <label class="campo">Dominio (opcional)<input class="input" name="dominio" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="64"></label>
+        </div>
+        <label class="campo">Nombre en Crewdeck<input class="input mono" name="nombre" autocomplete="off" spellcheck="false" autocapitalize="none" maxlength="40" required>
+          <small>Letras, números, - y _. Quedará en <code class="rd-punto">/mnt/crewdeck/…</code></small></label>
+        <label class="rp-ag"><input type="checkbox" name="solo_lectura" checked><span>Solo lectura</span></label>
+        <label class="rp-ag"><input type="checkbox" name="al_arrancar" checked><span>Conectarla sola al arrancar (y cuando el equipo vuelva a estar encendido)</span></label>
+        <label class="campo">Tu contraseña de Crewdeck<input class="input" name="mi_contrasena" type="password" autocomplete="current-password" required></label>
+        <div class="error" role="alert" hidden></div>
+        <div class="acciones"><button type="button" class="boton fantasma" data-ar-dlg="cerrar">Cancelar</button><button type="submit" class="boton primario">${ic('i-enchufe')}Conectar</button></div>
+      </form>`;
+    const capa = smDialogo('Conectar carpeta de red', cuerpo, act);
+    const f = $('form', capa);
+    let nombreTocado = false;
+    const tipo = () => (f.querySelector('input[name=tipo]:checked') || {}).value || 'smb';
+    const sugerir = () => {
+      if (nombreTocado) return;
+      const base = (f.elements.recurso.value.split('/').filter(Boolean).pop() || f.elements.servidor.value.split('.')[0] || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+      f.elements.nombre.value = base.replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40).toLowerCase();
+      $('.rd-punto', f).textContent = `/mnt/crewdeck/${f.elements.nombre.value || '…'}`;
+    };
+    const ponerTipo = () => {
+      const nfs = tipo() === 'nfs';
+      $('.rd-smb', f).hidden = nfs;
+      $('.rd-et-rec', f).textContent = nfs ? 'Carpeta exportada' : 'Carpeta compartida';
+      $('.rd-ay-rec', f).textContent = nfs ? 'La ruta que exporta el otro equipo, empezando por / (p. ej. /srv/fotos).' : 'El nombre con que la comparte el otro equipo (puede llevar subcarpeta: Fotos/2026).';
+      f.elements.recurso.placeholder = nfs ? '/srv/fotos' : 'Fotos';
+    };
+    f.addEventListener('change', (e) => { if (e.target.name === 'tipo') ponerTipo(); });
+    f.addEventListener('input', (e) => {
+      if (e.target.name === 'nombre') { nombreTocado = !!e.target.value; $('.rd-punto', f).textContent = `/mnt/crewdeck/${e.target.value || '…'}`; }
+      if (e.target.name === 'recurso' || e.target.name === 'servidor') sugerir();
+    });
+    f.addEventListener('submit', async (e) => {
+      e.preventDefault(); e.stopPropagation();
+      const v = (k) => f.elements[k].value.trim(), c = f.elements.mi_contrasena;
+      if (!v('servidor')) { errorEn(f, 'Escribe la IP o el nombre del otro equipo.'); return f.elements.servidor.focus(); }
+      if (!v('recurso')) { errorEn(f, tipo() === 'nfs' ? 'Escribe la ruta exportada, como /srv/fotos.' : 'Escribe el nombre de la carpeta compartida.'); return f.elements.recurso.focus(); }
+      if (!/^[A-Za-z0-9_-]{1,40}$/.test(v('nombre'))) { errorEn(f, 'El nombre solo admite letras, números, - y _ (hasta 40).'); return f.elements.nombre.focus(); }
+      if (!c.value) { errorEn(f, 'Escribe tu contraseña de Crewdeck para confirmar.'); return c.focus(); }
+      errorEn(f, ''); ocupado(f, true, 'Conectando…');
+      try {
+        await api('POST', '/api/carpetas-red', { tipo: tipo(), servidor: v('servidor'), recurso: v('recurso'), usuario: v('usuario'), clave: f.elements.clave.value, dominio: v('dominio'),
+          nombre: v('nombre'), solo_lectura: f.elements.solo_lectura.checked, al_arrancar: f.elements.al_arrancar.checked, mi_contrasena: c.value });
+      } catch (x) {
+        if (x.estado === 401 && !/contraseña/i.test(x.message)) return sesionCaducada();
+        ocupado(f, false); errorEn(f, x.message);
+        if (/contraseña de crewdeck|tu contraseña/i.test(x.message)) { c.value = ''; return c.focus(); }
+        if (/usuario y la contraseña/i.test(x.message)) return f.elements.usuario.focus();
+        if (/nombre/i.test(x.message)) return f.elements.nombre.focus();
+        return f.elements.servidor.focus();
+      }
+      smCerrarDialogo(false);
+      aviso('Carpeta de red conectada.');
+      rdCargar('#sm-rd [data-rd=nueva]');
+    });
+    ponerTipo();
+    f.elements.servidor.focus();
   }
   // ---- NFS para equipos Linux (encargo 55b): apagado por defecto, solo redes privadas ----
   function nfsHtml() {
@@ -13835,10 +15556,11 @@
       if (vistos.has(clave)) return;
       vistos.add(clave);
       if (p.publico == null) { if (todos) out.push(`<span class="dk-puerto interno" title="Solo dentro de Docker">${esc(p.interno)}</span>`); return; }
-      if (p.ip === '127.0.0.1' || p.ip === '::1') { out.push(`<span class="dk-puerto" title="Solo desde el propio equipo">${esc(p.publico)} → ${esc(p.interno)} · solo local</span>`); return; }
+      const destino = p.red_equipo ? 'red del equipo' : `→ ${p.interno}`;
+      if (p.ip === '127.0.0.1' || p.ip === '::1') { out.push(`<span class="dk-puerto" title="Solo desde el propio equipo">${esc(p.publico)} ${esc(destino)} · solo local</span>`); return; }
       const host = location.hostname.includes(':') ? `[${location.hostname}]` : location.hostname;
       const url = `http://${host}:${encodeURIComponent(p.publico)}`;
-      out.push(`<a class="dk-puerto" href="${esc(url)}" target="_blank" rel="noopener noreferrer" title="Abrir ${esc(url)}">${esc(p.publico)} → ${esc(p.interno)}${ic('i-flecha')}</a>`);
+      out.push(`<a class="dk-puerto" href="${esc(url)}" target="_blank" rel="noopener noreferrer" title="Abrir ${esc(url)}">${esc(p.publico)} ${esc(destino)}${ic('i-flecha')}</a>`);
     });
     return out.join('');
   }
@@ -14609,8 +16331,10 @@
           <div id="dk-p-comp" hidden></div>
         </section>
       </div>
+      <section class="tarjeta dk-vig" id="dk-p-vig" aria-labelledby="dk-vig-t" hidden></section>
       <div class="etq"><h2>Contenedores</h2><small id="dk-p-ncont"></small></div>
       <div id="dk-p-cont"></div>`;
+    $('#dk-p-vig').addEventListener('click', (ev) => { const b = ev.target.closest('[data-dk-vig]'); if (b) dkAccionVigilado(D, b); });
     const ed = $('#dk-p-editor');
     ed.value = D.guardado;
     ed.addEventListener('keydown', dkTab);
@@ -14641,6 +16365,45 @@
     $('#dk-p-cont').innerHTML = cs.length ? `<div class="tarjeta dk-tabla">${cs.map((c) => dkFila(D, c)).join('')}</div>`
       : `<div class="tarjeta"><div class="vacia"><span class="ico-v">${ic('i-docker')}</span><b>Sin contenedores</b><p>Pulsa «Aplicar» para crearlos a partir del compose.yaml.</p></div></div>`;
     if (cs.some((c) => c.estado === 'running')) dkCargarStats(D);
+    dkCargarVigilado(D);
+  }
+  // Docker vigilado: un socket de Docker propio para los contenedores del proyecto (solo los suyos, con el portero).
+  async function dkCargarVigilado(D) {
+    if (!$('#dk-p-vig') || D.vigLeyendo || D.vigOcupado) return;
+    D.vigLeyendo = true;
+    try { D.vig = await api('GET', `/api/docker/proyectos/${encodeURIComponent(D.proy)}/docker-vigilado`); } catch (e) { D.vig = null; } finally { D.vigLeyendo = false; }
+    if (dkVivo(D) && $('#dk-p-vig') && !D.vigOcupado) dkPintarVigilado(D);
+  }
+  function dkPintarVigilado(D) {
+    const caja = $('#dk-p-vig'), v = D.vig;
+    if (!v || !v.disponible) { caja.hidden = true; return; }
+    const abierto = !!$('.dk-vig-acc[open]', caja);
+    caja.hidden = false;
+    const pend = v.pendientes || [], acc = v.acciones || [];
+    caja.innerHTML = `<div class="tit">${ic('i-escudo')}<h3 id="dk-vig-t">${esc(tr('Docker vigilado'))}</h3><span class="der">${v.activo ? `<span class="chip bien">${esc(tr('Activado'))}</span>` : `<span class="chip">${esc(tr('Apagado'))}</span>`}</span></div>
+      <p class="dk-sub">${esc(tr('Para apps que dirigen otros contenedores, como un servidor de compilación. Con esto activado, los servicios de este proyecto que monten /var/run/docker.sock reciben un Docker propio: solo ven y manejan sus contenedores, volúmenes y redes, con las mismas reglas del portero. El Docker real del equipo nunca se monta.'))}</p>
+      ${v.activo ? `<p class="nota chica">${esc(tr('Activado el {fecha} por {quien}. Si acabas de activarlo, pulsa «Aplicar» para que los contenedores lo reciban.', { fecha: v.desde || '?', quien: v.por || '?' }))}</p>`
+        : v.valido === false ? `<p class="dc-nota aviso"><span>${esc(tr('El nombre de este proyecto no vale para el Docker vigilado: usa solo minúsculas, números, - y _.'))}</span></p>` : ''}
+      <div class="dk-cab-acc">${v.activo ? `<button type="button" class="boton chico" data-dk-vig="apagar">${ic('i-detener')}${esc(tr('Apagar el Docker vigilado'))}</button>`
+        : `<button type="button" class="boton chico primario" data-dk-vig="activar"${v.valido === false ? ' disabled' : ''}>${ic('i-escudo')}${esc(tr('Activar el Docker vigilado'))}</button>`}</div>
+      ${pend.length ? `<h4 class="dk-vig-h">${esc(tr('Esperando tu autorización'))}</h4><ul class="dk-vig-pend">${pend.map((p) => `<li><div><b>${esc(String(p.clave || '').replace(/^(nombre|compose):/, ''))}</b><span class="dk-tenue">${esc((p.resumen || []).join(', '))}</span></div>
+          <button type="button" class="boton chico primario" data-dk-vig="autorizar" data-clave="${esc(p.ventana || '')}">${ic('i-candado')}${esc(tr('Autorizar'))}</button></li>`).join('')}</ul>
+        <p class="nota chica">${esc(tr('La app pidió un contenedor con permisos especiales. Autorízalo y vuelve a intentarlo desde la app: la petición caduca a los 15 minutos.'))}</p>` : ''}
+      ${acc.length ? `<details class="dk-vig-acc"${abierto ? ' open' : ''}><summary>${esc(tr('Lo último que hizo ({n})', { n: num.format(acc.length) }))}</summary><ul>${acc.map((a) => `<li><span class="dk-vig-cab"><span class="dk-tenue">${esc(hace(a.cuando))}</span>${a.rechazado ? `<span class="chip mal">${esc(tr('Rechazado'))}</span>` : ''}</span><span class="dk-vig-txt">${esc(a.texto)}</span></li>`).join('')}</ul></details>` : ''}`;
+  }
+  async function dkAccionVigilado(D, b) {
+    const que = b.dataset.dkVig, base = `/api/docker/proyectos/${encodeURIComponent(D.proy)}/docker-vigilado`;
+    D.vigOcupado = true; b.disabled = true;
+    try {
+      if (que === 'autorizar') {
+        await api('POST', `${base}/autorizar`, { clave: b.dataset.clave });
+        aviso(tr('Autorizado: vuelve a intentarlo desde la app.'));
+      } else {
+        const r = await api('POST', base, { activar: que === 'activar' });
+        aviso(r.activo ? tr('Docker vigilado activado: pulsa «Aplicar» para que los contenedores lo reciban.') : tr('Docker vigilado apagado.'));
+      }
+    } catch (e) { if (!e.cancelado) aviso(e.message, true); } finally { D.vigOcupado = false; b.disabled = false; }
+    dkCargarVigilado(D);
   }
   function dkSucio(D) {
     const sucio = $('#dk-p-editor').value !== D.guardado;
@@ -14768,21 +16531,19 @@
 
   // ---------- Notas y bitácora (fase 5, X1) ----------
   // #/notas: notas propias y compartidas; #/notas/<id>: una nota abierta; #/notas/bitacora: la bitácora (administradores).
-  const NT = { caja: null, notas: [], carpetas: [], etiquetas: [], q: '', carpeta: '', etiqueta: '', nota: null, modo: 'ver', pet: 0, tq: 0, vistaPrevia: false };
+  const NT = { caja: null, notas: [], carpetas: [], etiquetas: [], cuentas: {}, total: 0, q: '', carpeta: '', etiqueta: '', nota: null, modo: 'ver', pet: 0, tq: 0, vistaPrevia: false, escuchando: false };
   const BT_ICONO = { agente: 'i-agentes', aprobacion: 'i-escudo', aviso: 'i-campana', energia: 'i-rayo', respaldo: 'i-respaldo', equipo: 'i-equipos', nota: 'i-notas', sistema: 'i-ajustes' };
   const BT = { caja: null, dia: '', tipo: '', mes: '', r: null, pet: 0 };
   const diaLocal = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   const diaDeTexto = (s) => { const [a, m, d] = s.split('-').map(Number); return new Date(a, m - 1, d); };
 
-  function paginaNotas(c) {
+  function paginaNotas(c, historial) {
     const sub = location.hash.replace(/^#\/?/, '').split(/[/?]/)[1] || '';
-    const bit = sub === 'bitacora' && esAdmin();
-    ponerTitulo(bit ? 'Bitácora' : 'Notas', bit ? 'Lo que pasó en Crewdeck, día por día' : 'Tuyas y las compartidas con la casa', bit ? 'Bitácora' : 'Notas');
-    const modos = esAdmin() ? `<nav class="nt-modos" aria-label="Notas o bitácora">
-        <a href="#/notas"${bit ? '' : ' aria-current="page"'}>${ic('i-notas')}Notas</a>
-        <a href="#/notas/bitacora"${bit ? ' aria-current="page"' : ''}>${ic('i-historial')}Bitácora</a></nav>` : '';
+    const bit = (historial || sub === 'bitacora') && esAdmin();
+    if (historial) ponerTitulo('Historial', 'Todo lo que se hizo en el servidor, quién y cuándo.');
+    else ponerTitulo(bit ? 'Bitácora' : 'Notas', bit ? 'Lo que pasó en Crewdeck, día por día' : 'Tuyas y las compartidas con la casa', bit ? 'Bitácora' : 'Notas');
     if (bit) {
-      c.innerHTML = `${modos}<div class="bt" id="bt"><p class="esqueleto">Cargando la bitácora…</p></div>`;
+      c.innerHTML = `<div class="bt" id="bt"><p class="esqueleto">Cargando la bitácora…</p></div>`;
       BT.caja = $('#bt', c);
       BT.caja.addEventListener('click', btClic);
       BT.caja.addEventListener('change', btCambio);
@@ -14790,38 +16551,95 @@
       btCargar(BT.dia || '');
       return;
     }
+    // Diseño de la app de Notas de casa (ene-2027): lista a la izquierda (buscador, carpetas en fichas, notas con
+    // fragmento resaltado y «Nueva nota» flotante) y la nota a la derecha con su barra; en el celular, una sola columna.
     const abrir = /^\d+$/.test(sub) ? Number(sub) : sub === 'nueva' ? 'nueva' : null;
-    c.innerHTML = `${modos}<div class="nts" id="nts">
-        <aside class="tarjeta nt-lado" aria-label="Lista de notas">
-          <div class="nt-lado-cab">
-            <label class="nt-buscar">${ic('i-buscar')}<span class="oculto">Buscar en las notas</span>
-              <input class="input" type="search" id="nt-q" placeholder="Buscar en las notas" autocomplete="off" value="${esc(NT.q)}"></label>
-            <button type="button" class="boton primario chico" data-nt="nueva">${ic('i-mas')}Nueva</button>
+    c.innerHTML = `<div class="nts" id="nts">
+        <aside class="nt-lat" aria-label="Lista de notas">
+          <div class="nt-lat-cab">
+            <label class="nt-buscador">${ic('i-buscar')}<span class="oculto">Buscar en las notas</span>
+              <input type="search" id="nt-q" placeholder="Buscar en las notas" autocomplete="off" value="${esc(NT.q)}"></label>
+            <button type="button" class="nt-ib" data-nt="menu" aria-haspopup="menu" aria-expanded="false" aria-controls="nt-menu" title="Exportar o importar">${ic('i-puntos')}</button>
+            <div class="nt-menu flota" id="nt-menu" role="menu" hidden>
+              <a role="menuitem" id="nt-exp" href="/api/notas/exportar" download>${ic('i-zip')}<span>Exportar todas (.md)</span></a>
+              <button type="button" role="menuitem" data-nt="importar" aria-haspopup="dialog">${ic('i-descargar')}<span>Importar notas</span></button>
+            </div>
           </div>
-          <div class="nt-filtros" id="nt-filtros"></div>
-          <a class="boton chico fantasma nt-exp" id="nt-exp" href="/api/notas/exportar" download hidden>${ic('i-zip')}<span>Exportar todas (.md)</span></a>
+          <div class="nt-chips-caja">
+            <button type="button" class="nt-flecha nt-fl-izq" data-nt="chips-izq" aria-label="Carpetas anteriores" title="Carpetas anteriores" hidden>${ic('i-atras')}</button>
+            <nav class="nt-chips" id="nt-chips" aria-label="Carpetas"></nav>
+            <button type="button" class="nt-flecha nt-fl-der" data-nt="chips-der" aria-label="Más carpetas" title="Más carpetas" hidden>${ic('i-flecha')}</button>
+          </div>
           <p class="oculto" id="nt-cuenta" aria-live="polite"></p>
           <div id="nt-lista" class="nt-lista"><p class="esqueleto">Cargando notas…</p></div>
+          <button type="button" class="nt-nueva" data-nt="nueva">${ic('i-mas')}Nueva nota</button>
         </aside>
-        <section class="tarjeta nt-doc" id="nt-doc" aria-label="Nota abierta"></section>
+        <section class="nt-pri" id="nt-doc" aria-label="Nota abierta"></section>
       </div>`;
     NT.caja = $('#nts', c);
     NT.nota = null; NT.modo = 'ver';
     NT.caja.addEventListener('click', ntClic);
     NT.caja.addEventListener('input', (ev) => {
-      if (ev.target.id === 'nt-q') { clearTimeout(NT.tq); NT.tq = setTimeout(() => { NT.q = ev.target.value.trim(); ntCargar(); }, 250); }
+      if (ev.target.id === 'nt-q') { clearTimeout(NT.tq); NT.tq = setTimeout(() => { NT.q = ev.target.value.trim(); ntCargar(); }, 220); }
+      if (ev.target.name === 'titulo' && ev.target.closest('#nt-ed')) { const h = $('.nt-barra h2', NT.caja); if (h) h.textContent = ev.target.value.trim() || 'Sin título'; }
     });
     NT.caja.addEventListener('keydown', (ev) => {
       teclasPestanas(ev);
-      if ((ev.ctrlKey || ev.metaKey) && ev.key === 's' && ev.target.closest('#nt-ed')) { ev.preventDefault(); ev.target.closest('form').requestSubmit(); }
-      if (ev.key === 'Escape' && ev.target.id === 'nt-q' && ev.target.value) { ev.target.value = ''; NT.q = ''; ntCargar(); }
+      if ((ev.ctrlKey || ev.metaKey) && ev.key === 's' && NT.modo !== 'ver') { ev.preventDefault(); const f = $('#nt-ed', NT.caja); if (f) f.requestSubmit(); }
+      if (ev.key === 'Escape' && !$('#nt-menu', NT.caja).hidden) { ntMenu(false); $('[data-nt=menu]', NT.caja).focus(); }
+      else if (ev.key === 'Escape' && ev.target.id === 'nt-q' && ev.target.value) { ev.target.value = ''; NT.q = ''; ntCargar(); }
     });
     NT.caja.addEventListener('submit', (ev) => { ev.preventDefault(); if (ev.target.id === 'nt-ed') ntGuardar(ev.target); });
+    NT.caja.addEventListener('change', (ev) => { if (ev.target.matches('[data-nt-img]') && ev.target.files.length) { ntPonerImagenes([...ev.target.files]); ev.target.value = ''; } });
+    NT.caja.addEventListener('paste', (ev) => {
+      if (ev.target.id !== 'nt-cuerpo') return;
+      const fs = [...(ev.clipboardData && ev.clipboardData.files) || []].filter((x) => /^image\//.test(x.type));
+      if (fs.length) { ev.preventDefault(); ntPonerImagenes(fs); }
+    });
+    NT.caja.addEventListener('dragover', (ev) => { if (ev.target.id === 'nt-cuerpo' && [...(ev.dataTransfer && ev.dataTransfer.items) || []].some((i) => i.kind === 'file')) ev.preventDefault(); });
+    NT.caja.addEventListener('drop', (ev) => {
+      if (ev.target.id !== 'nt-cuerpo') return;
+      const fs = [...(ev.dataTransfer && ev.dataTransfer.files) || []].filter((x) => /^image\//.test(x.type));
+      if (fs.length) { ev.preventDefault(); ntPonerImagenes(fs); }
+    });
+    ntAlto();
+    $('#nt-chips', NT.caja).addEventListener('scroll', ntFlechas, { passive: true });
+    if (!NT.escuchando) {
+      NT.escuchando = true;
+      window.addEventListener('resize', () => { ntAlto(); ntFlechas(); });
+      // Al volver a la app, refresca la lista (por si un agente guardó algo).
+      document.addEventListener('visibilitychange', () => { if (!document.hidden && NT.caja && NT.caja.isConnected) ntCargar(); });
+    }
     ntPintarDoc();
     ntCargar().then(() => {
       if (abrir === 'nueva') ntEditar(null);
       else if (abrir) ntAbrir(abrir, false);
     });
+  }
+  // La app ocupa el alto que queda en la pantalla (cada columna con su propio desplazamiento).
+  function ntAlto() {
+    if (!NT.caja || !NT.caja.isConnected) return;
+    const abajo = $('nav.abajo'), ab = abajo && getComputedStyle(abajo).display !== 'none' ? abajo.offsetHeight : 0;
+    const top = NT.caja.getBoundingClientRect().top + ($('#contenido') ? $('#contenido').scrollTop : 0);
+    NT.caja.style.height = Math.max(420, window.innerHeight - top - ab - 14) + 'px';
+  }
+  // Flechas para moverse entre las carpetas cuando no caben (solo se ven si hay más a ese lado).
+  function ntFlechas() {
+    const f = NT.caja && $('#nt-chips', NT.caja);
+    if (!f) return;
+    const izq = $('.nt-fl-izq', NT.caja), der = $('.nt-fl-der', NT.caja);
+    izq.hidden = f.scrollLeft <= 2;
+    der.hidden = f.scrollLeft + f.clientWidth >= f.scrollWidth - 2;
+  }
+  function ntMoverChips(d) {
+    const f = $('#nt-chips', NT.caja);
+    f.scrollBy({ left: d * Math.max(120, f.clientWidth * 0.7), behavior: 'smooth' });
+  }
+  function ntMenu(abrir) {
+    const m = $('#nt-menu', NT.caja), b = $('[data-nt=menu]', NT.caja);
+    if (!m) return;
+    m.hidden = !abrir; b.setAttribute('aria-expanded', String(abrir));
+    if (abrir) { const x = $('[role=menuitem]', m); if (x) x.focus(); }
   }
 
   async function ntCargar() {
@@ -14838,9 +16656,10 @@
     }
     if (pet !== NT.pet || !NT.caja || !NT.caja.isConnected) return;
     NT.notas = r.notas || []; NT.carpetas = r.carpetas || []; NT.etiquetas = r.etiquetas || [];
+    NT.cuentas = r.cuentas || {}; NT.total = r.total != null ? r.total : NT.notas.length;
     if (NT.carpeta && !NT.carpetas.some((x) => x === NT.carpeta || x.startsWith(NT.carpeta + '/'))) NT.carpeta = '';
     if (NT.etiqueta && !NT.etiquetas.includes(NT.etiqueta)) NT.etiqueta = '';
-    ntPintarFiltros();
+    ntPintarCarpetas();
     ntPintarLista();
     // Exportar: un .zip con las notas que se ven ahora (mismo filtro), en sus carpetas, cada una en Markdown.
     const ex = $('#nt-exp', NT.caja), filtro = NT.q || NT.carpeta || NT.etiqueta;
@@ -14851,41 +16670,62 @@
     }
   }
 
-  // Árbol de carpetas a partir de las rutas «a/b/c» (incluye las intermedias).
-  function ntArbol(rutas) {
-    const raiz = { hijos: new Map() };
-    rutas.forEach((r) => {
-      let n = raiz, camino = '';
-      r.split('/').forEach((p) => { camino = camino ? camino + '/' + p : p; if (!n.hijos.has(p)) n.hijos.set(p, { nombre: p, ruta: camino, hijos: new Map() }); n = n.hijos.get(p); });
-    });
-    const pintar = (n) => `<ul>${[...n.hijos.values()].map((h) => `<li><button type="button" class="nt-f" data-nt-carpeta="${esc(h.ruta)}" aria-pressed="${NT.carpeta === h.ruta}">${ic('i-carpeta')}<span>${esc(h.nombre)}</span></button>${h.hijos.size ? pintar(h) : ''}</li>`).join('')}</ul>`;
-    return raiz.hijos.size ? pintar(raiz) : '';
+  // Fecha como la app de Notas: «hoy, 9:35», «ayer, 18:02», el día de la semana o «23 dic».
+  function ntFecha(t) {
+    if (!t) return '';
+    const d = new Date(t * 1000), hoy = new Date(); hoy.setHours(0, 0, 0, 0);
+    const dia = new Date(d); dia.setHours(0, 0, 0, 0);
+    const dif = Math.round((hoy - dia) / 864e5), hora = d.toLocaleTimeString(LOC, { hour: 'numeric', minute: '2-digit' });
+    if (dif === 0) return tr('hoy, {1}', { 1: hora });
+    if (dif === 1) return tr('ayer, {1}', { 1: hora });
+    if (dif > 1 && dif < 7) return d.toLocaleDateString(LOC, { weekday: 'long' });
+    return d.toLocaleDateString(LOC, { day: 'numeric', month: 'short', year: dia.getFullYear() === hoy.getFullYear() ? undefined : 'numeric' });
   }
-  function ntPintarFiltros() {
-    const f = $('#nt-filtros', NT.caja);
+  // Resalta las palabras buscadas sin importar acentos ni mayúsculas.
+  function ntResaltar(texto, q) {
+    let h = esc(texto);
+    for (const p of q.split(/\s+/).filter((x) => x.length > 1)) {
+      const re = new RegExp(p.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+        .replace(/[aeiou]/gi, (v) => `[${v}${{ a: 'áà', e: 'éè', i: 'íì', o: 'óò', u: 'úüù' }[v.toLowerCase()]}]`).replace(/n/gi, '[nñ]'), 'gi');
+      h = h.replace(/(<[^>]*>)|([^<]+)/g, (m, tag, txt) => tag || txt.replace(re, (x) => `<mark>${x}</mark>`));
+    }
+    return h;
+  }
+  function ntPintarCarpetas() {
+    const f = $('#nt-chips', NT.caja);
     if (!f) return;
-    const arbol = ntArbol(NT.carpetas);
-    f.innerHTML = `<div class="nt-grupo"><h2 class="nt-gt">Carpetas</h2>
-        <div class="nt-arbol"><button type="button" class="nt-f" data-nt-carpeta="" aria-pressed="${!NT.carpeta}">${ic('i-notas')}<span>Todas</span></button>${arbol}</div></div>
-      ${NT.etiquetas.length ? `<div class="nt-grupo"><h2 class="nt-gt">Etiquetas</h2><div class="nt-etqs">${NT.etiquetas.map((e) => `<button type="button" class="nt-etq" data-nt-etiqueta="${esc(e)}" aria-pressed="${NT.etiqueta === e}">${ic('i-etiqueta')}${esc(e)}</button>`).join('')}</div></div>` : ''}`;
+    // Cada carpeta cuenta sus notas y las de sus subcarpetas (igual que al filtrar); salen también las intermedias.
+    const cuenta = {};
+    for (const [c, n] of Object.entries(NT.cuentas)) {
+      if (!c) continue;
+      const ps = c.split('/');
+      ps.forEach((_, i) => { const k = ps.slice(0, i + 1).join('/'); cuenta[k] = (cuenta[k] || 0) + n; });
+    }
+    const nombres = Object.keys(cuenta).sort((a, b) => a.localeCompare(b, 'es'));
+    if (NT.carpeta && !nombres.includes(NT.carpeta)) nombres.push(NT.carpeta);
+    f.innerHTML = `${NT.etiqueta ? `<button type="button" class="nt-chip activa nt-chip-etq" data-nt-etiqueta="${esc(NT.etiqueta)}" title="Quitar el filtro de la etiqueta">#${esc(NT.etiqueta)}${ic('i-cerrar')}</button>` : ''}
+      <button type="button" class="nt-chip${NT.carpeta ? '' : ' activa'}" data-nt-carpeta="" aria-pressed="${!NT.carpeta}">Todas<span class="n">${NT.total}</span></button>
+      ${nombres.map((c) => `<button type="button" class="nt-chip${NT.carpeta === c ? ' activa' : ''}" data-nt-carpeta="${esc(c)}" aria-pressed="${NT.carpeta === c}">${esc(c)}<span class="n">${cuenta[c] || 0}</span></button>`).join('')}`;
+    const a = $('.nt-chip.activa:not(.nt-chip-etq)', f);
+    if (a && a.offsetLeft + a.offsetWidth > f.scrollLeft + f.clientWidth) f.scrollLeft = a.offsetLeft - 12;
+    ntFlechas();
   }
-  const ntFirma = (n) => (n.de_agente ? `<span class="nt-agente" title="La guardó un agente cuando se lo pidieron">${ic('i-agentes')}Guardada por ${esc(n.autor)}</span>` : '');
   function ntPintarLista() {
     const l = $('#nt-lista', NT.caja);
     const filtrando = NT.q || NT.carpeta || NT.etiqueta;
     $('#nt-cuenta', NT.caja).textContent = `${NT.notas.length} ${NT.notas.length === 1 ? 'nota' : 'notas'}${filtrando ? ' con esos filtros' : ''}.`;
     if (!NT.notas.length) {
       l.innerHTML = filtrando
-        ? `<div class="vacia chica"><span class="ico-v">${ic('i-buscar')}</span><b>Nada por aquí</b><p>Ninguna nota coincide con la búsqueda o los filtros.</p><button type="button" class="boton chico" data-nt="limpiar">Quitar filtros</button></div>`
-        : `<div class="vacia chica"><span class="ico-v">${ic('i-notas')}</span><b>Aún no hay notas</b><p>Escribe la primera con «Nueva», o pídele a un agente en el chat que guarde algo.</p></div>`;
+        ? `<div class="nt-vacio">No hay notas que coincidan.<br><button type="button" class="enlace" data-nt="limpiar">Quitar la búsqueda y los filtros</button></div>`
+        : `<div class="nt-vacio">Todavía no hay notas.<br>Pídele a un agente «guárdame esta información» o crea una.</div>`;
       return;
     }
-    const abierta = NT.nota && NT.nota.id;
-    l.innerHTML = `<ul>${NT.notas.map((n) => `<li><button type="button" class="nt-item${n.de_agente ? ' de-agente' : ''}" data-nt-abrir="${n.id}"${n.id === abierta ? ' aria-current="true"' : ''}>
-        <span class="nt-it-t">${n.de_agente ? ic('i-agentes') : n.compartida ? ic('i-casa') : ic('i-candado')}<b>${esc(n.titulo)}</b></span>
-        ${n.extracto ? `<span class="nt-it-x">${esc(n.extracto)}</span>` : ''}
-        <span class="nt-it-m">${n.carpeta ? `<span>${esc(n.carpeta)}</span>` : ''}<span>${esc(hace(n.cambiada))}</span>${n.de_agente ? `<span>de ${esc(n.autor)}</span>` : n.compartida ? '<span>compartida</span>' : '<span>privada</span>'}</span>
-      </button></li>`).join('')}</ul>`;
+    const abierta = NT.nota && NT.nota.id, q = NT.q;
+    l.innerHTML = NT.notas.map((n) => `<button type="button" class="nt-item" data-nt-abrir="${n.id}"${n.id === abierta ? ' aria-current="true"' : ''}>
+        <span class="nt-it-t">${q ? ntResaltar(n.titulo, q) : esc(n.titulo)}</span>
+        <span class="nt-it-m">${n.carpeta ? `<span class="nt-it-c">${esc(n.carpeta)}</span><span aria-hidden="true">·</span>` : ''}<span>${esc(ntFecha(n.cambiada))}</span>${n.de_agente ? `<span class="nt-it-a" title="La guardó ${esc(n.autor)}">${ic('i-agentes')}${esc(n.autor)}</span>` : n.compartida ? `<span class="nt-it-a" title="Compartida con la casa">${ic('i-casa')}</span>` : ''}</span>
+        ${(n.fragmento || n.extracto) ? `<span class="nt-it-x">${q ? ntResaltar(n.fragmento || n.extracto, q) : esc(n.extracto)}</span>` : ''}
+      </button>`).join('');
   }
 
   async function ntAbrir(id, foco = true) {
@@ -14902,37 +16742,43 @@
     history.replaceState(null, '', '#/notas/' + n.id);
     ntPintarDoc();
     ntMarcarAbierta();
-    if (foco) { const h = $('#nt-doc h2', NT.caja); if (h) { h.focus({ preventScroll: true }); h.scrollIntoView({ block: 'nearest' }); } }
+    if (foco) { const h = $('.nt-barra h2', NT.caja); if (h) h.focus({ preventScroll: true }); }
   }
   function ntMarcarAbierta() {
     $$('[data-nt-abrir]', NT.caja).forEach((b) => { if (NT.nota && Number(b.dataset.ntAbrir) === NT.nota.id) b.setAttribute('aria-current', 'true'); else b.removeAttribute('aria-current'); });
-    NT.caja.classList.toggle('con-nota', !!NT.nota || NT.modo !== 'ver');
+    NT.caja.classList.toggle('viendo', !!NT.nota || NT.modo !== 'ver');
   }
+  const ntVolver = () => `<button type="button" class="nt-ib nt-solo-movil" data-nt="volver" aria-label="Volver a la lista" title="Volver a la lista">${ic('i-atras')}</button>`;
   function ntPintarDoc() {
     const d = $('#nt-doc', NT.caja);
     if (!d) return;
-    NT.caja.classList.toggle('con-nota', !!NT.nota || NT.modo !== 'ver');
+    NT.caja.classList.toggle('viendo', !!NT.nota || NT.modo !== 'ver');
     const n = NT.nota;
     if (!n) {
-      d.innerHTML = `<div class="vacia"><span class="ico-v">${ic('i-notas')}</span><b>Elige una nota</b><p>Las privadas solo las ves tú; las compartidas, toda la casa. Lo que guarden los agentes queda marcado con su nombre.</p></div>`;
+      d.innerHTML = `<div class="nt-cont"><div class="nt-bienv"><span class="nt-logo">${ic('i-notas')}</span><h2>Tus notas</h2>
+        <p>Elige una nota de la lista o crea una nueva. Cuando le pidas a un agente «guárdame esta información», aparecerá aquí.</p>
+        <p class="nt-bienv-n">Las privadas solo las ves tú; las compartidas, toda la casa.</p></div></div>`;
       return;
     }
-    const etqs = n.etiquetas && n.etiquetas.length ? `<span class="nt-etqs-v">${n.etiquetas.map((e) => `<span class="chip">${ic('i-etiqueta')}${esc(e)}</span>`).join('')}</span>` : '';
-    const estado = n.compartida ? `<span class="chip acento">${ic('i-casa')}Compartida con la casa</span>` : `<span class="chip">${ic('i-candado')}Privada</span>`;
-    const cambio = n.cambiada && n.cambiada !== n.creada ? ' · ' + esc(n.cambiada_por && n.cambiada_por !== n.autor ? tr('cambiada {1} por {2}', { 1: hace(n.cambiada), 2: n.cambiada_por }) : tr('cambiada {1}', { 1: hace(n.cambiada) })) : '';
-    d.innerHTML = `<button type="button" class="boton chico fantasma nt-volver" data-nt="volver">${ic('i-atras')}Notas</button>
-      <header class="nt-doc-cab">
-        <h2 tabindex="-1">${esc(n.titulo)}</h2>
+    const info = [];
+    if (n.cambiada) info.push(esc(tr('Actualizada {1}', { 1: ntFecha(n.cambiada) })) + (n.cambiada_por && n.cambiada_por !== n.autor ? ' ' + esc(tr('por {1}', { 1: n.cambiada_por })) : ''));
+    if (n.creada && n.creada !== n.cambiada) info.push(esc(tr('creada {1}', { 1: ntFecha(n.creada) })));
+    const quien = n.de_agente ? `<span class="nt-agente" title="La guardó un agente cuando se lo pidieron">${ic('i-agentes')}${esc(n.autor)}</span>` : !n.mia ? `<span class="nt-de">${esc(tr('De {1}', { 1: n.autor || tr('alguien') }))}</span>` : '';
+    d.innerHTML = `<header class="nt-barra">${ntVolver()}
+        <div class="nt-barra-t">${n.carpeta ? `<small>${esc(n.carpeta)}</small>` : ''}<h2 tabindex="-1">${esc(n.titulo)}</h2></div>
         <div class="nt-acc">
-          <a class="boton chico" id="nt-exp-una" href="/api/notas/${n.id}/exportar" download title="Descargar esta nota como archivo Markdown">${ic('i-descargar')}.md</a>
-          ${n.mia ? `<button type="button" class="boton chico" data-nt="compartir" aria-pressed="${n.compartida}">${ic(n.compartida ? 'i-candado' : 'i-casa')}${n.compartida ? 'Dejar de compartir' : 'Compartir con la casa'}</button>` : ''}
-          ${n.puedo_editar ? `<button type="button" class="boton chico" data-nt="editar">${ic('i-lapiz')}Editar</button>
-          <button type="button" class="boton chico peligro" data-nt="borrar">${ic('i-basura')}Borrar</button>` : ''}
-        </div>
-      </header>
-      <p class="nt-meta">${ntFirma(n)}${estado}${n.carpeta ? `<span class="chip">${ic('i-carpeta')}${esc(n.carpeta)}</span>` : ''}${etqs}</p>
-      <p class="nt-meta2">${n.de_agente ? tr('Guardada') : esc(tr('De {1}', { 1: n.autor || tr('alguien') }))} ${esc(hace(n.creada))}${cambio}${!n.puedo_editar ? ' · ' + tr('solo lectura') : ''}</p>
-      ${n.cuerpo && n.cuerpo.trim() ? `<div class="md nt-md">${md(n.cuerpo)}</div>` : '<p class="nota">Esta nota no tiene texto.</p>'}`;
+          <button type="button" class="nt-ib" data-nt="exportar" title="Compartir o descargar (.md)" aria-label="Compartir o descargar la nota (.md)">${ic('i-exportar')}</button>
+          ${n.mia ? `<button type="button" class="nt-ib${n.compartida ? ' activo' : ''}" data-nt="compartir" aria-pressed="${n.compartida}" title="${n.compartida ? 'Compartida con la casa: tócalo para que vuelva a ser privada' : 'Privada: tócalo para compartirla con la casa'}" aria-label="${n.compartida ? 'Dejar de compartir' : 'Compartir con la casa'}">${ic(n.compartida ? 'i-casa' : 'i-candado')}</button>` : ''}
+          ${n.puedo_editar ? `<button type="button" class="nt-ib" data-nt="editar" title="Editar" aria-label="Editar">${ic('i-lapiz')}</button>
+          <button type="button" class="nt-ib peligro" data-nt="borrar" title="Borrar" aria-label="Borrar">${ic('i-basura')}</button>` : ''}
+        </div></header>
+      <div class="nt-cont">
+        <div class="nt-info"><span>${info.join(' · ')}${!n.puedo_editar ? ' · ' + tr('solo lectura') : ''}</span>${quien}
+          ${n.compartida ? `<span class="nt-priv">${ic('i-casa')}${tr('Compartida')}</span>` : `<span class="nt-priv">${ic('i-candado')}${tr('Privada')}</span>`}
+          ${(n.etiquetas || []).map((e) => `<button type="button" class="nt-tag" data-nt-etiqueta="${esc(e)}" title="Ver las notas con esta etiqueta">#${esc(e)}</button>`).join('')}</div>
+        ${n.cuerpo && n.cuerpo.trim() ? `<article class="md nt-md">${md(n.cuerpo)}</article>` : '<p class="nota">Esta nota no tiene texto.</p>'}
+      </div>`;
+    $('.nt-cont', d).scrollTop = 0;
   }
 
   function ntEditar(n) {
@@ -14941,31 +16787,32 @@
     const d = $('#nt-doc', NT.caja);
     const v = n || { titulo: '', cuerpo: '', carpeta: NT.carpeta || '', etiquetas: NT.etiqueta ? [NT.etiqueta] : [], compartida: false, mia: true };
     const puedeCompartir = !n || n.mia;
-    d.innerHTML = `<form class="nt-ed" id="nt-ed" novalidate>
-        <h2 tabindex="-1">${n ? 'Editar nota' : 'Nueva nota'}</h2>
+    d.innerHTML = `<header class="nt-barra">${ntVolver()}
+        <div class="nt-barra-t"><small>${n ? 'Editando' : 'Nueva nota'}</small><h2 tabindex="-1">${esc(v.titulo || 'Sin título')}</h2></div>
+        <div class="nt-acc"><button type="button" class="boton chico fantasma" data-nt="cancelar">Cancelar</button>
+          <button type="submit" form="nt-ed" class="boton chico nt-guardar">${ic('i-hecho')}${n ? 'Guardar' : 'Crear'}</button></div></header>
+      <div class="nt-cont"><form class="nt-ed" id="nt-ed" novalidate>
         <div class="error" role="alert" hidden></div>
-        <label class="campo">Título<input class="input" name="titulo" maxlength="200" required autocomplete="off" value="${esc(v.titulo)}"></label>
+        <label class="oculto" for="nt-titulo">Título</label>
+        <input class="nt-ed-titulo" id="nt-titulo" name="titulo" maxlength="200" required autocomplete="off" placeholder="Título" value="${esc(v.titulo)}">
         <div class="nt-ed-fila">
-          <div class="campo"><span id="nt-carp-l">Carpeta</span><input type="hidden" name="carpeta" value="${esc(v.carpeta)}">
-            <button type="button" class="input nt-carp-b" data-nt="carpeta" aria-haspopup="dialog" aria-labelledby="nt-carp-l nt-carp-v">${ic('i-carpeta')}<span id="nt-carp-v">${ntCarpetaTexto(v.carpeta)}</span></button>
-            <small>Elígela entre tus carpetas o crea una nueva.</small></div>
-          <label class="campo">Etiquetas<input class="input" name="etiquetas" autocomplete="off" placeholder="red, ideas" value="${esc((v.etiquetas || []).join(', '))}">
-            <small>Sepáralas con comas (hasta 20).</small></label>
+          <div class="nt-ed-campo"><span id="nt-carp-l">Carpeta</span><input type="hidden" name="carpeta" value="${esc(v.carpeta)}">
+            <button type="button" class="nt-carp-b" data-nt="carpeta" aria-haspopup="dialog" aria-labelledby="nt-carp-l nt-carp-v">${ic('i-carpeta')}<span id="nt-carp-v">${ntCarpetaTexto(v.carpeta)}</span></button></div>
+          <label class="nt-ed-campo">Etiquetas<input name="etiquetas" autocomplete="off" placeholder="ia, hardware…" value="${esc((v.etiquetas || []).join(', '))}"></label>
         </div>
-        <div class="nt-ed-txt">
+        <div class="nt-ed-pest">
           <div class="pestanas chicas" role="tablist" aria-label="Texto de la nota">
             <button type="button" role="tab" id="nt-tab-esc" aria-selected="true" aria-controls="nt-txt" data-nt="escribir">${ic('i-lapiz')}Escribir</button>
             <button type="button" role="tab" id="nt-tab-ver" aria-selected="false" aria-controls="nt-prev" tabindex="-1" data-nt="vista">${ic('i-pantalla')}Vista previa</button>
           </div>
-          <div id="nt-txt" role="tabpanel" aria-labelledby="nt-tab-esc"><label class="oculto" for="nt-cuerpo">Texto en Markdown</label>
-            <textarea class="input mono" id="nt-cuerpo" name="cuerpo" rows="14" spellcheck="true" placeholder="Escribe en Markdown: # títulos, **negritas**, listas con -, [enlaces](https://…)">${esc(v.cuerpo || '')}</textarea></div>
-          <div id="nt-prev" role="tabpanel" aria-labelledby="nt-tab-ver" class="md nt-md nt-prev" hidden></div>
+          <label class="boton chico fantasma nt-img-btn" title="También puedes pegar o arrastrar imágenes al texto">${ic('i-imagen')}<span>Imagen</span><input type="file" accept="image/png,image/jpeg,image/webp" multiple class="oculto" data-nt-img></label>
         </div>
+        <div id="nt-txt" role="tabpanel" aria-labelledby="nt-tab-esc"><label class="oculto" for="nt-cuerpo">Texto en Markdown</label>
+          <textarea id="nt-cuerpo" name="cuerpo" spellcheck="true" placeholder="Escribe en Markdown: # títulos, **negritas**, listas con -, [enlaces](https://…). Pega o arrastra imágenes aquí.">${esc(v.cuerpo || '')}</textarea></div>
+        <div id="nt-prev" role="tabpanel" aria-labelledby="nt-tab-ver" class="md nt-md nt-prev" hidden></div>
         ${puedeCompartir ? `<label class="nt-check"><input type="checkbox" name="compartida"${v.compartida ? ' checked' : ''}> Compartir con la casa <small>(la ve todo el que entra a Crewdeck; los agentes también pueden leerla)</small></label>` : `<p class="nota">${ic('i-casa')} Compartida por ${esc(v.autor || 'alguien')}: solo su dueño puede dejar de compartirla.</p>`}
-        <div class="acciones"><button type="button" class="boton fantasma" data-nt="cancelar">Cancelar</button>
-          <button type="submit" class="boton primario">${ic('i-hecho')}${n ? 'Guardar' : 'Crear nota'}</button></div>
-      </form>`;
-    NT.caja.classList.add('con-nota');
+      </form></div>`;
+    NT.caja.classList.add('viendo');
     $('#nt-ed', d).dataset.orig = JSON.stringify(ntLeerForm($('#nt-ed', d)));
     $('input[name=titulo]', d).focus();
   }
@@ -14991,12 +16838,12 @@
     if (p.carpeta.split('/').some((x) => x === '..' || x === '.')) return errorEn(f, 'La carpeta no puede tener «..».');
     if (p.etiquetas.length > 20) return errorEn(f, 'Puedes poner hasta 20 etiquetas.');
     errorEn(f, '');
-    const nueva = NT.modo === 'nueva';
-    ocupado(f, true, 'Guardando…');
+    const nueva = NT.modo === 'nueva', barra = $('.nt-barra', NT.caja);
+    ocupado(barra, true, 'Guardando…');
     let n;
     try { n = await api(nueva ? 'POST' : 'PUT', nueva ? '/api/notas' : '/api/notas/' + NT.nota.id, p); } catch (e) {
       if (e.estado === 401) return sesionCaducada();
-      ocupado(f, false);
+      ocupado(barra, false);
       return errorEn(f, e.estado === 413 ? 'La nota es demasiado grande (máximo 200 KB).' : e.message);
     }
     if (!NT.caja || !NT.caja.isConnected) return;
@@ -15004,7 +16851,7 @@
     history.replaceState(null, '', '#/notas/' + n.id);
     ntPintarDoc();
     aviso(nueva ? 'Nota creada.' : 'Nota guardada.');
-    $('#nt-doc h2', NT.caja).focus();
+    $('.nt-barra h2', NT.caja).focus();
     await ntCargar();
     ntMarcarAbierta();
   }
@@ -15050,14 +16897,142 @@
     prev.hidden = !ver; txt.hidden = ver;
     $$('[role=tab]', f).forEach((t) => { const si = (t.dataset.nt === 'vista') === ver; t.setAttribute('aria-selected', String(si)); t.tabIndex = si ? 0 : -1; });
   }
+  // Imágenes en las notas e importar (31-dic). Las muy grandes (más de 4 MB) se reducen a JPEG de 2400 px como en la app
+  // de Notas; las capturas normales se suben tal cual (PNG nítido).
+  const aBase64 = (f) => new Promise((ok, mal) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1] || ''); r.onerror = () => mal(new Error('No se pudo leer el archivo')); r.readAsDataURL(f); });
+  async function ntPrepararImagen(f) {
+    if (f.size <= 4 * 1024 * 1024 || !/^image\/(png|jpeg|webp)$/.test(f.type)) return f;
+    const url = URL.createObjectURL(f);
+    try {
+      const im = await new Promise((ok, mal) => { const i = new Image(); i.onload = () => ok(i); i.onerror = mal; i.src = url; });
+      const k = Math.min(1, 2400 / Math.max(im.naturalWidth, im.naturalHeight));
+      const cv = document.createElement('canvas'); cv.width = Math.round(im.naturalWidth * k); cv.height = Math.round(im.naturalHeight * k);
+      const g = cv.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, cv.width, cv.height); g.drawImage(im, 0, 0, cv.width, cv.height);
+      const b = await new Promise((ok) => cv.toBlob(ok, 'image/jpeg', 0.88));
+      return b ? new File([b], (f.name || 'imagen').replace(/\.[^.]*$/, '') + '.jpg', { type: 'image/jpeg' }) : f;
+    } catch (e) { return f; } finally { URL.revokeObjectURL(url); }
+  }
+  async function ntPonerImagenes(fs) {
+    for (const f0 of fs) {
+      const ta = $('#nt-cuerpo');
+      if (!ta) return;
+      if (!/^image\/(png|jpeg|webp)$/.test(f0.type)) { aviso('Solo imágenes PNG, JPEG o WebP.', true); continue; }
+      aviso(`Subiendo ${f0.name || 'imagen'}…`);
+      try {
+        const f = await ntPrepararImagen(f0);
+        if (f.size > 10 * 1024 * 1024) throw new Error('La imagen pasa de 10 MB: elige una más pequeña.');
+        const r = await api('POST', '/api/notas/imagenes', { nombre: f.name || 'imagen.png', datos: await aBase64(f) });
+        const a = ta.selectionStart, b = ta.selectionEnd, v = ta.value;
+        const antes = a > 0 && v[a - 1] !== '\n' ? '\n' : '';
+        ta.value = v.slice(0, a) + antes + r.markdown + '\n' + v.slice(b);
+        const fin = a + antes.length + r.markdown.length + 1;
+        ta.focus(); ta.setSelectionRange(fin, fin);
+        ta.dispatchEvent(new Event('input', { bubbles: true }));
+        aviso('Imagen añadida.');
+      } catch (e) { if (e.estado === 401) return sesionCaducada(); aviso(e.message, true); }
+    }
+  }
+  // Compartir la nota como archivo .md (menú de compartir del celular); si no se puede, se descarga.
+  async function ntExportarUna() {
+    const n = NT.nota;
+    if (!n) return;
+    try {
+      const r = await fetch(`/api/notas/${n.id}/exportar`, { credentials: 'same-origin' });
+      if (r.status === 401) return sesionCaducada();
+      if (!r.ok) throw new Error('No se pudo preparar la nota');
+      const nombre = `${String(n.titulo || 'nota').replace(/[\\/:*?"<>|]+/g, '-').trim().slice(0, 80) || 'nota'}.md`;
+      const archivo = new File([await r.blob()], nombre, { type: 'text/markdown' });
+      try { if (navigator.canShare && navigator.canShare({ files: [archivo] })) { await navigator.share({ files: [archivo], title: n.titulo }); return; } } catch (e) { if (e.name === 'AbortError') return; }
+      const url = URL.createObjectURL(archivo), a = document.createElement('a');
+      a.href = url; a.download = nombre; document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+      aviso(`Descargada: ${nombre}`);
+    } catch (e) { aviso(e.message, true); }
+  }
+  // Una nota en Markdown, con su cabecera (la de Crewdeck o la de otras apps: titulo/carpeta/etiquetas o tags, creada…).
+  function ntLeerMd(texto, ruta) {
+    let cuerpo = String(texto).replace(/\r\n?/g, '\n'), cab = {};
+    const m = /^---\n([\s\S]*?)\n---\n?/.exec(cuerpo);
+    if (m) {
+      cuerpo = cuerpo.slice(m[0].length).replace(/^\n+/, '');
+      for (const l of m[1].split('\n')) { const x = /^([\w-]+):\s*(.*)$/.exec(l); if (x) cab[x[1].toLowerCase()] = x[2].trim(); }
+    }
+    const txt = (v) => { if (v == null) return ''; try { const j = JSON.parse(v); return typeof j === 'string' ? j : String(v); } catch (e) { return String(v).replace(/^["']|["']$/g, ''); } };
+    const lista = (v) => { if (!v) return []; try { const j = JSON.parse(v); if (Array.isArray(j)) return j.map(String); } catch (e) { /* formato [a, b] */ } return v.replace(/^\[|\]$/g, '').split(',').map((x) => x.trim().replace(/^["'#]|["']$/g, '')).filter(Boolean); };
+    const fecha = (v) => { const t = txt(v); if (!t) return null; const d = new Date(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(t) ? t.replace(' ', 'T') : t); return isNaN(d) ? null : Math.floor(d / 1000); };
+    const partes = String(ruta || '').split('/').filter(Boolean);
+    const nombre = (partes.pop() || 'Nota').replace(/\.(md|markdown|txt)$/i, '');
+    return {
+      titulo: txt(cab.titulo || cab.title) || nombre,
+      carpeta: txt(cab.carpeta) || partes.filter((x) => !/^(notas|imagenes)$/i.test(x) || partes.length > 1).join('/'),
+      etiquetas: lista(cab.etiquetas || cab.tags),
+      creada: fecha(cab.creada || cab.created), cambiada: fecha(cab.cambiada || cab.actualizada || cab.updated), cuerpo,
+    };
+  }
+  function ntImportar(volver) {
+    const capa = rpDialogo('Importar notas', `<form class="aj-form nt-imp" novalidate>
+        <div class="error" role="alert" hidden></div>
+        <p class="desc">Elige archivos <code>.md</code> (de otro Crewdeck o de otra app de notas) junto con sus imágenes, o un archivo <code>.json</code> de notas. Las imágenes se enlazan como <code>![texto](imagenes/nombre.png)</code>.</p>
+        <label class="campo">Archivos<input class="input" type="file" name="archivos" multiple accept=".md,.markdown,.txt,.json,image/png,image/jpeg,image/webp"></label>
+        <label class="nt-check"><input type="checkbox" name="compartida"> Compartirlas con la casa <small>(los agentes también podrán leerlas)</small></label>
+        <p class="nota nt-imp-res" role="status" hidden></p>
+        <div class="acciones"><button type="button" class="boton fantasma" data-bk-dlg="cerrar">Cerrar</button><button type="submit" class="boton primario">${ic('i-descargar')}Importar</button></div></form>`, volver);
+    const f = $('form', capa);
+    f.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const fs = [...f.archivos.files];
+      if (!fs.length) return errorEn(f, 'Elige los archivos de las notas.');
+      errorEn(f, ''); ocupado(f, true, 'Importando…');
+      try {
+        const paquete = { notas: [], imagenes: [], compartida: f.compartida.checked };
+        for (const x of fs) {
+          const ruta = x.webkitRelativePath || x.name;
+          if (/\.json$/i.test(x.name)) {
+            const j = JSON.parse(await x.text());
+            paquete.notas.push(...(j.notas || [])); paquete.imagenes.push(...(j.imagenes || []));
+          } else if (/^image\//.test(x.type)) paquete.imagenes.push({ nombre: x.name, datos: await aBase64(x) });
+          else paquete.notas.push(ntLeerMd(await x.text(), ruta));
+        }
+        if (!paquete.notas.length) throw new Error('Entre los archivos no hay ninguna nota (.md o .json).');
+        const r = await api('POST', '/api/notas/importar', paquete);
+        ocupado(f, false);
+        const res = $('.nt-imp-res', f);
+        res.hidden = false;
+        res.innerHTML = `Entraron <b>${r.creadas}</b> notas${r.imagenes ? ` y ${r.imagenes} imágenes` : ''}.${r.omitidas ? ` ${r.omitidas} ya estaban (mismo título y carpeta).` : ''}${(r.avisos || []).length ? `<br><small>${r.avisos.map(esc).join('<br>')}</small>` : ''}`;
+        ntCargar();
+      } catch (e) {
+        if (e.estado === 401) return sesionCaducada();
+        ocupado(f, false); errorEn(f, e.estado === 413 ? 'Son demasiados datos de una vez (máximo 80 MB): impórtalas en partes.' : e.message);
+      }
+    });
+    f.archivos.focus();
+  }
   function ntClic(ev) {
+    const im = ev.target.closest('.nt-md img');
+    if (im && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey) {
+      ev.preventDefault();
+      const todas = $$('img', im.closest('.nt-md'));
+      return abrirVisor(todas.map((i) => ({ src: i.currentSrc || i.src, alt: i.alt })), Math.max(0, todas.indexOf(im)));
+    }
+    if (!ev.target.closest('#nt-menu,[data-nt=menu]')) ntMenu(false);
     const t = ev.target.closest('[data-nt-abrir],[data-nt-carpeta],[data-nt-etiqueta],[data-nt]');
     if (!t) return;
     if (t.dataset.ntAbrir) return ntAbrir(Number(t.dataset.ntAbrir));
     if (t.dataset.ntCarpeta !== undefined) { if (NT.modo !== 'ver' && !ntPuedeSalir()) return; NT.carpeta = t.dataset.ntCarpeta; ntCancelarEdicion(); ntCargar(); return; }
-    if (t.dataset.ntEtiqueta !== undefined) { if (NT.modo !== 'ver' && !ntPuedeSalir()) return; NT.etiqueta = NT.etiqueta === t.dataset.ntEtiqueta ? '' : t.dataset.ntEtiqueta; ntCancelarEdicion(); ntCargar(); return; }
+    if (t.dataset.ntEtiqueta !== undefined) {
+      if (NT.modo !== 'ver' && !ntPuedeSalir()) return;
+      NT.etiqueta = NT.etiqueta === t.dataset.ntEtiqueta ? '' : t.dataset.ntEtiqueta;
+      ntCancelarEdicion();
+      if (NT.etiqueta && t.closest('.nt-info')) { NT.nota = null; history.replaceState(null, '', '#/notas'); ntPintarDoc(); }
+      ntCargar(); return;
+    }
     const a = t.dataset.nt;
-    if (a === 'nueva') { if (NT.modo !== 'ver' && !ntPuedeSalir()) return; history.replaceState(null, '', '#/notas/nueva'); ntEditar(null); }
+    if (a === 'menu') ntMenu($('#nt-menu', NT.caja).hidden);
+    else if (a === 'chips-izq') ntMoverChips(-1);
+    else if (a === 'chips-der') ntMoverChips(1);
+    else if (a === 'nueva') { if (NT.modo !== 'ver' && !ntPuedeSalir()) return; history.replaceState(null, '', '#/notas/nueva'); ntEditar(null); }
+    else if (a === 'importar') { ntMenu(false); ntImportar($('[data-nt=menu]', NT.caja)); }
+    else if (a === 'exportar') ntExportarUna();
     else if (a === 'editar') ntEditar(NT.nota);
     else if (a === 'cancelar') { if (!ntPuedeSalir()) return; ntCancelarEdicion(true); }
     else if (a === 'borrar') ntBorrar();
@@ -15066,7 +17041,11 @@
     else if (a === 'escribir') ntVista(false);
     else if (a === 'vista') ntVista(true);
     else if (a === 'limpiar') { NT.q = ''; NT.carpeta = ''; NT.etiqueta = ''; $('#nt-q', NT.caja).value = ''; ntCargar(); }
-    else if (a === 'volver') { NT.nota = null; history.replaceState(null, '', '#/notas'); ntPintarDoc(); ntMarcarAbierta(); const q = $('#nt-q', NT.caja); if (q) q.focus(); }
+    else if (a === 'volver') {
+      if (NT.modo !== 'ver') { if (!ntPuedeSalir()) return; ntCancelarEdicion(); if (!NT.nota) return; }
+      NT.nota = null; history.replaceState(null, '', '#/notas'); ntPintarDoc(); ntMarcarAbierta();
+      const q = $('#nt-q', NT.caja); if (q && !matchMedia('(max-width:760px)').matches) q.focus();
+    }
   }
   // ---- Elegir la carpeta de una nota como en el explorador (encargo 59): migas, subcarpetas y «Nueva carpeta» ----
   const ntCarpetaTexto = (c) => (c ? esc(c.split('/').join(' / ')) : 'Sin carpeta');
@@ -15131,7 +17110,179 @@
     history.replaceState(null, '', NT.nota ? '#/notas/' + NT.nota.id : '#/notas');
     ntPintarDoc();
     ntMarcarAbierta();
-    if (foco) { const h = $('#nt-doc h2', NT.caja) || $('#nt-q', NT.caja); if (h) h.focus(); }
+    if (foco) { const h = $('.nt-barra h2', NT.caja) || $('#nt-q', NT.caja); if (h) h.focus(); }
+  }
+
+  // ---------- Visor de imágenes (el de la app de Notas, ene-2027) ----------
+  // Zoom con rueda, pellizco, doble clic/toque y botones; arrastrar cuando hay zoom; galería con las imágenes de la nota
+  // (flechas, deslizar, teclado); girar, tamaño real, descargar y abrir el original. Se cierra con Esc, la X, tocando el
+  // fondo, deslizando hacia abajo o con «Atrás» del celular.
+  const VS = { capa: null, lienzo: null, img: null, pie: null, cont: null, lista: [], idx: 0, abierto: false, hist: false,
+    k: 1, x: 0, y: 0, giro: 0, kAj: 1, punteros: new Map(), gesto: null, toque: 0, fondo: false, MAX: 8 };
+  function vsCrear() {
+    const capa = document.createElement('div');
+    capa.className = 'visor'; capa.hidden = true;
+    capa.setAttribute('role', 'dialog'); capa.setAttribute('aria-modal', 'true'); capa.setAttribute('aria-label', 'Visor de imágenes');
+    const b = (acc, i, t, cl = '') => `<button type="button" class="vs-ib ${cl}" data-v="${acc}" title="${t}" aria-label="${t}">${ic(i)}</button>`;
+    capa.innerHTML = `<div class="visor-barra"><span class="visor-cont" aria-live="polite"></span><span class="espacio"></span>
+        ${b('menos', 'i-reducir', 'Alejar (−)', 'vs-pc')}<button type="button" class="visor-pct" data-v="real" title="Tamaño real (1)">100 %</button>${b('mas', 'i-ampliar', 'Acercar (+)', 'vs-pc')}
+        ${b('ajustar', 'i-pantalla', 'Ajustar a la pantalla (0)')}${b('girar', 'i-reiniciar', 'Girar (R)')}${b('bajar', 'i-descargar', 'Descargar')}
+        ${b('abrir', 'i-exportar', 'Abrir el original en otra pestaña', 'vs-pc')}${b('cerrar', 'i-cerrar', 'Cerrar (Esc)')}</div>
+      <div class="visor-lienzo"><img alt="" draggable="false"></div>
+      ${b('ant', 'i-atras', 'Anterior (←)', 'visor-nav visor-ant')}${b('sig', 'i-flecha', 'Siguiente (→)', 'visor-nav visor-sig')}
+      <div class="visor-pie"></div>`;
+    document.body.appendChild(capa);
+    Object.assign(VS, { capa, lienzo: $('.visor-lienzo', capa), pie: $('.visor-pie', capa), cont: $('.visor-cont', capa) });
+    VS.img = $('img', VS.lienzo);
+    capa.addEventListener('click', (e) => {
+      const bt = e.target.closest('[data-v]');
+      if (bt) return vsAccion(bt.dataset.v);
+      if (e.target === VS.lienzo && VS.fondo && !capa.classList.contains('movido')) vsCerrar();
+    });
+    VS.lienzo.addEventListener('wheel', (e) => { e.preventDefault(); vsZoom(VS.k * Math.exp(-e.deltaY * (e.deltaMode === 1 ? 0.05 : 0.0018)), e.clientX, e.clientY); }, { passive: false });
+    VS.lienzo.addEventListener('pointerdown', vsAbajo);
+    VS.lienzo.addEventListener('pointermove', vsMover);
+    VS.lienzo.addEventListener('pointerup', vsArriba);
+    VS.lienzo.addEventListener('pointercancel', vsArriba);
+    VS.lienzo.addEventListener('dblclick', (e) => { e.preventDefault(); vsAlternar(e.clientX, e.clientY); });
+    VS.img.addEventListener('load', () => { capa.classList.remove('cargando'); vsAjustar(); });
+    VS.img.addEventListener('error', () => { capa.classList.remove('cargando'); VS.pie.hidden = false; VS.pie.textContent = 'No se pudo cargar la imagen.'; });
+    document.addEventListener('keydown', vsTecla, true);
+    window.addEventListener('resize', () => { if (VS.abierto) vsAjustar(); });
+    window.addEventListener('popstate', () => { if (VS.abierto) { VS.hist = false; vsCerrar(); } });
+  }
+  function abrirVisor(imagenes, i) {
+    if (!VS.capa) vsCrear();
+    VS.lista = imagenes; VS.idx = i;
+    if (!VS.abierto) {
+      VS.abierto = true; VS.vuelta = document.activeElement;
+      VS.capa.hidden = false; document.body.classList.add('con-visor');
+      history.pushState({ visor: 1 }, '', location.href); VS.hist = true;   // «Atrás» cierra el visor, no sale de la nota
+      $('[data-v=cerrar]', VS.capa).focus({ preventScroll: true });
+    }
+    vsMostrar();
+  }
+  function vsCerrar() {
+    if (!VS.abierto) return;
+    VS.abierto = false; VS.capa.hidden = true; document.body.classList.remove('con-visor');
+    VS.img.removeAttribute('src'); VS.punteros.clear(); VS.gesto = null;
+    if (VS.hist) { VS.hist = false; history.back(); }
+    if (VS.vuelta && VS.vuelta.isConnected) VS.vuelta.focus({ preventScroll: true });
+  }
+  function vsMostrar() {
+    const it = VS.lista[VS.idx];
+    VS.capa.classList.add('cargando'); VS.giro = 0;
+    VS.img.src = it.src; VS.img.alt = it.alt || '';
+    VS.pie.textContent = it.alt || ''; VS.pie.hidden = !it.alt;
+    VS.cont.textContent = VS.lista.length > 1 ? `${VS.idx + 1} / ${VS.lista.length}` : '';
+    VS.capa.classList.toggle('una', VS.lista.length < 2);
+    if (VS.img.complete && VS.img.naturalWidth) { VS.capa.classList.remove('cargando'); vsAjustar(); }
+    if (VS.lista.length > 1) { const p = new Image(); p.src = VS.lista[(VS.idx + 1) % VS.lista.length].src; }
+  }
+  function vsIr(d) { if (VS.lista.length < 2) return; VS.idx = (VS.idx + d + VS.lista.length) % VS.lista.length; vsMostrar(); }
+  function vsTam() { const w = VS.img.naturalWidth || 1, h = VS.img.naturalHeight || 1; return VS.giro % 180 ? [h, w] : [w, h]; }
+  function vsAjustar() {
+    const r = VS.lienzo.getBoundingClientRect(), [w, h] = vsTam();
+    VS.kAj = Math.min(1, (r.width - 24) / w, (r.height - 24) / h);
+    VS.k = VS.kAj; VS.x = 0; VS.y = 0; vsPintar(false);
+  }
+  function vsLimitar() {
+    const r = VS.lienzo.getBoundingClientRect(), [w, h] = vsTam();
+    const mx = Math.max(0, (w * VS.k - r.width) / 2), my = Math.max(0, (h * VS.k - r.height) / 2);
+    VS.x = Math.min(mx, Math.max(-mx, VS.x)); VS.y = Math.min(my, Math.max(-my, VS.y));
+  }
+  function vsPintar(animar = true) {
+    VS.img.style.transition = animar ? 'transform .18s ease-out' : 'none';
+    VS.img.style.transform = `translate(-50%,-50%) translate(${VS.x}px,${VS.y}px) scale(${VS.k}) rotate(${VS.giro}deg)`;
+    $('.visor-pct', VS.capa).textContent = `${Math.round(VS.k * 100)} %`;
+    VS.capa.classList.toggle('con-zoom', VS.k > VS.kAj + 0.001);
+  }
+  function vsZoom(nk, px, py, animar = false) {
+    nk = Math.min(VS.MAX, Math.max(Math.min(VS.kAj, 1) * 0.5, nk));
+    const r = VS.lienzo.getBoundingClientRect(), cx = px - (r.left + r.width / 2), cy = py - (r.top + r.height / 2);
+    VS.x = cx - (cx - VS.x) * (nk / VS.k); VS.y = cy - (cy - VS.y) * (nk / VS.k); VS.k = nk;
+    if (VS.k <= VS.kAj) { VS.x = 0; VS.y = 0; } else vsLimitar();
+    vsPintar(animar);
+  }
+  function vsCentro() { const r = VS.lienzo.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; }
+  function vsAlternar(px, py) { if (VS.k > VS.kAj + 0.001) { VS.k = VS.kAj; VS.x = 0; VS.y = 0; vsPintar(); } else vsZoom(Math.max(VS.kAj * 2.5, 1), px, py, true); }
+  function vsAccion(a) {
+    const [cx, cy] = vsCentro(), src = VS.lista[VS.idx] && VS.lista[VS.idx].src;
+    if (a === 'cerrar') vsCerrar();
+    else if (a === 'ant') vsIr(-1);
+    else if (a === 'sig') vsIr(1);
+    else if (a === 'mas') vsZoom(VS.k * 1.5, cx, cy, true);
+    else if (a === 'menos') vsZoom(VS.k / 1.5, cx, cy, true);
+    else if (a === 'ajustar') { vsAjustar(); vsPintar(); }
+    else if (a === 'real') vsZoom(1, cx, cy, true);
+    else if (a === 'girar') { VS.giro = (VS.giro + 90) % 360; vsAjustar(); vsPintar(); }
+    else if (a === 'abrir') window.open(src, '_blank', 'noopener');
+    else if (a === 'bajar') { const x = document.createElement('a'); x.href = src; x.download = VS.lista[VS.idx].nombre || decodeURIComponent(src.split('/').pop() || 'imagen'); document.body.appendChild(x); x.click(); x.remove(); }
+  }
+  function vsTecla(e) {
+    if (!VS.abierto) return;
+    const [cx, cy] = vsCentro(), paso = 60, zoom = VS.k > VS.kAj;
+    const mapa = {
+      Escape: () => vsCerrar(),
+      ArrowLeft: () => (zoom ? (VS.x += paso, vsLimitar(), vsPintar()) : vsIr(-1)),
+      ArrowRight: () => (zoom ? (VS.x -= paso, vsLimitar(), vsPintar()) : vsIr(1)),
+      ArrowUp: () => { if (zoom) { VS.y += paso; vsLimitar(); vsPintar(); } },
+      ArrowDown: () => { if (zoom) { VS.y -= paso; vsLimitar(); vsPintar(); } },
+      '+': () => vsZoom(VS.k * 1.5, cx, cy, true), '=': () => vsZoom(VS.k * 1.5, cx, cy, true), '-': () => vsZoom(VS.k / 1.5, cx, cy, true),
+      0: () => { vsAjustar(); vsPintar(); }, 1: () => vsZoom(1, cx, cy, true), r: () => vsAccion('girar'), R: () => vsAccion('girar'),
+    };
+    const f = mapa[e.key];
+    if (f) { e.preventDefault(); e.stopPropagation(); f(); }
+    else if (e.key === 'Tab') {
+      const bs = $$('button', VS.capa).filter((b) => b.offsetParent), i = bs.indexOf(document.activeElement);
+      if (e.shiftKey && i <= 0) { e.preventDefault(); bs[bs.length - 1].focus(); } else if (!e.shiftKey && i === bs.length - 1) { e.preventDefault(); bs[0].focus(); }
+    }
+  }
+  function vsAbajo(e) {
+    if (e.button > 0) return;
+    VS.fondo = e.target === VS.lienzo;
+    try { VS.lienzo.setPointerCapture(e.pointerId); } catch (_) { /* puntero sintético */ }
+    VS.punteros.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    VS.capa.classList.remove('movido');
+    if (VS.punteros.size === 2) { const [a, b] = [...VS.punteros.values()]; VS.gesto = { tipo: 'pellizco', d: Math.hypot(a.x - b.x, a.y - b.y), k: VS.k }; }
+    else if (VS.punteros.size === 1) VS.gesto = { tipo: VS.k > VS.kAj + 0.001 ? 'arrastrar' : 'deslizar', sx: e.clientX, sy: e.clientY, x: VS.x, y: VS.y, t: Date.now() };
+  }
+  function vsMover(e) {
+    const g = VS.gesto;
+    if (!VS.punteros.has(e.pointerId) || !g) return;
+    VS.punteros.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (g.tipo === 'pellizco' && VS.punteros.size === 2) {
+      const [a, b] = [...VS.punteros.values()];
+      VS.capa.classList.add('movido');
+      vsZoom(g.k * (Math.hypot(a.x - b.x, a.y - b.y) / g.d), (a.x + b.x) / 2, (a.y + b.y) / 2);
+    } else if (g.tipo === 'arrastrar') {
+      const dx = e.clientX - g.sx, dy = e.clientY - g.sy;
+      if (Math.abs(dx) + Math.abs(dy) > 4) VS.capa.classList.add('movido');
+      VS.x = g.x + dx; VS.y = g.y + dy; vsLimitar(); vsPintar(false);
+    } else if (g.tipo === 'deslizar') {
+      const dx = e.clientX - g.sx, dy = e.clientY - g.sy;
+      if (Math.abs(dx) + Math.abs(dy) > 6) VS.capa.classList.add('movido');
+      if (Math.abs(dx) > Math.abs(dy)) { VS.x = VS.lista.length > 1 ? dx : dx / 4; VS.y = 0; }
+      else { VS.x = 0; VS.y = Math.max(0, dy); VS.capa.style.setProperty('--fondo', String(Math.max(0.3, 0.97 - VS.y / 500))); }
+      vsPintar(false);
+    }
+  }
+  function vsArriba(e) {
+    if (!VS.punteros.has(e.pointerId)) return;
+    VS.punteros.delete(e.pointerId);
+    const g = VS.gesto;
+    if (VS.punteros.size === 1 && g && g.tipo === 'pellizco') { const [p] = [...VS.punteros.values()]; VS.gesto = { tipo: VS.k > VS.kAj + 0.001 ? 'arrastrar' : 'deslizar', sx: p.x, sy: p.y, x: VS.x, y: VS.y, t: Date.now() }; return; }
+    if (VS.punteros.size) return;
+    VS.gesto = null; VS.capa.style.removeProperty('--fondo');
+    if (!g || g.tipo !== 'deslizar') return;
+    const dx = e.clientX - g.sx, dy = e.clientY - g.sy, rap = Date.now() - g.t < 300;
+    if (Math.abs(dx) > Math.abs(dy) && (Math.abs(dx) > 80 || (rap && Math.abs(dx) > 30)) && VS.lista.length > 1) return vsIr(dx < 0 ? 1 : -1);
+    if (dy > 120 || (rap && dy > 60)) return vsCerrar();
+    VS.x = 0; VS.y = 0; vsPintar();
+    if (e.pointerType !== 'mouse' && Math.abs(dx) < 10 && Math.abs(dy) < 10) {
+      const ahora = Date.now();
+      if (ahora - VS.toque < 300) { VS.toque = 0; vsAlternar(e.clientX, e.clientY); } else VS.toque = ahora;
+    }
   }
 
   // ---- Bitácora ----
@@ -16264,7 +18415,7 @@
   function cerrarVms() {
     const estaba = MV.c;
     mvPantallaCerrar(false);
-    clearTimeout(MV.t); MV.t = 0; MV.c = null; MV.d = null; MV.firma = null; MV.orden = {}; MV.ip = 0; MV.pet++; MV.esperan = [];
+    clearTimeout(MV.t); clearTimeout(MV.timp); MV.t = 0; MV.c = null; MV.d = null; MV.firma = null; MV.orden = {}; MV.ip = 0; MV.pet++; MV.esperan = [];
     if (estaba) evConectar();   // con los avisos apagados, fuera de aquí el canal ya no hace falta
   }
 
@@ -16277,6 +18428,7 @@
     c.addEventListener('change', (ev) => { if (ev.target.dataset.bk === 'arranque') mvArranque(ev.target); });
     evConectar();   // aunque los avisos estén apagados, aquí hace falta el canal
     mvPedir();
+    mvImpPedir();
   }
   function mvPronto(ms) {
     clearTimeout(MV.t);
@@ -16332,11 +18484,12 @@
     const f = d.vms.map((v) => v.id).join(',');
     if (f !== MV.firma) {
       MV.firma = f;
-      c.innerHTML = `<div data-z="requisitos"></div><div data-z="equipo"></div><div data-z="barra"></div>${d.vms.length ? `<div class="bk-rejilla">${d.vms.map(mvCascara).join('')}</div>` : '<div data-z="vacia"></div>'}`;
+      c.innerHTML = `<div data-z="requisitos"></div><div data-z="equipo"></div><div data-z="barra"></div><div data-z="importando"></div>${d.vms.length ? `<div class="bk-rejilla">${d.vms.map(mvCascara).join('')}</div>` : '<div data-z="vacia"></div>'}`;
     }
     rpZona($('[data-z=requisitos]', c), mvRequisitos(d.requisitos));
     rpZona($('[data-z=equipo]', c), d.requisitos.listo ? mvEquipo(d) : '');
     rpZona($('[data-z=barra]', c), d.requisitos.listo ? mvBarra() : '');
+    rpZona($('[data-z=importando]', c), d.requisitos.listo ? mvImportando() : '');
     if (!d.vms.length) rpZona($('[data-z=vacia]', c), d.requisitos.listo ? `<div class="tarjeta"><div class="vacia"><span class="ico-v">${ic('i-vm')}</span><b>Aún no hay máquinas virtuales</b><p>Este servidor ya puede tenerlas. Pulsa «Nueva máquina» para crear la primera: eliges un sistema, cuánta CPU, RAM y disco le das, y la instalas desde aquí.</p></div></div>` : '');
     $$('[data-mv]', c).forEach((el, i) => mvTarjeta(el, d.vms[i], d.requisitos.listo));
     const fo = MV.foco && $(MV.foco, c);
@@ -16398,6 +18551,7 @@
       return;
     }
     if (a === 'nueva') return mvNueva(b);
+    if (a === 'importar') return mvImportar(b);
     if (a === 'isos') return mvIsosDlg(b, false);
     const art = b.closest('[data-mv]'), v = art && MV.d && MV.d.vms.find((x) => x.id === art.dataset.mv);
     if (v && a === 'ajustes' && !v.de_fuera) return mvAjustes(v, b);
@@ -16455,7 +18609,145 @@
 
   // ---------- Máquinas virtuales V2: crear, cambiar, agrandar y borrar; imágenes ISO ----------
   const MV_GB = 2 ** 30;
-  const mvBarra = () => `<div class="mv-barra"><button type="button" class="boton primario" data-bk="nueva">${ic('i-mas')}Nueva máquina</button><button type="button" class="boton" data-bk="isos">${ic('i-disco')}Imágenes ISO</button></div>`;
+  const mvBarra = () => `<div class="mv-barra"><button type="button" class="boton primario" data-bk="nueva">${ic('i-mas')}Nueva máquina</button><button type="button" class="boton" data-bk="importar">${ic('i-subir')}Importar una máquina</button><button type="button" class="boton" data-bk="isos">${ic('i-disco')}Imágenes ISO</button></div>`;
+  // ---- Importar el disco de una máquina que ya existe (ene-2027): se copia, el original no se toca ----
+  const MV_EXT_DISCO = /\.(qcow2|img|raw|vmdk|vdi|vhdx|vhd)$/i;
+  function mvImportando() {
+    const l = (MV.imp || []).filter((x) => x.estado === 'copiando' || (x.estado !== 'hecho' && x.segundos < 3600));
+    if (!l.length) return '';
+    return `<section class="tarjeta mv-imp" aria-live="polite">${l.map((x) => x.estado === 'copiando'
+      ? `<p class="mv-imp-f"><i class="tg-punto" aria-hidden="true"></i><span>Importando <b>${esc(x.nombre)}</b> · copiando ${bytes(x.tamano)} (${esc(mvDuracion(x.segundos))}). Puedes seguir usando Crewdeck.</span></p>`
+      : `<p class="mv-imp-f aviso">${ic('i-aviso')}<span>No se pudo importar <b>${esc(x.nombre)}</b>: ${esc(x.error || 'error desconocido')}</span></p>`).join('')}</section>`;
+  }
+  const mvDuracion = (s) => (s < 60 ? tr('{1} s', { 1: s }) : s < 3600 ? tr('{1} min', { 1: Math.floor(s / 60) }) : tr('{1} h {2} min', { 1: Math.floor(s / 3600), 2: Math.floor((s % 3600) / 60) }));
+  async function mvImpPedir() {
+    clearTimeout(MV.timp);
+    if (!MV.c) return;
+    let r;
+    try { r = await api('GET', '/api/vms/importar'); } catch (e) { if (e.estado === 401) return sesionCaducada(); return; }
+    const antes = (MV.imp || []).filter((x) => x.estado === 'copiando').map((x) => x.id);
+    MV.imp = r.importaciones || [];
+    for (const x of MV.imp) if (antes.includes(x.id) && x.estado === 'hecho') { aviso(`«${x.nombre}» importada. Enciéndela para probarla.`); MV.pet++; mvPedir(); }
+    for (const x of MV.imp) if (antes.includes(x.id) && x.estado === 'error') aviso(`No se pudo importar «${x.nombre}».`, true);
+    if (MV.c && MV.d) rpZona($('[data-z=importando]', MV.c), mvImportando());
+    if (MV.imp.some((x) => x.estado === 'copiando')) MV.timp = setTimeout(mvImpPedir, 5000);
+  }
+  async function mvImportar(volver) {
+    let fuentes = [];
+    try { fuentes = ((await api('GET', '/api/archivos/fuentes')).fuentes || []).filter((x) => x.tipo === 'disco' && x.existe !== false); } catch (e) {
+      if (e.estado === 401) return sesionCaducada();
+      return aviso(e.message, true);
+    }
+    if (!MV.c) return;
+    const m = mvLimites();
+    const st = { fuente: (fuentes[0] && fuentes[0].id) || '', ruta: '/', archivo: null, info: null };
+    const cuerpo = !fuentes.length
+      ? `<div class="vacia"><span class="ico-v">${ic('i-disco')}</span><b>No hay discos montados desde el panel</b>
+          <p>El disco de la máquina tiene que estar en un disco o una carpeta de red montados desde Crewdeck (Discos, o Carpetas y SMB → Carpetas de otros equipos).</p><a class="boton chico" href="#/discos">${ic('i-disco')}Ir a Discos</a></div>`
+      : `<form class="aj-form mv-imp-dlg" novalidate><div class="error" role="alert" hidden></div>
+        <p class="desc">Crea una máquina con el disco de otra (de otro equipo o de un respaldo): <b>se copia</b>, el original no se toca. Sirven qcow2, img/raw, vmdk (VMware), vdi (VirtualBox) y vhdx (Hyper-V).</p>
+        <label class="campo">Disco<select class="input" name="fuente">${fuentes.map((x) => `<option value="${esc(x.id)}">${esc(x.nombre)}</option>`).join('')}</select></label>
+        <div class="campo"><span id="mv-imp-t">Archivo del disco</span>
+          <nav class="ruta-pill ar-mv-ruta" aria-label="Carpeta"></nav>
+          <div class="ar-mv-lista" role="list" aria-labelledby="mv-imp-t"><p class="esqueleto">Cargando…</p></div></div>
+        <p class="mv-imp-info" data-z="info" hidden></p>
+        <div data-z="resto" hidden>
+          <label class="campo">Nombre<input class="input" name="nombre" maxlength="40" autocomplete="off"><small>Letras, números, espacios y - _ .</small></label>
+          <label class="campo">Sistema<select class="input" name="sistema"><option value="linux">Linux</option><option value="windows">Windows</option><option value="otro">Otro</option></select></label>
+          <fieldset class="campo mv-arranque"><legend>Cómo arranca</legend>
+            <label class="rp-ag"><input type="radio" name="arranque" value="bios" checked><span><b>BIOS</b> · lo más común en máquinas de KVM, VirtualBox o VMware antiguas</span></label>
+            <label class="rp-ag"><input type="radio" name="arranque" value="uefi"><span><b>UEFI</b> · si en la otra máquina arrancaba con UEFI</span></label>
+            <small>Si al encenderla no encuentra el sistema, bórrala e impórtala otra vez con la otra opción (el original sigue intacto).</small></fieldset>
+          <p class="mv-nota-iso" data-z="win" hidden>Windows se crea con UEFI, arranque seguro y TPM, y el disco por SATA (no necesita controladores). Un Windows antiguo que arrancaba por BIOS: elige «Otro».</p>
+          <div class="mv-recursos">
+            <label class="campo">CPU<input class="input" name="cpu" type="number" inputmode="numeric" min="1" max="${m.cpu}" value="${Math.min(2, m.cpu)}"><small>${tr('de {1}', { 1: m.cpu })}</small></label>
+            <label class="campo">RAM (GB)<input class="input" name="ram" type="number" inputmode="decimal" min="0.5" step="0.5" max="${m.ram}" value="${Math.min(2, m.ram)}"><small>hasta ${num.format(m.ram)}</small></label>
+          </div>
+          ${mvRedCampo('nat')}
+          ${maInterruptor('name="al_arrancar"', false, 'Encender con el servidor', 'Se enciende sola cuando el servidor arranca.')}
+        </div>
+        <div class="acciones"><button type="button" class="boton fantasma" data-bk-dlg="cerrar">Cancelar</button><button type="submit" class="boton primario" disabled>${ic('i-hecho')}Importar</button></div></form>`;
+    const capa = rpDialogo('Importar una máquina', cuerpo, volver);
+    const f = $('form', capa);
+    if (!f) return $('a, [data-bk-dlg=cerrar]', capa).focus();
+    mvRedNota(f);
+    const elegido = () => {
+      const x = $('[data-z=info]', capa), resto = $('[data-z=resto]', capa), b = $('button[type=submit]', f);
+      if (!st.info) { x.hidden = true; resto.hidden = true; b.disabled = true; return; }
+      const i = st.info, nombre = { qcow2: 'qcow2', raw: 'raw (img)', vmdk: 'VMware (vmdk)', vdi: 'VirtualBox (vdi)', vhdx: 'Hyper-V (vhdx)', vpc: 'Hyper-V antiguo (vhd)' }[i.formato] || i.formato;
+      const cabe = i.libre >= i.ocupa + 2 * 2 ** 30;
+      x.hidden = false;
+      x.innerHTML = `${ic(cabe ? 'i-disco' : 'i-aviso')}<span><b>${esc(st.archivo)}</b> · ${esc(nombre)} · disco de ${bytes(i.virtual)}, ocupa ${bytes(i.ocupa)}${cabe ? '' : ` · <b>no cabe</b>: quedan ${bytes(i.libre)} libres para máquinas`}</span>`;
+      x.classList.toggle('aviso', !cabe);
+      resto.hidden = false;
+      b.disabled = !cabe;
+      if (!f.elements.nombre.value) f.elements.nombre.value = st.archivo.replace(MV_EXT_DISCO, '').replace(/[^\p{L}\p{N} ._-]+/gu, '-').replace(/^[-. ]+|[ ]+$/g, '').slice(0, 40);
+    };
+    const pinta = async (ruta) => {
+      const lista = $('.ar-mv-lista', capa), pill = $('.ar-mv-ruta', capa), fu = fuentes.find((x) => x.id === st.fuente);
+      let r;
+      try { r = await api('GET', `/api/archivos/lista?fuente=${encodeURIComponent(st.fuente)}&ruta=${encodeURIComponent(ruta)}`); } catch (e) {
+        if (e.estado === 401) return sesionCaducada();
+        if (ruta !== '/') return pinta('/');
+        lista.innerHTML = `<p class="nota chica">${esc(e.message)}</p>`; return;
+      }
+      if (!capa.isConnected) return;
+      st.ruta = r.ruta || ruta;
+      const p = st.ruta.split('/').filter(Boolean);
+      pill.innerHTML = `<button type="button" class="rp" data-mvi-ir="/">${ic('i-disco')}${esc(fu ? fu.nombre : st.fuente)}</button>` +
+        p.map((x, i) => `<span class="sep" aria-hidden="true">›</span><button type="button" class="rp" data-mvi-ir="${esc('/' + p.slice(0, i + 1).join('/'))}"${i === p.length - 1 ? ' aria-current="location"' : ''}>${esc(x)}</button>`).join('');
+      const els = (r.elementos || []).filter((e) => !e.oculto && (e.tipo === 'carpeta' || MV_EXT_DISCO.test(e.nombre)));
+      lista.innerHTML = els.length ? els.map((e) => e.tipo === 'carpeta'
+        ? `<button type="button" class="ar-mv-c" role="listitem" data-mvi-ir="${esc(arUnir(st.ruta, e.nombre))}">${ic('i-carpeta')}${esc(e.nombre)}</button>`
+        : `<button type="button" class="ar-mv-c mv-imp-a${st.archivo === e.nombre && st.carpeta === st.ruta ? ' elegido' : ''}" role="listitem" data-mvi-a="${esc(e.nombre)}" aria-pressed="${st.archivo === e.nombre && st.carpeta === st.ruta}">${ic('i-vm')}${esc(e.nombre)}${e.tam != null ? ` <small>${bytes(e.tam)}</small>` : ''}</button>`).join('')
+        : '<p class="nota chica">Aquí no hay carpetas ni discos de máquinas (qcow2, img, vmdk, vdi, vhdx).</p>';
+    };
+    f.elements.fuente.addEventListener('change', () => { st.fuente = f.elements.fuente.value; st.archivo = null; st.info = null; elegido(); pinta('/'); });
+    f.elements.sistema.addEventListener('change', () => {
+      const w = f.elements.sistema.value === 'windows';
+      $('[data-z=win]', capa).hidden = !w;
+      $('.mv-arranque', capa).hidden = w;
+      if (w && +f.elements.ram.value < 4) f.elements.ram.value = Math.min(4, m.ram);
+    });
+    capa.addEventListener('click', async (e) => {
+      const ir = e.target.closest('[data-mvi-ir]'), a = e.target.closest('[data-mvi-a]');
+      if (ir) { await pinta(ir.dataset.mviIr); const x = $('.ar-mv-lista button', capa) || $('.ar-mv-ruta [aria-current]', capa); if (x) x.focus(); return; }
+      if (!a) return;
+      st.archivo = a.dataset.mviA; st.carpeta = st.ruta; st.info = null;
+      $$('[data-mvi-a]', capa).forEach((x) => { const si = x === a; x.classList.toggle('elegido', si); x.setAttribute('aria-pressed', si); });
+      errorEn(f, '');
+      const info = $('[data-z=info]', capa);
+      info.hidden = false; info.classList.remove('aviso'); info.textContent = 'Revisando el disco…';
+      try { st.info = await api('POST', '/api/vms/importar/revisar', { fuente: st.fuente, ruta: arUnir(st.ruta, st.archivo) }); } catch (x) {
+        if (x.estado === 401) return sesionCaducada();
+        st.info = null; elegido(); errorEn(f, x.message); return;
+      }
+      elegido();
+      f.elements.nombre.focus();
+    });
+    f.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      if (!st.info) { errorEn(f, 'Elige el archivo del disco.'); return; }
+      const nombre = f.elements.nombre.value.trim();
+      if (!nombre) { errorEn(f, 'Ponle un nombre.'); return f.elements.nombre.focus(); }
+      const E = f.elements, cuerpo = { nombre, sistema: E.sistema.value, arranque: (f.querySelector('[name=arranque]:checked') || {}).value || 'bios', cpu: Math.round(+E.cpu.value), ram_mb: Math.round(+E.ram.value * 1024), red: E.red.value, al_arrancar: E.al_arrancar.checked, fuente: st.fuente, ruta: arUnir(st.carpeta, st.archivo) };
+      errorEn(f, ''); ocupado(f, true, 'Empezando…');
+      try { await api('POST', '/api/vms/importar', cuerpo); } catch (e) {
+        if (e.estado === 401) return sesionCaducada();
+        if (!f.isConnected) return;
+        ocupado(f, false); errorEn(f, e.message);
+        const campo = /^CPU/.test(e.message) ? 'cpu' : /^RAM/.test(e.message) ? 'ram' : /nombre/i.test(e.message) ? 'nombre' : '';
+        if (campo) E[campo].focus();
+        return;
+      }
+      rpCerrarDlg(false);
+      aviso(`Importando «${nombre}»: la copia puede tardar varios minutos.`);
+      mvImpPedir();
+    });
+    pinta('/');
+    f.elements.fuente.focus();
+  }
+
   async function mvTraerIsos() {
     try { return await api('GET', '/api/vms/iso'); } catch (e) {
       if (e.estado === 401) sesionCaducada(); else aviso(e.message, true);
@@ -17551,8 +19843,17 @@
         <div class="bk-dos">${campo('usuario', 'Usuario', `value="${esc(a.usuario || '')}"`)}${campo('contrasena', 'Contraseña', 'type="password"' + (cambio ? ' placeholder="Se conserva la que hay"' : ''), 'En Nextcloud, mejor una contraseña de aplicación.')}</div>${carpeta}`;
     }
     const [nombre] = NU_TIPOS[tipo];
+    // Drive: el cliente compartido de rclone suele dar «403 rate_limit_exceeded»; con uno propio de Google Cloud va bien.
+    const cid = (n && n.cliente_id) || '';
+    const propio = tipo !== 'drive' ? '' : `<details class="nu-cliente"${cid ? ' open' : ''}><summary>${ic('i-llave')}Usar mi propio ID de cliente de Google <small>(recomendado para uso diario)</small></summary>
+        <p class="desc">Con el ID compartido de rclone, Google limita a todos a la vez y Drive acaba dando «rate_limit_exceeded». Con uno tuyo (gratis) no pasa. En <a class="enlace" href="https://console.cloud.google.com/" target="_blank" rel="noopener noreferrer">Google Cloud${ic('i-flecha')}</a>:</p>
+        <ol class="nu-guia"><li>Crea un proyecto y, en «APIs y servicios → Biblioteca», habilita <b>Google Drive API</b>.</li>
+          <li>En «Pantalla de consentimiento de OAuth» elige <b>Externo</b>, ponle un nombre y añade tu correo en «Usuarios de prueba» (o publica la app para que no caduque el permiso a los 7 días).</li>
+          <li>En «Credenciales → Crear credenciales → ID de cliente de OAuth» elige <b>App de escritorio</b>. Copia aquí el ID y el secreto.</li></ol>
+        <div class="bk-dos">${campo('cliente_id', 'ID de cliente', `mono placeholder="123…-abc….apps.googleusercontent.com" value="${esc(cid)}"`)}${campo('cliente_secreto', 'Secreto del cliente', 'type="password" placeholder="GOCSPX-…"')}</div>
+        <small class="nota">Se usan al pulsar «Abrir el enlace para entrar» y se guardan con el permiso de la cuenta, en el archivo de claves de las nubes (solo Crewdeck lo lee).${cambio && cid ? ' Para cambiarlos, vuelve a conectar la cuenta.' : ''}</small></details>`;
     return `${carpeta}<fieldset class="bk-grupo nu-oauth" data-nu-oauth="${tipo}"><legend>${ic('i-candado')}${cambio ? `Volver a conectar tu cuenta (opcional)` : `Tu cuenta de ${nombre}`}</legend>
-        <ol class="tg-pasos"><li><button type="button" class="boton chico" data-nu-o="empezar">${ic('i-flecha')}Abrir el enlace para entrar</button> <span class="nu-o-enlace"></span></li>
+        ${propio}<ol class="tg-pasos"><li><button type="button" class="boton chico" data-nu-o="empezar">${ic('i-flecha')}Abrir el enlace para entrar</button> <span class="nu-o-enlace"></span></li>
           <li>Entra con tu cuenta y da permiso. Al final, el navegador va a una página que <b>no abre</b> (<span class="mono">localhost:53682</span> o <span class="mono">127.0.0.1:53682</span>): es normal, no hay nada que arreglar. La conexión se termina con el paso siguiente.</li>
           <li><label class="campo">Copia la dirección de esa página y pégala aquí<input class="input mono" name="direccion" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="http://localhost:53682/?state=…&code=…"><small>Toca la barra de direcciones de esa página, cópiala entera y pégala aquí.</small></label>
             <button type="button" class="boton chico primario" data-nu-o="terminar">Conectar</button></li></ol>
@@ -17627,8 +19928,13 @@
     errorEn(f, '');
     try {
       if (b.dataset.nuO === 'empezar') {
+        const E = f.elements, ci = E.cliente_id ? E.cliente_id.value.trim() : '', cs = E.cliente_secreto ? E.cliente_secreto.value.trim() : '';
+        if (tipo === 'drive' && (ci || cs)) {
+          if (!/\.apps\.googleusercontent\.com$/.test(ci)) { b.disabled = false; errorEn(f, 'El ID de cliente termina en .apps.googleusercontent.com (cópialo de Google Cloud → Credenciales).'); return E.cliente_id.focus(); }
+          if (!cs) { b.disabled = false; errorEn(f, 'Falta el secreto del cliente (empieza por GOCSPX-, en la misma ficha de Google Cloud).'); return E.cliente_secreto.focus(); }
+        }
         enl.textContent = 'Preparando…';
-        const r = await api('POST', '/api/nubes/oauth', { tipo });
+        const r = await api('POST', '/api/nubes/oauth', tipo === 'drive' && ci ? { tipo, cliente_id: ci, cliente_secreto: cs } : { tipo });
         NU.oauth = { tipo, listo: false };
         enl.innerHTML = `<a class="enlace" href="${esc(r.enlace)}" target="_blank" rel="noopener noreferrer">Entrar con tu cuenta${ic('i-flecha')}</a> <small class="nota">Vale 10 minutos.</small>`;
         $('a', enl).focus();
@@ -17863,11 +20169,26 @@
           : `<div class="tarjeta"><div class="vacia"><span class="ico-v">${ic('i-reloj')}</span><b>Aún no tienes tareas programadas</b>
               <p>Por ejemplo, «cada noche limpia la caché de un contenedor» o «cada lunes pídele a un agente que revise los respaldos». Crewdeck las hace a su hora y te avisa si algo falla.</p>
               <a class="boton primario" href="#/tareas/nueva">${ic('i-mas')}Crear la primera tarea</a></div></div>`;
+        cuerpo.insertAdjacentHTML('beforeend', `<details class="tarjeta ta-sistema"><summary>${ic('i-monitor')}<b>Del sistema, fuera de Crewdeck</b><small>Cron y timers del equipo: solo para mirar</small></summary><div data-z="sis"><p class="nota">Cargando…</p></div></details>`);
+        $('.ta-sistema', cuerpo).addEventListener('toggle', (ev) => { if (ev.target.open) tprSistema($('[data-z=sis]', ev.target)); });
       }
       for (const t of d.tareas) tprTarjeta($(`[data-ta-tarea="${t.id}"]`, cuerpo), t);
       return d.tareas.some((t) => t.en_curso) ? 3000 : 30000;
     });
     TPR.repintar();
+  }
+
+  // Tareas del sistema (cron y timers de systemd): solo se muestran; para que las haga Crewdeck, créalas aquí.
+  async function tprSistema(z) {
+    let d;
+    try { d = await api('GET', '/api/tareas/sistema'); } catch (e) { if (e.estado === 401) return sesionCaducada(); z.innerHTML = `<p class="nota aviso">${esc(e.message)}</p>`; return; }
+    const cron = d.cron || [], timers = (d.timers || []).filter((t) => t.unidad);
+    const filaCron = (c) => `<li><code class="mono">${esc(c.horario)}</code> <span class="chip">${esc(c.usuario)}</span><code class="mono ta-orden">${esc(c.orden)}</code><small>${esc(c.origen)}</small></li>`;
+    const filaTimer = (t) => `<li><b class="mono">${esc(t.unidad)}</b> → <span class="mono">${esc(t.activa || '')}</span><small>${t.proxima ? `Próxima: ${esc(fecha(t.proxima))}` : 'Sin próxima vez'}${t.ultima ? ` · Última: ${esc(hace(t.ultima))}` : ''}</small></li>`;
+    z.innerHTML = `<h3>Cron</h3>${cron.length ? `<ul class="ta-sis-lista">${cron.map(filaCron).join('')}</ul>` : '<p class="nota">No hay tareas de cron.</p>'}
+      ${d.cron_completo ? '' : `<p class="dc-nota aviso">${ic('i-aviso')}<span>No se pudo leer el cron de los usuarios (el ayudante no respondió).</span></p>`}
+      <h3>Timers de systemd</h3>${timers.length ? `<ul class="ta-sis-lista">${timers.map(filaTimer).join('')}</ul>` : '<p class="nota">No hay timers.</p>'}
+      <p class="nota">Las claves de las órdenes salen tapadas. Para que Crewdeck haga una de estas tareas (con historial y avisos), créala con «Nueva tarea» y quítala del cron.</p>`;
   }
 
   // ---- Acciones ----
@@ -18425,7 +20746,7 @@
     return `<dl class="mo-med${e.responde === false ? ' viejo' : ''}">
       ${fila('CPU', moBarra(cpu, 'CPU'), cpu == null ? '—' : `${cpu} %${typeof e.carga === 'number' ? ` <small>carga ${num.format(e.carga)}${e.nucleos ? ` de ${e.nucleos}` : ''}</small>` : ''}`)}
       ${fila('Memoria', moBarra(pRam, 'Memoria'), pRam == null ? '—' : `${pRam} % <small>${bytes(ram.usada)} de ${bytes(ram.total)}</small>`)}
-      ${fila('Disco más lleno', moBarra(dm && dm.p, 'Disco más lleno'), dm ? `${dm.p} % <small class="mono">${esc(dm.d.montaje)}</small>` : '—')}
+      ${fila('Disco más lleno', moBarra(dm && dm.p, 'Disco más lleno'), dm ? `${dm.p} % <small class="mono mo-montaje" title="${esc(dm.d.montaje)}">${esc(dm.d.montaje)}</small>` : '—')}
       <div class="mo-fila mo-chica"><dt>Temperatura</dt><dd><span class="${temp == null ? '' : temp >= 85 ? 'mo-mal' : temp >= 75 ? 'mo-av' : ''}">${temp == null ? 'No se sabe' : `${num.format(temp)} °C`}</span></dd></div>
       <div class="mo-fila mo-chica"><dt>Red</dt><dd><span>${ic('i-bajar')}${moRed(red.rx_bps)}</span><span>${ic('i-subir')}${moRed(red.tx_bps)}</span></dd></div>
       ${e.bateria ? `<div class="mo-fila mo-chica"><dt>Batería</dt><dd><span>${ic('i-bateria')}${num.format(e.bateria.porcentaje)} %${e.bateria.enchufado ? ` · ${ic('i-enchufe')}enchufada` : ' · sin enchufar'}</span></dd></div>` : ''}

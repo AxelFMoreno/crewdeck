@@ -132,7 +132,41 @@ fn fila(r: &rusqlite::Row) -> rusqlite::Result<Fila> {
 }
 
 fn extracto(cuerpo: &str) -> String {
-    let t: String = cuerpo.lines().map(|l| l.trim_start_matches(['#', '>', '-', '*', ' '])).filter(|l| !l.trim().is_empty()).collect::<Vec<_>>().join(" ");
+    // Sin las imágenes (`![texto](imagenes/…)`): en la lista no dicen nada.
+    let sin_img = |l: &str| -> String {
+        let mut out = String::new();
+        let mut r = l;
+        while let Some(i) = r.find("![") {
+            let Some(f) = r[i..].find("](").and_then(|j| r[i + j..].find(')').map(|k| i + j + k)) else { break };
+            out.push_str(&r[..i]);
+            r = &r[f + 1..];
+        }
+        out.push_str(r);
+        out
+    };
+    // Y sin las marcas de Markdown: negritas, código, enlaces (queda el texto), casillas y tablas.
+    let limpio = |l: &str| -> String {
+        let l = l.trim();
+        if l.starts_with('|') && l.chars().all(|c| "|-: ".contains(c)) {
+            return String::new();
+        }
+        let l = l.trim_start_matches(['#', '>', '-', '*', '+', ' ']);
+        let l = l.strip_prefix("[ ] ").or_else(|| l.strip_prefix("[x] ")).or_else(|| l.strip_prefix("[X] ")).unwrap_or(l);
+        let mut out = String::new();
+        let mut r = sin_img(l);
+        // [texto](url) → texto
+        while let Some(i) = r.find('[') {
+            let Some(j) = r[i..].find("](").map(|j| i + j) else { break };
+            let Some(k) = r[j..].find(')').map(|k| j + k) else { break };
+            out.push_str(&r[..i]);
+            out.push_str(&r[i + 1..j]);
+            r = r[k + 1..].to_string();
+        }
+        out.push_str(&r);
+        let out = out.replace("**", "").replace("__", "").replace('`', "").replace("~~", "");
+        out.split('|').map(str::trim).filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ")
+    };
+    let t: String = cuerpo.lines().map(limpio).filter(|l| !l.trim().is_empty()).collect::<Vec<_>>().join(" ");
     let mut s: String = t.chars().take(160).collect();
     if t.chars().count() > 160 {
         s.push('…');
@@ -197,15 +231,85 @@ pub async fn lista(State(e): State<Estado>, h: HeaderMap, Query(f): Query<Filtro
     let u = usuario_actual(&e, &h)?;
     let carpeta = f.carpeta.filter(|x| !x.is_empty());
     let etiqueta = f.etiqueta.filter(|x| !x.is_empty());
-    let notas = buscar(&e, Some(u.id), f.q.trim(), carpeta.as_deref(), etiqueta.as_deref(), 500);
     let todas = buscar(&e, Some(u.id), "", None, None, 100_000);
+    // Búsqueda sin acentos ni mayúsculas y por palabras (todas deben salir), como la app de Notas de antes; con un
+    // fragmento del texto alrededor de lo encontrado para resaltarlo en la lista.
+    let palabras: Vec<Vec<char>> = f.q.split_whitespace().map(|w| plano(w)).filter(|w| !w.is_empty()).collect();
+    let mut notas: Vec<(Fila, Option<String>)> = vec![];
+    for n in buscar(&e, Some(u.id), "", carpeta.as_deref(), etiqueta.as_deref(), 100_000) {
+        if palabras.is_empty() {
+            notas.push((n, None));
+        } else {
+            let (t, c) = (plano(&n.titulo), plano(&n.cuerpo));
+            if palabras.iter().all(|w| contiene(&t, w) || contiene(&c, w)) {
+                let frag = palabras.iter().find_map(|w| posicion(&c, w)).map(|i| fragmento(&n.cuerpo, i));
+                notas.push((n, frag));
+            }
+        }
+        if notas.len() >= 500 {
+            break;
+        }
+    }
+    let mut cuentas = serde_json::Map::new();
+    for n in &todas {
+        let k = n.carpeta.clone();
+        let v = cuentas.get(&k).and_then(Value::as_i64).unwrap_or(0) + 1;
+        cuentas.insert(k, json!(v));
+    }
     let mut carpetas: Vec<String> = todas.iter().map(|n| n.carpeta.clone()).filter(|c| !c.is_empty()).collect();
     carpetas.sort();
     carpetas.dedup();
     let mut etiquetas: Vec<String> = todas.iter().flat_map(|n| n.etiquetas.as_array().cloned().unwrap_or_default()).filter_map(|x| x.as_str().map(String::from)).collect();
     etiquetas.sort();
     etiquetas.dedup();
-    Ok(Json(json!({ "notas": notas.iter().map(|n| vista(n, Some(&u), false)).collect::<Vec<_>>(), "carpetas": carpetas, "etiquetas": etiquetas })))
+    let lista: Vec<Value> = notas
+        .iter()
+        .map(|(n, frag)| {
+            let mut v = vista(n, Some(&u), false);
+            if let Some(fr) = frag {
+                v["fragmento"] = json!(fr);
+            }
+            v
+        })
+        .collect();
+    Ok(Json(json!({ "notas": lista, "carpetas": carpetas, "etiquetas": etiquetas, "cuentas": cuentas, "total": todas.len() })))
+}
+
+/// Texto en minúsculas y sin acentos, letra por letra (mismo número de letras que el original).
+fn plano(s: &str) -> Vec<char> {
+    s.chars()
+        .map(|c| {
+            let c = c.to_lowercase().next().unwrap_or(c);
+            match c {
+                'á' | 'à' | 'ä' | 'â' => 'a',
+                'é' | 'è' | 'ë' | 'ê' => 'e',
+                'í' | 'ì' | 'ï' | 'î' => 'i',
+                'ó' | 'ò' | 'ö' | 'ô' => 'o',
+                'ú' | 'ù' | 'ü' | 'û' => 'u',
+                'ñ' => 'n',
+                x => x,
+            }
+        })
+        .collect()
+}
+fn posicion(t: &[char], w: &[char]) -> Option<usize> {
+    if w.is_empty() || w.len() > t.len() {
+        return None;
+    }
+    (0..=t.len() - w.len()).find(|&i| t[i..i + w.len()] == *w)
+}
+fn contiene(t: &[char], w: &[char]) -> bool {
+    posicion(t, w).is_some()
+}
+/// Unas 50 letras antes y 110 después de la posición (en letras), en una línea y sin las imágenes.
+fn fragmento(cuerpo: &str, i: usize) -> String {
+    let cs: Vec<char> = cuerpo.chars().collect();
+    let ini = i.saturating_sub(50);
+    let fin = (i + 110).min(cs.len());
+    let t: String = cs[ini..fin].iter().collect();
+    let t = extracto(&t);
+    let t = t.trim_end_matches('…');
+    format!("{}{}{}", if ini > 0 { "…" } else { "" }, t, if fin < cs.len() { "…" } else { "" })
 }
 
 fn visible(f: &Fila, u: &Usuario) -> bool {
@@ -504,9 +608,219 @@ pub async fn exportar(State(e): State<Estado>, h: HeaderMap, Query(q): Query<Fil
     Ok(adjunto("application/zip", &format!("notas{sufijo}-{}.zip", hoy.get(..10).unwrap_or("")), zip(&archivos)))
 }
 
+// ---------- Imágenes de las notas e importar (2026-12-31) ----------
+// Las imágenes viven en `datos/notas-imagenes/<nombre>` y la nota las cita como `![texto](imagenes/<nombre>)`
+// (la misma convención que la app de Notas de antes). Se sirven solo con sesión.
+
+const MAX_IMAGEN: usize = 10 * 1024 * 1024;
+const MAX_IMPORTAR: usize = 2_000;
+
+fn dir_imagenes(datos: &std::path::Path) -> std::path::PathBuf {
+    datos.join("notas-imagenes")
+}
+
+/// `letras-numeros-guiones.ext` en minúsculas, sin rutas (lo único que se acepta como nombre de imagen).
+pub(crate) fn nombre_imagen_valido(n: &str) -> bool {
+    let Some((base, ext)) = n.rsplit_once('.') else { return false };
+    !base.is_empty()
+        && base.len() <= 100
+        && base.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        && !base.starts_with('-')
+        && ["png", "jpg", "jpeg", "webp"].contains(&ext)
+}
+
+/// Guarda la imagen (comprobando su firma). Con el mismo nombre y el mismo contenido no hace nada; con el mismo
+/// nombre y otro contenido, la guarda con otro nombre. Devuelve el nombre final.
+fn guardar_imagen(datos: &std::path::Path, pedido: &str, b: &[u8]) -> Result<String, String> {
+    use std::os::unix::fs::PermissionsExt;
+    let ext = crate::personalizacion::validar(b, MAX_IMAGEN)?;
+    let d = dir_imagenes(datos);
+    std::fs::create_dir_all(&d).map_err(|e| e.to_string())?;
+    let _ = std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700));
+    let limpio: String = pedido.rsplit_once('.').map(|x| x.0).unwrap_or(pedido).to_lowercase().chars().map(|c| if c.is_ascii_lowercase() || c.is_ascii_digit() { c } else { '-' }).collect();
+    let limpio = limpio.trim_matches('-').chars().take(60).collect::<String>();
+    let base = if limpio.is_empty() { "imagen".to_string() } else { limpio };
+    // Auditoría 2027-01-01: las imágenes se sirven a cualquiera con sesión que sepa el nombre, así que el nombre lleva
+    // siempre 64 bits al azar (no se adivina el de una nota privada ajena). Al importar, el cuerpo de las notas se
+    // reescribe con el nombre nuevo (`renombrar_imagenes`).
+    let base: String = base.chars().take(40).collect();
+    for _ in 0..20 {
+        let nombre = format!("{base}-{:016x}.{ext}", rand::random::<u64>());
+        let p = d.join(&nombre);
+        match std::fs::symlink_metadata(&p) {
+            Ok(_) => continue,
+            Err(_) => {
+                let tmp = d.join(format!(".{nombre}.nuevo"));
+                std::fs::write(&tmp, b).map_err(|e| e.to_string())?;
+                let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+                std::fs::rename(&tmp, &p).map_err(|e| e.to_string())?;
+                return Ok(nombre);
+            }
+        }
+    }
+    Err("No se pudo elegir un nombre para la imagen".into())
+}
+
+/// GET /api/notas/imagenes/{nombre}
+pub async fn imagen(State(e): State<Estado>, h: HeaderMap, Path(nombre): Path<String>) -> Result<axum::response::Response, crate::api::Error> {
+    use axum::response::IntoResponse;
+    usuario_actual(&e, &h)?;
+    if !nombre_imagen_valido(&nombre) {
+        return Err(error(StatusCode::NOT_FOUND, "No hay imagen"));
+    }
+    let b = std::fs::read(dir_imagenes(&e.0.config.datos).join(&nombre)).map_err(|_| error(StatusCode::NOT_FOUND, "No hay imagen"))?;
+    let tipo = crate::personalizacion::firma(&b).map(|x| x.1).ok_or_else(|| error(StatusCode::NOT_FOUND, "No hay imagen"))?;
+    use axum::http::header;
+    Ok(([(header::CONTENT_TYPE, tipo), (header::CACHE_CONTROL, "private, max-age=604800"), (header::X_CONTENT_TYPE_OPTIONS, "nosniff"), (header::CONTENT_SECURITY_POLICY, "default-src 'none'")], b).into_response())
+}
+
+#[derive(Deserialize)]
+pub struct ImagenNueva {
+    #[serde(default)]
+    nombre: String,
+    /// La imagen en base64.
+    datos: String,
+}
+
+fn decodificar(b64: &str) -> Result<Vec<u8>, String> {
+    use base64::Engine;
+    let t = b64.trim();
+    let t = t.split_once("base64,").map(|x| x.1).unwrap_or(t);
+    base64::engine::general_purpose::STANDARD.decode(t).map_err(|_| "La imagen no llegó bien (base64)".to_string())
+}
+
+/// POST /api/notas/imagenes {nombre, datos} → {nombre, markdown}: para pegar o adjuntar una imagen en una nota.
+pub async fn subir_imagen(State(e): State<Estado>, h: HeaderMap, Json(p): Json<ImagenNueva>) -> R<Json<Value>> {
+    usuario_actual(&e, &h)?;
+    let b = decodificar(&p.datos).map_err(mal)?;
+    let n = guardar_imagen(&e.0.config.datos, if p.nombre.is_empty() { "imagen" } else { &p.nombre }, &b).map_err(mal)?;
+    let texto = n.rsplit_once('.').map(|x| x.0).unwrap_or(&n).replace('-', " ");
+    Ok(Json(json!({ "nombre": n, "markdown": format!("![{texto}](imagenes/{n})") })))
+}
+
+#[derive(Deserialize)]
+pub struct NotaImportada {
+    titulo: String,
+    #[serde(default)]
+    cuerpo: String,
+    #[serde(default)]
+    carpeta: String,
+    #[serde(default)]
+    etiquetas: Vec<String>,
+    /// Segundos desde 1970 (si falta o no es razonable, ahora).
+    creada: Option<i64>,
+    cambiada: Option<i64>,
+}
+
+#[derive(Deserialize)]
+pub struct Importar {
+    #[serde(default)]
+    notas: Vec<NotaImportada>,
+    #[serde(default)]
+    imagenes: Vec<ImagenNueva>,
+    #[serde(default)]
+    compartida: bool,
+}
+
+/// Cambia `imagenes/<viejo>` por `imagenes/<nuevo>` en el cuerpo (cuando una imagen tuvo que cambiar de nombre).
+fn renombrar_imagenes(cuerpo: &str, cambios: &[(String, String)]) -> String {
+    let mut s = cuerpo.to_string();
+    for (v, n) in cambios {
+        s = s.replace(&format!("(imagenes/{v})"), &format!("(imagenes/{n})"));
+    }
+    s
+}
+
+/// POST /api/notas/importar {notas, imagenes, compartida}: notas de otro Crewdeck o de otra app (Markdown). Quedan a
+/// nombre de quien importa. Una nota con el mismo título en la misma carpeta que ya es suya no se duplica.
+pub async fn importar(State(e): State<Estado>, h: HeaderMap, Json(p): Json<Importar>) -> R<Json<Value>> {
+    let u = usuario_actual(&e, &h)?;
+    if p.notas.is_empty() {
+        return Err(error(StatusCode::BAD_REQUEST, "El archivo no trae notas"));
+    }
+    if p.notas.len() > MAX_IMPORTAR {
+        return Err(error(StatusCode::BAD_REQUEST, &format!("Se importan hasta {MAX_IMPORTAR} notas de una vez")));
+    }
+    let datos = e.0.config.datos.clone();
+    let mut cambios: Vec<(String, String)> = vec![];
+    let mut imagenes = 0;
+    let mut avisos: Vec<String> = vec![];
+    for i in &p.imagenes {
+        match decodificar(&i.datos).and_then(|b| guardar_imagen(&datos, &i.nombre, &b)) {
+            Ok(n) => {
+                imagenes += 1;
+                if n != i.nombre {
+                    cambios.push((i.nombre.clone(), n));
+                }
+            }
+            Err(m) => avisos.push(format!("{}: {m}", i.nombre)),
+        }
+    }
+    let ahora = crate::datos::ahora();
+    let razonable = |t: Option<i64>| t.filter(|t| *t > 946_684_800 && *t <= ahora + 86_400);
+    let (mut creadas, mut omitidas) = (0, 0);
+    for n in &p.notas {
+        let pedido = Pedido { titulo: n.titulo.clone(), cuerpo: renombrar_imagenes(&n.cuerpo, &cambios), carpeta: n.carpeta.clone(), etiquetas: n.etiquetas.clone(), compartida: p.compartida };
+        let l = match limpiar(&pedido) {
+            Ok(l) => l,
+            Err(m) => {
+                avisos.push(format!("{}: {m}", n.titulo));
+                continue;
+            }
+        };
+        let c = e.0.datos.c();
+        let ya: bool = c.query_row("SELECT 1 FROM notas WHERE dueno=?1 AND titulo=?2 AND carpeta=?3", params![u.id, l.titulo, l.carpeta], |_| Ok(())).optional().ok().flatten().is_some();
+        if ya {
+            omitidas += 1;
+            continue;
+        }
+        let creada = razonable(n.creada).unwrap_or(ahora);
+        let cambiada = razonable(n.cambiada).unwrap_or(creada).max(creada);
+        if c.execute(
+            "INSERT INTO notas (titulo,cuerpo,carpeta,etiquetas,dueno,compartida,autor,creada,cambiada,cambiada_por) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?7)",
+            params![l.titulo, l.cuerpo, l.carpeta, l.etiquetas, u.id, p.compartida, u.usuario, creada, cambiada],
+        )
+        .is_ok()
+        {
+            creadas += 1;
+        } else {
+            avisos.push(format!("{}: no se pudo guardar", n.titulo));
+        }
+    }
+    crate::bitacora::anotar(&e, "nota", &format!("{} importó {creadas} notas ({imagenes} imágenes)", u.usuario), json!({ "ruta": "notas" }));
+    avisos.truncate(30);
+    Ok(Json(json!({ "creadas": creadas, "omitidas": omitidas, "imagenes": imagenes, "avisos": avisos })))
+}
+
 #[cfg(test)]
 mod pruebas {
     use super::*;
+
+    #[test]
+    fn imagenes_de_notas() {
+        assert!(nombre_imagen_valido("nestling-21-cumplemeses-674042f1c.png"));
+        for n in ["../x.png", "a/b.png", "X.png", "-a.png", "a.svg", "a", ".png", "a.png.exe"] {
+            assert!(!nombre_imagen_valido(n), "{n}");
+        }
+        let d = std::env::temp_dir().join(format!("cd-notas-img-{}", rand::random::<u32>()));
+        let png = [0x89u8, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3];
+        // Siempre con 64 bits al azar: dos subidas iguales no comparten nombre y no se adivina.
+        let a = guardar_imagen(&d, "foto-1.png", &png).unwrap();
+        let b = guardar_imagen(&d, "foto-1.png", &png).unwrap();
+        assert!(a.starts_with("foto-1-") && a.ends_with(".png") && a.len() == "foto-1-".len() + 16 + 4 && nombre_imagen_valido(&a), "{a}");
+        assert_ne!(a, b);
+        assert!(guardar_imagen(&d, "x.png", b"<svg></svg>").is_err(), "sin firma de imagen no entra");
+        let c = guardar_imagen(&d, "../../etc/Foto Grande.PNG", &png).unwrap();
+        assert!(c.starts_with("etc-foto-grande-") && nombre_imagen_valido(&c), "{c}");
+        assert_eq!(extracto("# Hola\n\n![foto](imagenes/a.png)\nTexto ![x](imagenes/b.png) fin"), "Hola Texto  fin");
+        assert_eq!(extracto("Poner **el NAS** en `otra`\n- [x] Router [aquí](https://a.b)\n| A | B |\n|---|---|\n| 1 | 2 |"), "Poner el NAS en otra Router aquí A · B 1 · 2");
+        assert!(contiene(&plano("Configuración del Router"), &plano("CONFIGURACION")));
+        assert!(!contiene(&plano("abc"), &plano("abcd")));
+        let f = fragmento(&format!("{}palabra clave {}", "x ".repeat(60), "y ".repeat(80)), 120);
+        assert!(f.starts_with('…') && f.ends_with('…') && f.contains("palabra clave"), "{f}");
+        assert_eq!(renombrar_imagenes("a ![x](imagenes/foto-1.png) b", &[("foto-1.png".into(), "foto-2.png".into())]), "a ![x](imagenes/foto-2.png) b");
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn exportar_md_y_zip() {

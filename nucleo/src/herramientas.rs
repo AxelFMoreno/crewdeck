@@ -5,6 +5,9 @@
 //! - **Modelado 3D**: 3dbuildllm (B3D, orgánico; github.com/o-bin/3dbuildllm, MIT) y Sculta (CAD en mm;
 //!   github.com/wrong-nebula/sculta, GPL-3.0). Su código **no** va en Crewdeck: la imagen se construye al instalar
 //!   desde sus repositorios, con el commit fijado; lo nuestro es el envoltorio (`recursos/herramientas`).
+//!   Desde ene-2027 también OpenSCAD (GPL-2.0, de Ubuntu), CadQuery y build123d (Apache-2.0, de PyPI con versión
+//!   fijada, cada uno en su carpeta porque piden motores OCP distintos); `malla.py` (nuestro) saca de su STL el GLB,
+//!   el 3MF, la imagen y la revisión de impresión (A1 mini).
 //! - **Multimedia**: rembg (quitar fondos), ffmpeg y poppler/qpdf (PDF), en una imagen que se construye al instalar.
 //! - **Buscador**: SearXNG en un contenedor propio, sin puertos publicados; el núcleo le pregunta por la red de Docker.
 //!
@@ -24,7 +27,11 @@ pub(crate) const MODELADO: &str = "modelado";
 pub(crate) const BUSCADOR: &str = "buscador";
 pub(crate) const MULTIMEDIA: &str = "multimedia";
 
-const IMG_MODELADO: &str = "crewdeck-modelado:1";
+const IMG_MODELADO: &str = "crewdeck-modelado:2";
+/// La de antes (sin OpenSCAD, CadQuery ni build123d): sigue valiendo para B3D y Sculta hasta que se reinstale.
+const IMG_MODELADO_1: &str = "crewdeck-modelado:1";
+const CADQUERY: &str = "cadquery==2.8.0";
+const BUILD123D: &str = "build123d==0.15.0";
 const IMG_MULTIMEDIA: &str = "crewdeck-multimedia:3";
 const IMG_BUSCADOR: &str = "crewdeck-buscador:1";
 pub(crate) const CONT_BUSCADOR: &str = "crewdeck-buscador";
@@ -37,12 +44,16 @@ const MAX_INFORME: usize = 64 * 1024;
 
 const MODELO3D_MJS: &str = include_str!("../recursos/herramientas/modelo3d.mjs");
 const STL_TS: &str = include_str!("../recursos/herramientas/stl.ts");
+const MALLA_PY: &str = include_str!("../recursos/herramientas/malla.py");
+const CAD_PY: &str = include_str!("../recursos/herramientas/cad.py");
+pub(crate) const CONSEJOS_CAD: &str = include_str!("../recursos/herramientas/consejos-cad.md");
 pub(crate) const CONSEJOS_B3D: &str = include_str!("../recursos/herramientas/consejos-b3d.md");
 
 fn dockerfile_modelado() -> String {
     format!(
         "# Complemento «Modelado 3D» de Crewdeck. Se construye en tu servidor desde el código de cada proyecto:\n\
-         # 3dbuildllm (github.com/o-bin/3dbuildllm, MIT) y Sculta (github.com/wrong-nebula/sculta, GPL-3.0).\n\
+         # 3dbuildllm (github.com/o-bin/3dbuildllm, MIT) y Sculta (github.com/wrong-nebula/sculta, GPL-3.0);\n\
+         # OpenSCAD (GPL-2.0, de Ubuntu), CadQuery y build123d (Apache-2.0, de PyPI).\n\
          FROM alpine:3.20 AS fuentes\n\
          RUN apk add --no-cache curl tar\n\
          WORKDIR /src\n\
@@ -57,8 +68,8 @@ fn dockerfile_modelado() -> String {
          RUN cargo build -j 2 --locked --profile static-release -p sculta-cli -p sculta-print\n\
          \n\
          FROM {imagen_pw}\n\
-         LABEL crewdeck.complemento=modelado org.opencontainers.image.licenses=\"MIT AND GPL-3.0-only AND AGPL-3.0-only\"\n\
-         RUN apt-get update && apt-get install -y --no-install-recommends imagemagick && rm -rf /var/lib/apt/lists/* \\\n \
+         LABEL crewdeck.complemento=modelado org.opencontainers.image.licenses=\"MIT AND GPL-3.0-only AND AGPL-3.0-only AND GPL-2.0-or-later AND Apache-2.0\"\n\
+         RUN apt-get update && apt-get install -y --no-install-recommends imagemagick openscad python3 python3-pip && rm -rf /var/lib/apt/lists/* \\\n \
           && npm install -g --no-audit --no-fund playwright@1.49.1\n\
          COPY --from=fuentes /src/3d /opt/3dbuildllm\n\
          WORKDIR /opt/3dbuildllm\n\
@@ -69,6 +80,11 @@ fn dockerfile_modelado() -> String {
          COPY modelo3d.mjs /opt/modelo3d/modelo3d.mjs\n\
          COPY --from=sculta /src/target/static-release/sculta /src/target/static-release/sculta-print /usr/local/bin/\n\
          COPY --from=sculta /src/LICENSE /opt/sculta/LICENSE\n\
+         # CadQuery y build123d piden motores OCP distintos: cada uno en su carpeta (PYTHONPATH al usarlo).\n\
+         RUN pip3 install --no-cache-dir --break-system-packages --target /opt/cadquery \"{CADQUERY}\" \\\n \
+          && pip3 install --no-cache-dir --break-system-packages --target /opt/build123d \"{BUILD123D}\" \\\n \
+          && PYTHONPATH=/opt/cadquery python3 -c 'import cadquery' && PYTHONPATH=/opt/build123d python3 -c 'import build123d'\n\
+         COPY malla.py cad.py /opt/modelo3d/\n\
          RUN cp /opt/3dbuildllm/LICENSE.md /opt/modelo3d/LICENCIA-3dbuildllm.md && chown -R 1000:1000 /opt/3dbuildllm\n\
          ENV HOME=/tmp\n\
          WORKDIR /tmp\n",
@@ -123,9 +139,24 @@ pub(crate) fn pasos(que: &str) -> Vec<(&'static str, Paso, u64)> {
     match que {
         MODELADO => vec![
             (
-                "Construyendo la imagen (baja el código de 3dbuildllm y Sculta y lo compila; puede tardar más de media hora)…",
-                Paso::Construir { etiqueta: IMG_MODELADO, archivos: vec![("Dockerfile", dockerfile_modelado().into_bytes()), ("modelo3d.mjs", MODELO3D_MJS.as_bytes().to_vec()), ("stl.ts", STL_TS.as_bytes().to_vec())] },
+                "Construyendo la imagen (baja 3dbuildllm, Sculta, OpenSCAD, CadQuery y build123d y compila Sculta; puede tardar más de media hora)…",
+                Paso::Construir {
+                    etiqueta: IMG_MODELADO,
+                    archivos: vec![
+                        ("Dockerfile", dockerfile_modelado().into_bytes()),
+                        ("modelo3d.mjs", MODELO3D_MJS.as_bytes().to_vec()),
+                        ("stl.ts", STL_TS.as_bytes().to_vec()),
+                        ("malla.py", MALLA_PY.as_bytes().to_vec()),
+                        ("cad.py", CAD_PY.as_bytes().to_vec()),
+                    ],
+                },
                 3 * 3600,
+            ),
+            ("Comprobando OpenSCAD…", Paso::Docker(s(&["run", "--rm", "--network", "none", "--user", "1000:1000", IMG_MODELADO, "openscad", "--version"])), 120),
+            (
+                "Comprobando CadQuery y build123d…",
+                Paso::Docker(s(&["run", "--rm", "--network", "none", "--user", "1000:1000", IMG_MODELADO, "sh", "-c", "PYTHONPATH=/opt/cadquery python3 -c 'import cadquery' && PYTHONPATH=/opt/build123d python3 -c 'import build123d'"])),
+                300,
             ),
             ("Comprobando…", Paso::Docker(s(&["run", "--rm", "--network", "none", "--user", "1000:1000", IMG_MODELADO, "sculta", "--version"])), 120),
             ("Comprobando…", Paso::Docker(s(&["run", "--rm", "--network", "none", "--user", "1000:1000", IMG_MODELADO, "test", "-s", "/opt/modelo3d/guia-b3d.txt"])), 120),
@@ -349,6 +380,10 @@ pub(crate) enum Modelar {
     B3d { alto_mm: Option<f64>, mm_por_unidad: Option<f64>, sin_imagen: bool },
     /// Sculta: unidad.
     Sculta { unidad: String },
+    /// OpenSCAD (.scad).
+    Scad { sin_imagen: bool },
+    /// CadQuery o build123d (.py; se elige por lo que importa el script).
+    Python { sin_imagen: bool },
     Revisar(String),
     GuiaB3d(String),
     GuiaSculta(Option<String>),
@@ -383,14 +418,17 @@ pub(crate) fn leer_modelar(p: &Value, nombre_archivo: Option<&str>) -> Result<Mo
             Ok(Modelar::Revisar(extension(n, &["glb", "stl", "obj"]).ok_or("Para revisar: una malla .glb, .stl u .obj")?))
         }
         "modelar" => {
-            let n = nombre_archivo.ok_or("Falta el archivo (.b3d o .sculta)")?;
-            match extension(n, &["b3d", "sculta"]).as_deref() {
+            let n = nombre_archivo.ok_or("Falta el archivo (.b3d, .sculta, .scad o .py)")?;
+            let sin_imagen = p["sin_imagen"].as_bool().unwrap_or(false);
+            match extension(n, &["b3d", "sculta", "scad", "py"]).as_deref() {
+                Some("scad") => Ok(Modelar::Scad { sin_imagen }),
+                Some("py") => Ok(Modelar::Python { sin_imagen }),
                 Some("b3d") => {
                     let (alto_mm, mm_por_unidad) = (numero_positivo(&p["alto_mm"], "--alto-mm")?, numero_positivo(&p["mm_por_unidad"], "--mm-por-unidad")?);
                     if alto_mm.is_some() && mm_por_unidad.is_some() {
                         return Err("Usa --alto-mm o --mm-por-unidad, no los dos".into());
                     }
-                    Ok(Modelar::B3d { alto_mm, mm_por_unidad, sin_imagen: p["sin_imagen"].as_bool().unwrap_or(false) })
+                    Ok(Modelar::B3d { alto_mm, mm_por_unidad, sin_imagen })
                 }
                 Some(_) => {
                     let u = p["unidad"].as_str().unwrap_or("mm").to_string();
@@ -399,7 +437,7 @@ pub(crate) fn leer_modelar(p: &Value, nombre_archivo: Option<&str>) -> Result<Mo
                     }
                     Ok(Modelar::Sculta { unidad: u })
                 }
-                None => Err("El archivo tiene que ser .b3d (3dbuildllm, formas orgánicas) o .sculta (Sculta, piezas en mm)".into()),
+                None => Err("El archivo tiene que ser .b3d (3dbuildllm, formas orgánicas), .sculta (Sculta, piezas en mm), .scad (OpenSCAD) o .py (CadQuery o build123d)".into()),
             }
         }
         _ => Err("Acción no válida".into()),
@@ -427,6 +465,27 @@ pub(crate) fn orden_modelar(m: &Modelar) -> Vec<String> {
             "sculta", "eval", "--scene", "--strict", "--critique", "--unit", unidad, "--out", "/tmp/t/out/modelo.glb,/tmp/t/out/modelo.stl,/tmp/t/out/modelo.3mf", "--render", "/tmp/t/out/modelo.png", "--size", "900", "--draw", "/tmp/t/out/modelo.svg",
             "/tmp/t/modelo.sculta",
         ]),
+        // Guiones fijos (nada del agente pasa por el shell: el archivo siempre se llama modelo.<ext>).
+        Modelar::Scad { sin_imagen } => vec![
+            "sh".into(),
+            "-c".into(),
+            format!(
+                "openscad --export-format binstl -o /tmp/t/out/modelo.stl /tmp/t/modelo.scad 2>/tmp/t/scad.log; c=$?; \
+                 grep -vE '^(Geometries in cache|Geometry cache|CGAL|Total rendering|Rendering|   |Normalized|Simple:|Top level|Current top)' /tmp/t/scad.log; \
+                 if [ $c != 0 ] || [ ! -s /tmp/t/out/modelo.stl ]; then rm -f /tmp/t/out/modelo.stl; echo; echo 'RESULTADO: error en el .scad (no se generaron archivos)'; exit 1; fi; \
+                 echo 'OpenSCAD: pieza exportada a STL'; PYTHONPATH=/opt/build123d exec python3 /opt/modelo3d/malla.py /tmp/t/out/modelo.stl{}",
+                if *sin_imagen { " --sin-imagen" } else { "" }
+            ),
+        ],
+        Modelar::Python { sin_imagen } => vec![
+            "sh".into(),
+            "-c".into(),
+            format!(
+                "if grep -q build123d /tmp/t/modelo.py; then export PYTHONPATH=/opt/build123d; else export PYTHONPATH=/opt/cadquery; fi; \
+                 exec python3 /opt/modelo3d/cad.py /tmp/t/modelo.py /tmp/t/out{}",
+                if *sin_imagen { " --sin-imagen" } else { "" }
+            ),
+        ],
         Modelar::Revisar(ext) => vec!["sculta".into(), "inspect".into(), format!("/tmp/t/malla.{ext}")],
         Modelar::GuiaB3d(_) => s(&["cat", "/opt/modelo3d/guia-b3d.txt"]),
         Modelar::GuiaSculta(t) => {
@@ -444,10 +503,16 @@ pub(crate) async fn modelar(m: &Modelar, archivo: Option<Vec<u8>>) -> Result<Res
     let entradas: Vec<(String, Vec<u8>)> = match (m, archivo) {
         (Modelar::B3d { .. }, Some(d)) => vec![("modelo.b3d".into(), d)],
         (Modelar::Sculta { .. }, Some(d)) => vec![("modelo.sculta".into(), d)],
+        (Modelar::Scad { .. }, Some(d)) => vec![("modelo.scad".into(), d)],
+        (Modelar::Python { .. }, Some(d)) => vec![("modelo.py".into(), d)],
         (Modelar::Revisar(ext), Some(d)) => vec![(format!("malla.{ext}"), d)],
         _ => vec![],
     };
-    let mut r = trabajo(IMG_MODELADO, "3g", orden_modelar(m), &entradas, 300).await?;
+    let img = imagen_modelado().await;
+    if img == IMG_MODELADO_1 && matches!(m, Modelar::Scad { .. } | Modelar::Python { .. }) {
+        return Err("Este servidor tiene la versión anterior del Modelado 3D, sin OpenSCAD, CadQuery ni build123d. Pide al administrador que lo vuelva a instalar (Ajustes → Complementos). Mientras, usa .b3d o .sculta.".into());
+    }
+    let mut r = trabajo(img, "3g", orden_modelar(m), &entradas, 300).await?;
     if let Modelar::GuiaB3d(t) = m {
         if !t.trim().is_empty() {
             let b = t.to_lowercase();
@@ -456,6 +521,12 @@ pub(crate) async fn modelar(m: &Modelar, archivo: Option<Vec<u8>>) -> Result<Res
         }
     }
     Ok(r)
+}
+
+/// La imagen del Modelado 3D: la nueva si ya se construyó; si no, la de antes (se instaló antes de ene-2027).
+async fn imagen_modelado() -> &'static str {
+    let nueva = tokio::process::Command::new("docker").args(["image", "inspect", "--format", "{{.Id}}", IMG_MODELADO]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().await;
+    if nueva.is_ok_and(|s| s.success()) { IMG_MODELADO } else { IMG_MODELADO_1 }
 }
 
 // ---------- Multimedia ----------
@@ -624,7 +695,7 @@ pub(crate) async fn modelar_de_agente(e: &Estado, agente: i64, nombre: &str, p: 
         Err(m) => return (StatusCode::BAD_REQUEST, json!({ "error": m })),
     };
     let quien = match &m {
-        Modelar::B3d { .. } | Modelar::Sculta { .. } => Some(format!("{nombre} modeló «{}» en el Modelado 3D", archivo.as_ref().map(|a| a.0.as_str()).unwrap_or(""))),
+        Modelar::B3d { .. } | Modelar::Sculta { .. } | Modelar::Scad { .. } | Modelar::Python { .. } => Some(format!("{nombre} modeló «{}» en el Modelado 3D", archivo.as_ref().map(|a| a.0.as_str()).unwrap_or(""))),
         Modelar::Revisar(_) => Some(format!("{nombre} revisó una malla en el Modelado 3D")),
         _ => None,
     };
@@ -650,7 +721,7 @@ fn enviar_a_sala(e: &Estado, agente: i64, nombre: &str, texto: &str, archivos: &
     let mut ids = vec![];
     for a in archivos.as_array().into_iter().flatten() {
         let n = a["nombre"].as_str().unwrap_or("");
-        if !["png", "glb", "stl"].iter().any(|x| n.ends_with(&format!(".{x}"))) {
+        if !["png", "glb", "stl", "3mf", "step"].iter().any(|x| n.ends_with(&format!(".{x}"))) {
             continue;
         }
         let Ok(d) = base64::engine::general_purpose::STANDARD.decode(a["datos"].as_str().unwrap_or("")) else { continue };
@@ -749,25 +820,28 @@ function guardar(archivos, dir, base) {
 pub(crate) fn cliente_modelar() -> String {
     format!(
         r#"#!/usr/bin/env node
-// crewdeck-modelar: modelos 3D con el complemento «Modelado 3D» de Crewdeck (3dbuildllm y Sculta), sin red.
+// crewdeck-modelar: modelos 3D con el complemento «Modelado 3D» de Crewdeck (3dbuildllm, Sculta, OpenSCAD, CadQuery
+// y build123d), sin red.
 const http = require('http'), fs = require('fs'), path = require('path');
 {PEDIR_JS}
 const CONSEJOS = {consejos};
+const CONSEJOS_CAD = {consejos_cad};
 function uso() {{
   console.error([
     'Uso: crewdeck-modelar <archivo.b3d> [--alto-mm N | --mm-por-unidad N] [--sin-imagen] [--salida <carpeta>] [--enviar "texto"]',
     '     crewdeck-modelar <archivo.sculta> [--unidad mm|cm|m|in] [--salida <carpeta>] [--enviar "texto"]',
+    '     crewdeck-modelar <archivo.scad | archivo.py> [--sin-imagen] [--salida <carpeta>] [--enviar "texto"]   (OpenSCAD; CadQuery o build123d)',
     '     crewdeck-modelar revisar <malla.glb|.stl|.obj>',
     '     crewdeck-modelar guia b3d [texto]      (guía del lenguaje B3D, o solo las líneas con ese texto)',
     '     crewdeck-modelar guia sculta [tema]    (temas: deform, curves, uv, remesh, scene)',
-    '     crewdeck-modelar consejos',
+    '     crewdeck-modelar consejos [cad]        (cad: OpenSCAD, CadQuery y build123d)',
   ].join('\n'));
   process.exit(2);
 }}
 const a = process.argv.slice(2);
 if (!a.length) uso();
 (async () => {{
-  if (a[0] === 'consejos') return console.log(CONSEJOS);
+  if (a[0] === 'consejos') return console.log(a[1] === 'cad' ? CONSEJOS_CAD : CONSEJOS);
   if (a[0] === 'guia') {{
     const r = await pedir('/modelar', {{ accion: 'guia', de: a[1] || 'b3d', texto: a[1] === 'b3d' ? a.slice(2).join(' ') : '', tema: a[1] === 'sculta' ? (a[2] || '') : '' }});
     if (r.error) {{ console.error(r.error); process.exit(1); }}
@@ -807,7 +881,8 @@ if (!a.length) uso();
   process.exit(r.codigo === 0 ? 0 : 1);
 }})().catch((e) => {{ console.error('No se pudo hablar con Crewdeck: ' + e.message); process.exit(1); }});
 "#,
-        consejos = serde_json::to_string(CONSEJOS_B3D).unwrap_or_default()
+        consejos = serde_json::to_string(CONSEJOS_B3D).unwrap_or_default(),
+        consejos_cad = serde_json::to_string(CONSEJOS_CAD).unwrap_or_default()
     )
 }
 
@@ -896,7 +971,7 @@ r.end();
 pub(crate) fn instrucciones(modelado: bool, buscador: bool, multimedia: bool) -> String {
     let mut s = String::new();
     if modelado {
-        s.push_str("\n# Modelado 3D\n\nPara hacer modelos 3D escribe el modelo en código y procésalo con `/run/crewdeck/crewdeck-modelar <archivo>`: `.b3d` (3dbuildllm: formas orgánicas y decorativas) o `.sculta` (Sculta: piezas mecánicas en milímetros). Te devuelve el informe (errores, avisos y contratos) y deja junto al archivo la imagen `.png` y las mallas (`.glb`, `.stl`; Sculta también `.3mf` y un plano `.svg`). Antes de empezar lee la guía (`crewdeck-modelar guia b3d [texto]` o `guia sculta [tema]`) y `crewdeck-modelar consejos`. Corrige hasta que no haya fallos y mira la imagen antes de decir que está listo. Con `--enviar \"texto\"` lo publica en la sala (imagen, GLB y STL) si salió bien. Corre sin red.\n");
+        s.push_str("\n# Modelado 3D\n\nPara hacer modelos 3D escribe el modelo en código y procésalo con `/run/crewdeck/crewdeck-modelar <archivo>`: `.b3d` (3dbuildllm: formas orgánicas y decorativas), `.sculta` (Sculta: piezas mecánicas en milímetros), `.scad` (OpenSCAD) o `.py` con CadQuery o build123d (piezas en mm que además salen en STEP; deja la pieza en `resultado = ...`; `crewdeck-modelar consejos cad`). Con OpenSCAD, CadQuery y build123d también salen el `.3mf` y una revisión para la impresora A1 mini (medidas, malla cerrada, si cabe). Te devuelve el informe (errores, avisos y contratos) y deja junto al archivo la imagen `.png` y las mallas (`.glb`, `.stl`; Sculta también `.3mf` y un plano `.svg`). Antes de empezar lee la guía (`crewdeck-modelar guia b3d [texto]` o `guia sculta [tema]`) y `crewdeck-modelar consejos`. Corrige hasta que no haya fallos y mira la imagen antes de decir que está listo. Con `--enviar \"texto\"` lo publica en la sala (imagen, GLB y STL) si salió bien. Corre sin red.\n");
     }
     if buscador {
         s.push_str("\n# Buscador\n\nPara buscar en internet usa `/run/crewdeck/crewdeck-buscar \"<qué buscar>\" [-n 8]`: te da títulos, direcciones y un resumen de cada resultado. No abre páginas: para leer una, el sitio tiene que estar en Salida a internet (si no lo está, pídeselo al usuario). No busques datos privados de la casa ni de nadie.\n");
@@ -911,6 +986,13 @@ pub(crate) fn instrucciones(modelado: bool, buscador: bool, multimedia: bool) ->
 mod pruebas {
     use super::*;
 
+    /// Para probar la imagen a mano: `cargo test volcar_dockerfile_modelado -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn volcar_dockerfile_modelado() {
+        println!("-----8<-----\n{}-----8<-----", dockerfile_modelado());
+    }
+
     #[test]
     fn modelar_ordenes_fijas() {
         let m = leer_modelar(&json!({ "accion": "modelar", "alto_mm": 50 }), Some("gato.B3D")).unwrap();
@@ -920,6 +1002,14 @@ mod pruebas {
         assert_eq!(m, Modelar::Sculta { unidad: "mm".into() });
         assert!(orden_modelar(&m).ends_with(&["/tmp/t/modelo.sculta".to_string()]));
         assert_eq!(orden_modelar(&leer_modelar(&json!({ "accion": "revisar" }), Some("a.STL")).unwrap()), s(&["sculta", "inspect", "/tmp/t/malla.stl"]));
+        // OpenSCAD y Python: guion fijo, el nombre del agente no aparece.
+        let m = leer_modelar(&json!({ "sin_imagen": true }), Some("taza; rm -rf.scad")).unwrap();
+        assert_eq!(m, Modelar::Scad { sin_imagen: true });
+        let o = orden_modelar(&m);
+        assert!(o[2].contains("/tmp/t/modelo.scad") && o[2].ends_with(" --sin-imagen") && !o[2].contains("taza"));
+        let m = leer_modelar(&json!({}), Some("pieza.PY")).unwrap();
+        assert_eq!(m, Modelar::Python { sin_imagen: false });
+        assert!(orden_modelar(&m)[2].contains("cad.py /tmp/t/modelo.py /tmp/t/out"));
         assert_eq!(orden_modelar(&leer_modelar(&json!({ "accion": "guia", "de": "sculta", "tema": "uv" }), None).unwrap()), s(&["sculta", "spec", "--topic", "uv"]));
         for (p, n) in [
             (json!({ "accion": "modelar" }), Some("a.txt")),

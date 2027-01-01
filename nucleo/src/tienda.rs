@@ -1169,7 +1169,7 @@ pub(crate) fn riesgos(c: &Value, l: &Lugar) -> Vec<Value> {
             let Some((origen, _, carpeta)) = volumen(x) else { continue };
             let ruta = if carpeta && !es_de_datos(&origen) { ruta_equipo(&origen, l) } else { None };
             if origen.contains("docker.sock") {
-                r("docker", "Controla Docker (equivale a control total del equipo)".into());
+                r("docker", "Pide el socket de Docker: solo funciona con el «Docker vigilado» del proyecto activado, y entonces maneja únicamente sus propios contenedores".into());
             } else if ruta.as_deref().is_some_and(|p| alcanza_datos(p, l)) {
                 r("bloqueado", format!("Pide la carpeta de datos de Crewdeck ({origen}): no se puede instalar"));
             } else if carpeta && !es_de_datos(&origen) && origen.starts_with('/') && l.existe(&origen) {

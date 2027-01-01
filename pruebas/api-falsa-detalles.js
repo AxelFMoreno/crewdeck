@@ -7,7 +7,7 @@
 
 module.exports = ({ json, error, opcion, equipoDe }) => {
   const ahora = () => Math.floor(Date.now() / 1000);
-  const H = new Map(), NFS = [], SSH = { instalado: !opcion('sin-ssh'), root: opcion('ssh-abierto') ? 'yes' : 'prohibit-password' };
+  const H = new Map(), NFS = [], RD = [], SSH = { instalado: !opcion('sin-ssh'), root: opcion('ssh-abierto') ? 'yes' : 'prohibit-password' };
   let sigNfs = 1;
   const instalado = (q) => !!(global.CREWDECK_INSTALADO || {})[q];
 
@@ -42,7 +42,8 @@ module.exports = ({ json, error, opcion, equipoDe }) => {
   async function apiDetalles(req, res, ruta, m, b, yo, exigir) {
     const hor = /^\/api\/equipos\/(\d+)\/horario$/.exec(ruta);
     const nfs = ruta === '/api/nfs' || /^\/api\/nfs\/\d+$/.test(ruta);
-    if (!hor && !nfs && ruta !== '/api/sistema/ssh') return false;
+    const rd = ruta === '/api/carpetas-red' || /^\/api\/carpetas-red\/[^/]+(\/(montar|desmontar))?$/.test(ruta);
+    if (!hor && !nfs && !rd && ruta !== '/api/sistema/ssh') return false;
     if (!yo) return error(res, 401, 'Inicia sesión.'), true;
     if (yo.rol !== 'administrador') return error(res, 403, 'Solo un administrador puede hacer esto'), true;
     b = b || {};
@@ -68,6 +69,40 @@ module.exports = ({ json, error, opcion, equipoDe }) => {
       if (!exigir(b.mi_contrasena)) return error(res, 403, 'La contraseña actual no es correcta'), true;
       H.set(id, r);
       return json(res, 200, vista(id)), true;
+    }
+
+    if (rd) {
+      // Carpetas de otros equipos: «nas.local» y 192.168.0.20 responden; «apagado» no. Clave «mala» = sin permiso.
+      const cli = opcion('red') || instalado('red');
+      const vistaRd = (x) => { const { clave, ...v } = x; return { ...v, con_clave: !!clave, punto: `/mnt/crewdeck/${x.nombre}` }; };
+      if (ruta === '/api/carpetas-red' && m === 'GET') return json(res, 200, { ayudante: true, cliente_smb: cli, cliente_nfs: cli, carpetas: RD.map(vistaRd) }), true;
+      const responde = (srv) => srv !== 'apagado' && !/^10\./.test(srv);
+      if (ruta === '/api/carpetas-red' && m === 'POST') {
+        if (!['smb', 'nfs'].includes(b.tipo)) return error(res, 400, 'Tipo no válido: SMB o NFS'), true;
+        if (!/^[A-Za-z0-9_-]{1,40}$/.test(b.nombre || '')) return error(res, 400, 'Nombre no válido: letras, números, - y _ (hasta 40)'), true;
+        const srv = String(b.servidor || '').trim().replace(/^(\\\\|\/\/)/, '');
+        if (!/^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$/.test(srv)) return error(res, 400, 'Equipo no válido: escribe su IP o su nombre en la red (p. ej. 192.168.0.20 o nas.local)'), true;
+        const rec = String(b.recurso || '').trim();
+        if (b.tipo === 'nfs' ? !rec.startsWith('/') : (!rec || rec.startsWith('/') || rec.includes('..'))) return error(res, 400, b.tipo === 'nfs' ? 'Ruta no válida: la carpeta exportada, empezando por / (p. ej. /srv/fotos)' : 'Recurso no válido: el nombre de la carpeta compartida (p. ej. Fotos o Fotos/2026)'), true;
+        if (RD.some((x) => x.nombre === b.nombre)) return error(res, 409, 'Ya hay algo con ese nombre en /mnt/crewdeck: elige otro'), true;
+        if (!exigir(b.mi_contrasena)) return error(res, 403, 'La contraseña actual no es correcta'), true;
+        if (!cli) return error(res, 400, 'Falta el cliente de SMB: instálalo desde Carpetas y SMB → Carpetas de otros equipos'), true;
+        if (!responde(srv)) return error(res, 400, `${srv} no responde (puerto ${b.tipo === 'nfs' ? 2049 : 445}): ¿está encendido y en la red?`), true;
+        if (b.clave === 'mala') return error(res, 400, 'El otro equipo no dejó entrar: revisa el usuario y la contraseña'), true;
+        const x = { nombre: b.nombre, tipo: b.tipo, servidor: srv, recurso: rec, usuario: b.tipo === 'smb' ? (b.usuario || '') : '', dominio: b.dominio || '', clave: b.clave || '',
+          solo_lectura: b.solo_lectura !== false, al_arrancar: b.al_arrancar !== false, montada: true, error: null, creado: ahora() };
+        RD.push(x);
+        return json(res, 201, vistaRd(x)), true;
+      }
+      const partes = ruta.split('/'), nombre = decodeURIComponent(partes[3]), x = RD.find((y) => y.nombre === nombre);
+      if (!x) return error(res, 404, 'No hay una carpeta de red con ese nombre'), true;
+      if (m === 'DELETE') { RD.splice(RD.indexOf(x), 1); return json(res, 200, { nombre, quitada: true }), true; }
+      if (m === 'POST' && partes[4] === 'montar') {
+        if (!responde(x.servidor)) { x.error = `${x.servidor} no responde (puerto 445): ¿está encendido y en la red?`; return error(res, 400, x.error), true; }
+        x.montada = true; x.error = null; return json(res, 200, vistaRd(x)), true;
+      }
+      if (m === 'POST' && partes[4] === 'desmontar') { x.montada = false; return json(res, 200, vistaRd(x)), true; }
+      return error(res, 405, 'Método no permitido'), true;
     }
 
     if (nfs) {

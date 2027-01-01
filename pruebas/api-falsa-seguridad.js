@@ -21,7 +21,16 @@ module.exports = ({ json, error, opcion, qr }) => {
   const S = {
     blindado: opcion('seguridad-tpm'), tpm: opcion('seguridad-tpm') || opcion('seguridad-bloqueado'), bloqueado: opcion('seguridad-bloqueado'),
     palabras: nuevas(), prep: null, ev: [], sig: 1, clave_desde: ahora() - 5 * 86400,
+    // Cuotas por agente en la bóveda: una bóveda de antes empieza sin ellas.
+    cuotas: false, cuota_mb: 8,
   };
+  const cuotas = () => (!(S.tpm || S.blindado) ? { disponible: false } : {
+    disponible: true, activas: S.cuotas, mb: S.cuota_mb,
+    agentes: S.cuotas ? [
+      { agente: 1, nombre: 'Claude', usado: 24576, limite: S.cuota_mb * 1048576, archivos: 6 },
+      { agente: 2, nombre: 'Gemini con un nombre bastante largo', usado: Math.round(S.cuota_mb * 1048576 * 0.93), limite: S.cuota_mb * 1048576, archivos: 41 },
+    ].map((a) => (S.cuota_mb ? a : { ...a, limite: 0 })) : [],
+  });
   const anotar = (tipo, texto, detalle, grave = true, hace = 0) => S.ev.unshift({ id: S.sig++, tipo, grave, texto, detalle: detalle || null, momento: ahora() - hace, ultima: ahora() - hace, veces: 1, revisado_por: null });
   if (opcion('seguridad-alerta')) {
     anotar('reinicio', 'El equipo se reinició o se apagó sin pasar por Crewdeck (alguien lo reinició por fuera, se fue la luz o se colgó)', null, true, 3600);
@@ -37,7 +46,7 @@ module.exports = ({ json, error, opcion, qr }) => {
   const estado = () => ({
     ayudante: true, bloqueado: S.bloqueado, sin_revisar: sinRevisar().length, servidor: 'crewdeck-casa', aviso_tpm: AVISO,
     blindado: { activo: S.blindado, guardia: S.blindado, diario: S.blindado, marca_boveda: S.blindado, marcas: S.blindado ? 89 : 0, denegadas: S.blindado ? 3 : 0, ptrace_scope: S.blindado ? 3 : 1 },
-    boveda: { tipo: S.tpm ? 'luks' : S.blindado ? 'ext4' : 'carpeta', montada: !S.bloqueado && (S.tpm || S.blindado), tpm: S.tpm, tpm_disponible: true, clave_desde: S.tpm ? S.clave_desde : null },
+    boveda: { tipo: S.tpm ? 'luks' : S.blindado ? 'ext4' : 'carpeta', montada: !S.bloqueado && (S.tpm || S.blindado), tpm: S.tpm, tpm_disponible: true, clave_desde: S.tpm ? S.clave_desde : null, cuotas: cuotas() },
     respaldo: { reciente: false, ultimo: ahora() - 40 * 86400 },
   });
   async function apiSeguridad(req, res, ruta, m, b, u, clave) {
@@ -61,6 +70,15 @@ module.exports = ({ json, error, opcion, qr }) => {
       S.blindado = !!b.activo;
       anotar(S.blindado ? 'blindado' : 'blindado_apagado', S.blindado ? `Se activó el modo blindado (lo activó ${u.usuario})` : `Se desactivó el modo blindado (web, con la contraseña de ${u.usuario})`, null, !S.blindado);
       return json(res, 200, estado().blindado), true;
+    }
+    if (ruta === '/api/seguridad/cuotas') {
+      if (!pedir()) return true;
+      if (!(S.tpm || S.blindado)) return error(res, 400, 'Las cuotas por agente necesitan la bóveda en su propio sistema de archivos: activa antes el modo blindado o el TPM'), true;
+      const mb = Number(b.mb);
+      if (!Number.isInteger(mb) || mb < 0 || mb > 100) return error(res, 400, 'La cuota máxima es de 100 MB por agente'), true;
+      S.cuotas = true; S.cuota_mb = mb;
+      anotar('cuotas', `${u.usuario} puso la cuota de la bóveda en ${mb ? mb + ' MB' : 'sin límite'} por agente (2 cuenta(s))`, null, false);
+      return json(res, 200, { activas: true, mb, cuentas: 2, rehecha: false }), true;
     }
     if (ruta === '/api/seguridad/tpm/preparar') {
       if (!pedir()) return true;

@@ -23,7 +23,7 @@ pub const TIPOS: &[(&str, &str, &str)] = &[
 ];
 
 /// Versión de las imágenes: subirla obliga a reconstruirlas.
-const VERSION_IMAGEN: &str = "2";
+const VERSION_IMAGEN: &str = "3";
 /// Carpeta de la cuenta vinculada dentro del contenedor: es `secretos/agentes/<id>` de la bóveda (DISENO §5.2 y §6.2).
 pub const CUENTA: &str = "/home/agente/.crewdeck-cuenta";
 pub(crate) const ARCHIVO_TOKEN: &str = "/home/agente/.crewdeck-cuenta/token";
@@ -901,6 +901,15 @@ pub async fn turno(id: i64, tipo: &str, texto: &str, sesion: Option<&str>, mut a
                                 etapas.push(serde_json::json!({ "tipo": "texto", "texto": t, "ts": ahora() }));
                             }
                         }
+                        if x["type"] == "tool_use" && x["name"] == "TodoWrite" {
+                            if let Some(m) = crate::motores::tareas(&x["input"]["todos"]) {
+                                al_paso(&m);
+                                if pasos.len() < 200 {
+                                    pasos.extend(crate::motores::resumen_tareas(&m));
+                                }
+                                continue;
+                            }
+                        }
                         if x["type"] == "tool_use" {
                             if etapas.len() < 400 {
                                 etapas.push(etapa_herramienta(x, ahora()));
@@ -1011,7 +1020,7 @@ async fn turno_motor(id: i64, tipo: &str, texto: &str, sesion: Option<&str>, mut
             if let Some(p) = crate::motores::leer(tipo, &v, &mut l) {
                 al_paso(&p);
                 if l.pasos.len() < 200 {
-                    l.pasos.push(p);
+                    l.pasos.push(crate::motores::resumen_tareas(&p).unwrap_or(p));
                 }
             }
         }

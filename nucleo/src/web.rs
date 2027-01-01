@@ -11,10 +11,12 @@ pub(crate) struct Web;
 /// Crewdeck Chat (encargo 52): la misma página que el panel, con su nombre, su manifest y rutas absolutas (vive en `/chat`).
 fn pagina_chat(index: &str) -> String {
     index
-        .replacen("<title>Crewdeck</title>", "<title>Crewdeck Chat</title>\n<link rel=\"manifest\" href=\"/chat.webmanifest\">\n<meta name=\"theme-color\" content=\"#262624\">\n<link rel=\"icon\" href=\"/iconos/chat.svg\" type=\"image/svg+xml\">\n<link rel=\"apple-touch-icon\" href=\"/iconos/chat-192.png\">", 1)
+        .replacen("<title>Crewdeck</title>", "<title>Crewdeck Chat</title>\n<link rel=\"manifest\" href=\"/chat.webmanifest\" crossorigin=\"use-credentials\">\n<meta name=\"theme-color\" content=\"#262624\">\n<link rel=\"icon\" href=\"/iconos/chat.svg\" type=\"image/svg+xml\">\n<link rel=\"apple-touch-icon\" href=\"/iconos/chat-192.png\">", 1)
         .replace("href=\"estilo.css", "href=\"/estilo.css")
         .replace("src=\"app.js", "src=\"/app.js")
         .replace("Cargando Crewdeck…", "Cargando Crewdeck Chat…")
+        // Con el teclado abierto la página encoge (no se desplaza): la cabecera queda fija y el recuadro encima del teclado.
+        .replacen("viewport-fit=cover\"", "viewport-fit=cover,interactive-widget=resizes-content\"", 1)
 }
 
 /// La CSP de las páginas, armada para esta petición (segunda auditoría 2026-12). La de `index.html` (meta) es la de
@@ -24,7 +26,8 @@ pub(crate) fn csp(h: &HeaderMap, dominio_apps: Option<&str>) -> String {
     let valido = |x: &str| !x.is_empty() && x.len() <= 255 && x.chars().all(|c| c.is_ascii_alphanumeric() || ".-:[]".contains(c));
     let host = h.get(header::HOST).and_then(|v| v.to_str().ok()).filter(|x| valido(x)).unwrap_or("");
     let nombre = host.rsplit_once(':').filter(|(a, p)| (!a.contains(':') || a.ends_with(']')) && p.chars().all(|c| c.is_ascii_digit())).map(|x| x.0).unwrap_or(host);
-    let (mut conectar, mut marcos) = ("'self'".to_string(), "'self'".to_string());
+    // blob: para el visor 3D del chat (el STL se pasa a GLB en el navegador y model-viewer lo lee de un blob).
+    let (mut conectar, mut marcos) = ("'self' blob:".to_string(), "'self'".to_string());
     if !host.is_empty() {
         conectar.push_str(&format!(" ws://{host} wss://{host}"));
         marcos.push_str(&format!(" http://{nombre}:* https://{nombre}:*"));
@@ -69,7 +72,8 @@ pub async fn servir(uri: Uri, h: HeaderMap, dominio_apps: Option<String>) -> Res
     }
     match Web::get(ruta).or_else(|| if ruta.contains('.') { None } else { Web::get("index.html") }) {
         Some(a) => {
-            let tipo = mime_guess::from_path(if Web::get(ruta).is_some() { ruta } else { "index.html" }).first_or_octet_stream();
+            // Los módulos .mjs (pdf.js del visor de documentos) tienen que ir como JavaScript o el navegador no los carga.
+            let tipo = if ruta.ends_with(".mjs") { mime_guess::mime::TEXT_JAVASCRIPT } else { mime_guess::from_path(if Web::get(ruta).is_some() { ruta } else { "index.html" }).first_or_octet_stream() };
             let cache = if ruta.ends_with(".html") || ruta.ends_with("sw.js") || ruta.ends_with(".webmanifest") { "no-cache" } else { "public, max-age=3600" };
             let mut r = (
                 [
@@ -99,7 +103,7 @@ mod pruebas {
     fn pagina_del_chat() {
         let i = super::Web::get("index.html").expect("index.html");
         let c = super::pagina_chat(&String::from_utf8_lossy(&i.data));
-        assert!(c.contains("<title>Crewdeck Chat</title>") && c.contains("/chat.webmanifest") && c.contains("src=\"/app.js") && c.contains("href=\"/estilo.css"));
+        assert!(c.contains("interactive-widget=resizes-content") && c.contains("<title>Crewdeck Chat</title>") && c.contains("/chat.webmanifest\" crossorigin=\"use-credentials\"") && c.contains("src=\"/app.js") && c.contains("href=\"/estilo.css"));
         assert!(!c.contains("src=\"app.js") && !c.contains("href=\"estilo.css"));
         for f in ["chat.webmanifest", "chat-sw.js", "iconos/chat.svg", "iconos/chat-192.png", "iconos/chat-512.png"] {
             assert!(super::Web::get(f).is_some(), "falta web/{f}");
@@ -111,7 +115,7 @@ mod pruebas {
         let mut h = super::HeaderMap::new();
         h.insert(super::header::HOST, "192.168.1.5:8080".parse().unwrap());
         let c = super::csp(&h, Some("apps.casa.com"));
-        assert!(c.contains("connect-src 'self' ws://192.168.1.5:8080 wss://192.168.1.5:8080;"), "{c}");
+        assert!(c.contains("connect-src 'self' blob: ws://192.168.1.5:8080 wss://192.168.1.5:8080;"), "{c}");
         assert!(c.contains("frame-src 'self' http://192.168.1.5:* https://192.168.1.5:* https://apps.casa.com;"), "{c}");
         assert!(c.contains("frame-ancestors 'none'") && !c.contains(" ws: ") && !c.contains(" http: "), "{c}");
         h.insert(super::header::HOST, "[fd00::1]:8080".parse().unwrap());
@@ -119,7 +123,7 @@ mod pruebas {
         // Un Host raro no se copia en la política.
         h.insert(super::header::HOST, "x; script-src *".parse().unwrap());
         let c = super::csp(&h, Some("a b"));
-        assert!(c.contains("connect-src 'self';") && c.contains("frame-src 'self';"), "{c}");
+        assert!(c.contains("connect-src 'self' blob:;") && c.contains("frame-src 'self';"), "{c}");
     }
 
     /// Encargo 55a: cada diccionario de web/idiomas/ es un objeto JSON de texto a texto, con las mismas variables.

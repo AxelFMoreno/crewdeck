@@ -29,7 +29,7 @@ pub(crate) const CATALOGO: &[(&str, &str, &str, bool, &str)] = &[
     (CAJA, "Caja de pruebas", "Playwright y Chromium en un contenedor: tus agentes abren tus webs, sacan capturas y ven los errores sin tocar tu equipo.", true, ""),
     ("ia-local", "IA local", "Ollama (y Open WebUI) para tareas baratas o privadas, con tu GPU si la hay. Sus modelos se usan como agentes en las salas.", false, "Se instala en Ajustes → IA local."),
     ("git-local", "Git local", "Forgejo: el historial de todo, sin depender de GitHub.", false, "Se instala desde Repositorios, con «Instalar Forgejo»."),
-    (crate::herramientas::MODELADO, "Modelado 3D", "Tus agentes hacen modelos 3D escribiéndolos en código: 3dbuildllm para formas orgánicas y Sculta para piezas en milímetros. Devuelven la imagen y las mallas (GLB, STL, 3MF) y pueden publicarlas en la sala.", true, "Usa 3dbuildllm (o-bin, MIT) y Sculta (wrong-nebula, GPL-3.0): la imagen se construye en tu servidor desde su código."),
+    (crate::herramientas::MODELADO, "Modelado 3D", "Tus agentes hacen modelos 3D escribiéndolos en código: 3dbuildllm para formas orgánicas; Sculta, OpenSCAD, CadQuery y build123d para piezas en milímetros. Devuelven la imagen, las mallas (GLB, STL, 3MF; STEP con CadQuery y build123d) y una revisión para imprimir, y pueden publicarlas en la sala.", true, "Usa 3dbuildllm (o-bin, MIT), Sculta (wrong-nebula, GPL-3.0), OpenSCAD (GPL-2.0), CadQuery y build123d (Apache-2.0): la imagen se construye en tu servidor desde su código."),
     (crate::herramientas::BUSCADOR, "Buscador", "SearXNG: tus agentes buscan en internet y reciben títulos, direcciones y resúmenes, sin abrir su salida a todos los sitios.", true, "SearXNG (AGPL-3.0)."),
     ("compilador", "Compilador", "Apps Android y otros proyectos, compilados fuera de tu equipo.", false, ""),
     (crate::herramientas::MULTIMEDIA, "Multimedia", "Quitar fondos (rembg), convertir y recortar video y audio (ffmpeg) y trabajar con PDF (texto, imágenes, unir).", true, "rembg (MIT), ffmpeg, poppler y qpdf."),
@@ -43,7 +43,7 @@ pub(crate) const SOLO_AQUI: [&str; 3] = [crate::herramientas::MODELADO, crate::h
 fn detalles(que: &str) -> (&'static str, &'static str) {
     match que {
         CAJA => ("Se bajan unos 2 GB.", "Abre las direcciones que le pidan, también las de tu red. Cada prueba queda en la bitácora."),
-        crate::herramientas::MODELADO => ("Se bajan unos 3 GB y se compila Sculta: puede tardar más de media hora.", "Cada modelo se procesa sin red en un contenedor desechable. Queda en la bitácora."),
+        crate::herramientas::MODELADO => ("La imagen ocupa unos 7 GB (con OpenSCAD, CadQuery y build123d) y se compila Sculta: puede tardar más de media hora.", "Cada modelo se procesa sin red en un contenedor desechable. Queda en la bitácora."),
         crate::herramientas::BUSCADOR => ("Se baja unos 300 MB.", "Las búsquedas salen a internet desde el buscador y quedan en la bitácora. No abre páginas."),
         crate::herramientas::MULTIMEDIA => ("Se bajan unos 2 GB (con el modelo para quitar fondos).", "Cada trabajo se hace sin red en un contenedor desechable, hasta 100 MB. Queda en la bitácora."),
         _ => ("", ""),

@@ -24,7 +24,7 @@
 //! de Crewdeck (VMs, `crewdeck-ssh`) se siguen pidiendo en la sala. Las claves se leen de un archivo 600 dentro del
 //! contenedor y solo pasan por variable de entorno a esa orden: nunca en argumentos, base de datos ni registro.
 
-use serde_json::Value;
+use serde_json::{json, Value};
 
 /// Archivo de la clave de API (el mismo que el token de Claude), en la cuenta del agente dentro de la bóveda.
 pub(crate) const ARCHIVO_CLAVE: &str = crate::agentes::ARCHIVO_TOKEN;
@@ -399,6 +399,37 @@ fn corto(s: &str, n: usize) -> String {
     s.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim().chars().take(n).collect()
 }
 
+/// Los pasos que empiezan con esta marca no son una herramienta: llevan la lista de tareas del agente (JSON).
+pub(crate) const MARCA_TAREAS: &str = "\u{1}tareas:";
+
+/// Lista de tareas del agente (TodoWrite de Claude, write_todos de Gemini, todo_list de Codex) → paso con la marca.
+pub(crate) fn tareas(v: &Value) -> Option<String> {
+    let t: Vec<Value> = v
+        .as_array()?
+        .iter()
+        .take(50)
+        .filter_map(|x| {
+            let haciendo = x["status"] == "in_progress";
+            let texto = x["activeForm"].as_str().filter(|_| haciendo).or(x["content"].as_str()).or(x["description"].as_str()).or(x["text"].as_str())?;
+            let estado = match (x["status"].as_str(), x["completed"].as_bool()) {
+                (Some("completed"), _) | (_, Some(true)) => "hecha",
+                (Some("in_progress"), _) => "haciendo",
+                (Some("cancelled"), _) => "cancelada",
+                _ => "pendiente",
+            };
+            Some(json!({ "texto": corto(texto, 140), "estado": estado }))
+        })
+        .collect();
+    (!t.is_empty()).then(|| format!("{MARCA_TAREAS}{}", Value::Array(t)))
+}
+
+/// Cómo queda un paso de tareas en el historial del mensaje («Lista de tareas: 2 de 5 hechas»).
+pub(crate) fn resumen_tareas(p: &str) -> Option<String> {
+    let l: Vec<Value> = serde_json::from_str(p.strip_prefix(MARCA_TAREAS)?).ok()?;
+    let hechas = l.iter().filter(|x| x["estado"] == "hecha").count();
+    Some(format!("Lista de tareas: {hechas} de {} hechas", l.len()))
+}
+
 /// Una línea legible para una herramienta («Shell: ls -la»).
 fn paso(nombre: &str, detalle: &str) -> String {
     let d = corto(detalle, 160);
@@ -510,6 +541,7 @@ fn leer_gemini(v: &Value, l: &mut Lectura) -> Option<String> {
             if v["delta"] == true { l.texto.push_str(t) } else { l.texto = t.to_string() }
             None
         }
+        "tool_use" if v["tool_name"] == "write_todos" && tareas(&v["parameters"]["todos"]).is_some() => tareas(&v["parameters"]["todos"]),
         "tool_use" => {
             let p = &v["parameters"];
             let det = ["description", "command", "file_path", "absolute_path", "path", "pattern", "url", "query"].iter().find_map(|k| p[*k].as_str()).unwrap_or("");
@@ -539,9 +571,10 @@ fn leer_codex(v: &Value, l: &mut Lectura) -> Option<String> {
             l.sesion = v["thread_id"].as_str().filter(|s| sesion_valida(s)).map(String::from);
             None
         }
-        "item.started" | "item.completed" => {
+        "item.started" | "item.updated" | "item.completed" => {
             let it = &v["item"];
             match (v["type"].as_str(), it["type"].as_str()?) {
+                (_, "todo_list") => tareas(&it["items"]),
                 (Some("item.completed"), "agent_message") => {
                     l.texto = it["text"].as_str().unwrap_or("").to_string();
                     None
@@ -665,7 +698,23 @@ pub(crate) fn fallo_cuenta(pantalla: &str) -> bool {
 #[cfg(test)]
 mod pruebas {
     use super::*;
-    use serde_json::json;
+
+    #[test]
+    fn listas_de_tareas() {
+        // Claude (TodoWrite)
+        let c = tareas(&json!([{"content":"Leer","status":"completed","activeForm":"Leyendo"},{"content":"Probar","status":"in_progress","activeForm":"Probando"},{"content":"Subir","status":"pending"}])).unwrap();
+        assert!(c.starts_with(MARCA_TAREAS));
+        let l: Value = serde_json::from_str(c.strip_prefix(MARCA_TAREAS).unwrap()).unwrap();
+        assert_eq!(l[1], json!({"texto":"Probando","estado":"haciendo"}));
+        assert_eq!(resumen_tareas(&c).as_deref(), Some("Lista de tareas: 1 de 3 hechas"));
+        // Gemini (write_todos)
+        let (_, pasos) = leer_todo("gemini", &[json!({"type":"tool_use","tool_name":"write_todos","parameters":{"todos":[{"description":"A","status":"cancelled"},{"description":"B","status":"completed"}]}})]);
+        assert_eq!(resumen_tareas(&pasos[0]).as_deref(), Some("Lista de tareas: 1 de 2 hechas"));
+        // Codex (todo_list, también al actualizarse)
+        let (_, pasos) = leer_todo("codex", &[json!({"type":"item.updated","item":{"type":"todo_list","items":[{"text":"X","completed":true},{"text":"Y","completed":false}]}})]);
+        assert!(pasos[0].contains(r#""estado":"pendiente""#));
+        assert!(tareas(&json!([])).is_none() && resumen_tareas("Shell: ls").is_none());
+    }
 
     fn leer_todo(tipo: &str, lineas: &[Value]) -> (Lectura, Vec<String>) {
         let mut l = Lectura::default();

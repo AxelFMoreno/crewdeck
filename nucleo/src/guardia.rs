@@ -133,6 +133,17 @@ pub fn marcar_reinicio() {
 // =====================================================================================================================
 // Historial de eventos (lo recoge el núcleo con `guardia_eventos`)
 // =====================================================================================================================
+//
+// Cadena firmada: cada línea de eventos.jsonl es `{"n":N,"ev":{…},"h":"…"}`, donde `h` es un HMAC-SHA256 (con una llave
+// al azar que solo lee root, en DIR y protegida por el guardia) de la `h` anterior y de la línea sin su `h`. La primera
+// línea es la cabecera (serie, desde qué eslabón empieza y los últimos eslabones de antes de compactar), firmada igual.
+// Editar, quitar o reordenar una línea rompe la cadena; recortar el final lo nota el núcleo, que guarda el último
+// eslabón que vio y pregunta (`guardia_verificar`) si sigue en el historial.
+
+/// Llave del HMAC del historial.
+const LLAVE_HISTORIAL: &str = "/var/lib/crewdeck-guardia/llave-historial";
+/// Eslabones de antes de compactar que se guardan en la cabecera (para que el núcleo pueda comprobar el suyo).
+const RECIENTES: usize = 64;
 
 #[derive(Default)]
 struct Registro {
@@ -142,23 +153,206 @@ struct Registro {
     serie: String,
     grupos: HashMap<String, (u64, i64)>,
     cargado: bool,
+    /// Último eslabón escrito.
+    n: u64,
+    h: String,
+    recientes: VecDeque<(u64, String)>,
+    llave: Vec<u8>,
 }
 
 static REG: std::sync::OnceLock<Mutex<Registro>> = std::sync::OnceLock::new();
+
+fn firmar(llave: &[u8], ant: &str, cuerpo: &str) -> String {
+    use hmac::Mac;
+    let mut m = <hmac::Hmac<sha2::Sha256> as Mac>::new_from_slice(llave).expect("hmac");
+    m.update(ant.as_bytes());
+    m.update(b"\n");
+    m.update(cuerpo.as_bytes());
+    hex::encode(m.finalize().into_bytes())
+}
+
+fn llave_historial() -> Vec<u8> {
+    if let Ok(b) = std::fs::read(LLAVE_HISTORIAL) {
+        if b.len() == 32 {
+            return b;
+        }
+    }
+    use rand::RngCore;
+    let mut b = [0u8; 32];
+    rand::rngs::OsRng.fill_bytes(&mut b);
+    preparar_dirs();
+    let _ = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(LLAVE_HISTORIAL).and_then(|mut f| f.write_all(&b));
+    b.to_vec()
+}
+
+/// `cuerpo` + su firma: el objeto JSON `cuerpo` (sin la llave de cierre) con `,"h":"…"}` al final.
+fn con_firma(llave: &[u8], ant: &str, cuerpo: &str) -> (String, String) {
+    let h = firmar(llave, ant, cuerpo);
+    (format!("{cuerpo},\"h\":\"{h}\"}}"), h)
+}
+
+/// Separa una línea firmada en (cuerpo, firma).
+fn partir(l: &str) -> Option<(&str, &str)> {
+    let i = l.rfind(",\"h\":\"")?;
+    let f = l[i + 6..].strip_suffix("\"}")?;
+    (f.len() == 64 && f.bytes().all(|c| c.is_ascii_hexdigit())).then_some((&l[..i], f))
+}
+
+fn cabecera(g: &Registro, base_n: u64, base_h: &str) -> String {
+    let rec: Vec<Value> = g.recientes.iter().map(|(n, h)| json!([n, h])).collect();
+    let o = json!({ "serie": g.serie, "base_n": base_n, "base_h": base_h, "recientes": rec }).to_string();
+    con_firma(&g.llave, base_h, &o[..o.len() - 1]).0
+}
+
+fn eslabon(g: &mut Registro, ev: &Value) -> String {
+    let n = g.n + 1;
+    let (l, h) = con_firma(&g.llave, &g.h, &format!("{{\"n\":{n},\"ev\":{ev}"));
+    let viejo = std::mem::replace(&mut g.h, h);
+    g.recientes.push_back((g.n, viejo));
+    while g.recientes.len() > RECIENTES {
+        g.recientes.pop_front();
+    }
+    g.n = n;
+    l
+}
+
+/// Lo leído de eventos.jsonl al comprobar la cadena.
+#[derive(Default, Debug)]
+struct Cadena {
+    serie: String,
+    base_n: u64,
+    base_h: String,
+    recientes: Vec<(u64, String)>,
+    eslabones: Vec<(u64, String)>,
+    evs: Vec<Value>,
+}
+
+impl Cadena {
+    fn cabeza(&self) -> (u64, String) {
+        self.eslabones.last().cloned().unwrap_or_else(|| (self.base_n, self.base_h.clone()))
+    }
+    fn contiene(&self, n: u64, h: &str) -> bool {
+        n == 0 || (n == self.base_n && h == self.base_h) || self.eslabones.iter().chain(self.recientes.iter()).any(|(a, b)| *a == n && b == h)
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Rota {
+    /// Historial de antes de la cadena (sin firmas): se firma desde ahora.
+    SinFirma,
+    Alterada(String),
+}
+
+fn comprobar(txt: &str, llave: &[u8]) -> Result<Cadena, Rota> {
+    let mut c = Cadena::default();
+    let completo = txt.ends_with('\n');
+    let lineas: Vec<&str> = txt.lines().collect();
+    let total = lineas.len();
+    let mut ant = String::new();
+    let mut primera = true;
+    for (i, l) in lineas.into_iter().enumerate() {
+        if l.trim().is_empty() {
+            continue;
+        }
+        let ultima_a_medias = i + 1 == total && !completo;
+        let Some((cuerpo, h)) = partir(l) else {
+            if ultima_a_medias {
+                break; // se cortó al escribir (apagón): no es una alteración
+            }
+            return Err(if primera && serde_json::from_str::<Value>(l).is_ok_and(|v| v["serie"].is_string()) { Rota::SinFirma } else { Rota::Alterada(format!("la línea {} no tiene firma", i + 1)) });
+        };
+        let Ok(v) = serde_json::from_str::<Value>(&format!("{cuerpo}}}")) else {
+            return Err(Rota::Alterada(format!("la línea {} no se entiende", i + 1)));
+        };
+        if primera {
+            primera = false;
+            c.serie = v["serie"].as_str().unwrap_or("").to_string();
+            c.base_n = v["base_n"].as_u64().unwrap_or(0);
+            c.base_h = v["base_h"].as_str().unwrap_or("").to_string();
+            if c.serie.is_empty() || firmar(llave, &c.base_h, cuerpo) != h {
+                return Err(Rota::Alterada("la cabecera no cuadra con su firma".into()));
+            }
+            c.recientes = v["recientes"].as_array().into_iter().flatten().filter_map(|x| Some((x[0].as_u64()?, x[1].as_str()?.to_string()))).collect();
+            ant = c.base_h.clone();
+            continue;
+        }
+        let n = v["n"].as_u64().unwrap_or(0);
+        let esperado = c.eslabones.last().map_or(c.base_n, |x| x.0) + 1;
+        if n != esperado {
+            return Err(Rota::Alterada(format!("falta o sobra una línea (se esperaba la {esperado} y está la {n})")));
+        }
+        if firmar(llave, &ant, cuerpo) != h {
+            return Err(Rota::Alterada(format!("la línea {n} se modificó (no cuadra con su firma)")));
+        }
+        ant = h.to_string();
+        c.eslabones.push((n, ant.clone()));
+        c.evs.push(v["ev"].clone());
+    }
+    if primera {
+        return Err(Rota::SinFirma);
+    }
+    Ok(c)
+}
+
+/// Reescribe eventos.jsonl con lo que hay en memoria: cabecera (empieza en el último eslabón) y los eventos firmados.
+fn reescribir(g: &mut Registro) {
+    let (bn, bh) = (g.n, g.h.clone());
+    let mut txt = format!("{}\n", cabecera(g, bn, &bh));
+    let evs: Vec<Value> = g.evs.iter().cloned().collect();
+    for e in &evs {
+        txt.push_str(&eslabon(g, e));
+        txt.push('\n');
+    }
+    preparar_dirs();
+    let tmp = format!("{EVENTOS}.tmp");
+    if std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp).and_then(|mut f| f.write_all(txt.as_bytes())).is_ok() {
+        let _ = std::fs::rename(&tmp, EVENTOS);
+    }
+}
 
 fn registro() -> std::sync::MutexGuard<'static, Registro> {
     let mut g = REG.get_or_init(|| Mutex::new(Registro::default())).lock().unwrap_or_else(|e| e.into_inner());
     if !g.cargado {
         g.cargado = true;
+        g.llave = llave_historial();
+        let txt = std::fs::read_to_string(EVENTOS).unwrap_or_default();
         let mut por_id: BTreeMap<u64, Value> = BTreeMap::new();
-        for l in std::fs::read_to_string(EVENTOS).unwrap_or_default().lines() {
-            if let Ok(v) = serde_json::from_str::<Value>(l) {
-                if let Some(s) = v["serie"].as_str() {
-                    g.serie = s.to_string();
-                    continue;
+        let mut aviso = None;
+        let mut reescribir_ya = true;
+        match comprobar(&txt, &g.llave) {
+            Ok(c) => {
+                g.serie = c.serie.clone();
+                (g.n, g.h) = c.cabeza();
+                // Los eslabones de antes de la cabeza (la cabeza no va en «recientes»).
+                g.recientes = c.recientes.iter().cloned().chain(std::iter::once((c.base_n, c.base_h.clone()))).chain(c.eslabones.iter().cloned()).collect();
+                g.recientes.pop_back();
+                while g.recientes.len() > RECIENTES {
+                    g.recientes.pop_front();
                 }
-                if let Some(id) = v["id"].as_u64() {
-                    por_id.insert(id, v);
+                for v in c.evs {
+                    if let Some(id) = v["id"].as_u64() {
+                        por_id.insert(id, v);
+                    }
+                }
+                reescribir_ya = false;
+            }
+            Err(r) => {
+                // Lo que se pueda leer, como antes de la cadena (al cargar gana la última línea de cada id).
+                for l in txt.lines() {
+                    let Ok(v) = serde_json::from_str::<Value>(l) else { continue };
+                    if let Some(s) = v["serie"].as_str() {
+                        g.serie = s.to_string();
+                        continue;
+                    }
+                    let ev = if v["ev"].is_object() { v["ev"].clone() } else { v };
+                    if let Some(id) = ev["id"].as_u64() {
+                        por_id.insert(id, ev);
+                    }
+                }
+                if let Rota::Alterada(m) = r {
+                    // Se guarda el archivo tal cual (es la prueba) y se empieza otro con la misma serie.
+                    let _ = std::fs::rename(EVENTOS, format!("{DIR}/eventos.alterado-{}.jsonl", ahora()));
+                    aviso = Some(m);
                 }
             }
         }
@@ -171,8 +365,12 @@ fn registro() -> std::sync::MutexGuard<'static, Registro> {
             let mut b = [0u8; 8];
             rand::rngs::OsRng.fill_bytes(&mut b);
             g.serie = hex::encode(b);
-            preparar_dirs();
-            let _ = std::fs::OpenOptions::new().create(true).append(true).mode(0o600).open(EVENTOS).and_then(|mut f| writeln!(f, "{}", json!({ "serie": g.serie })));
+        }
+        if reescribir_ya {
+            reescribir(&mut g);
+        }
+        if let Some(m) = aviso {
+            anotar_en(&mut g, "historial_alterado", true, &format!("Alguien modificó el historial del guardia (/var/lib/crewdeck-guardia/eventos.jsonl) mientras el ayudante estaba parado: {m}. El archivo alterado se guardó aparte y se empieza otro"), Value::Null, None);
         }
     }
     g
@@ -180,10 +378,13 @@ fn registro() -> std::sync::MutexGuard<'static, Registro> {
 
 /// Anota un evento. Si `grupo` coincide con uno de los últimos 10 min, suma una vez más al mismo (no repite el aviso).
 pub fn anotar(tipo: &str, grave: bool, texto: &str, detalle: Value, grupo: Option<String>) {
-    let t = ahora();
     let mut g = registro();
-    let ev = if let Some((id, hasta)) = grupo.as_ref().and_then(|k| g.grupos.get(k).copied()).filter(|(_, h)| *h > t) {
-        let _ = hasta;
+    anotar_en(&mut g, tipo, grave, texto, detalle, grupo);
+}
+
+fn anotar_en(g: &mut Registro, tipo: &str, grave: bool, texto: &str, detalle: Value, grupo: Option<String>) {
+    let t = ahora();
+    let ev = if let Some((id, _)) = grupo.as_ref().and_then(|k| g.grupos.get(k).copied()).filter(|(_, h)| *h > t) {
         g.seq += 1;
         let seq = g.seq;
         let Some(ev) = g.evs.iter_mut().find(|e| e["id"] == id) else { return };
@@ -214,23 +415,36 @@ pub fn anotar(tipo: &str, grave: bool, texto: &str, detalle: Value, grupo: Optio
     // Se añade al final (al cargar gana la última línea de cada id). Si crece mucho, se reescribe con lo último.
     let grande = std::fs::metadata(EVENTOS).map(|m| m.len() > 2 * 1024 * 1024).unwrap_or(false);
     if grande {
-        let mut txt = format!("{}\n", json!({ "serie": g.serie }));
-        for e in &g.evs {
-            txt.push_str(&format!("{e}\n"));
-        }
-        let tmp = format!("{EVENTOS}.tmp");
-        if std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp).and_then(|mut f| f.write_all(txt.as_bytes())).is_ok() {
-            let _ = std::fs::rename(&tmp, EVENTOS);
-        }
+        reescribir(g);
     } else {
-        let _ = std::fs::OpenOptions::new().create(true).append(true).mode(0o600).open(EVENTOS).and_then(|mut f| writeln!(f, "{ev}"));
+        let l = eslabon(g, &ev);
+        let _ = std::fs::OpenOptions::new().create(true).append(true).mode(0o600).open(EVENTOS).and_then(|mut f| writeln!(f, "{l}"));
     }
 }
 
 pub fn eventos_desde(seq: u64) -> Value {
     let g = registro();
     let l: Vec<Value> = g.evs.iter().filter(|e| e["seq"].as_u64().unwrap_or(0) > seq).cloned().collect();
-    json!({ "serie": g.serie, "seq": g.seq, "eventos": l })
+    json!({ "serie": g.serie, "seq": g.seq, "eventos": l, "cadena": { "n": g.n, "h": g.h } })
+}
+
+/// Comprueba eventos.jsonl entero: que la cadena cuadre, que sea lo mismo que tiene el guardia en memoria y que siga
+/// en ella el eslabón `n`/`h` (el último que vio el núcleo; si no está, alguien recortó el historial).
+pub fn verificar(n: u64, h: &str) -> Value {
+    let g = registro();
+    let txt = std::fs::read_to_string(EVENTOS).unwrap_or_default();
+    let cabeza = json!({ "n": g.n, "h": g.h });
+    match comprobar(&txt, &g.llave) {
+        Err(Rota::SinFirma) => json!({ "integra": false, "motivo": "el historial perdió las firmas (alguien lo reescribió)", "cabeza": cabeza, "serie": g.serie }),
+        Err(Rota::Alterada(m)) => json!({ "integra": false, "motivo": m, "cabeza": cabeza, "serie": g.serie }),
+        Ok(c) => {
+            let (fn_, fh) = c.cabeza();
+            if c.serie != g.serie || fn_ != g.n || fh != g.h {
+                return json!({ "integra": false, "motivo": "el archivo no coincide con lo que tiene el guardia en memoria (alguien lo cambió)", "cabeza": cabeza, "serie": g.serie });
+            }
+            json!({ "integra": true, "contiene": n <= g.n && c.contiene(n, h), "cabeza": cabeza, "serie": g.serie, "eslabones": c.eslabones.len() })
+        }
+    }
 }
 
 // =====================================================================================================================
@@ -1115,6 +1329,49 @@ pub fn desactivar_sin_ayudante(por: &str) {
 #[cfg(test)]
 mod pruebas {
     use super::*;
+
+    #[test]
+    fn cadena_del_historial() {
+        let mut g = Registro { llave: vec![7u8; 32], serie: "abc".into(), ..Default::default() };
+        let mut txt = format!("{}\n", cabecera(&g, 0, ""));
+        for i in 1..=4 {
+            txt.push_str(&eslabon(&mut g, &json!({ "id": i, "seq": i, "texto": format!("evento {i}") })));
+            txt.push('\n');
+        }
+        let c = comprobar(&txt, &g.llave).unwrap();
+        assert_eq!(c.evs.len(), 4);
+        assert_eq!(c.cabeza(), (g.n, g.h.clone()));
+        let (n2, h2) = c.eslabones[1].clone();
+        assert!(c.contiene(n2, &h2) && c.contiene(0, ""));
+        // Otra llave: nada cuadra.
+        assert!(matches!(comprobar(&txt, &[1u8; 32]), Err(Rota::Alterada(_))));
+        // Cambiar un texto, quitar una línea del medio o cambiar el orden: rota.
+        assert!(matches!(comprobar(&txt.replace("evento 2", "evento X"), &g.llave), Err(Rota::Alterada(_))));
+        let l: Vec<&str> = txt.lines().collect();
+        let sin = format!("{}\n{}\n{}\n{}\n", l[0], l[1], l[3], l[4]);
+        assert!(matches!(comprobar(&sin, &g.llave), Err(Rota::Alterada(_))));
+        // Recortar el final cuadra, pero ya no contiene el último eslabón que vio el núcleo.
+        let recortado = format!("{}\n{}\n{}\n", l[0], l[1], l[2]);
+        let c = comprobar(&recortado, &g.llave).unwrap();
+        assert!(!c.contiene(g.n, &g.h));
+        // Línea a medias al final (apagón): se ignora.
+        assert!(comprobar(&format!("{txt}{{\"n\":5,\"ev\""), &g.llave).is_ok());
+        // Historial de antes (sin firmas).
+        assert_eq!(comprobar("{\"serie\":\"abc\"}\n{\"id\":1}\n", &g.llave).unwrap_err(), Rota::SinFirma);
+        assert_eq!(comprobar("", &g.llave).unwrap_err(), Rota::SinFirma);
+        // Cabecera falsa que «empieza» en el último eslabón (para borrar todo lo anterior): sin la llave no cuadra.
+        let o = json!({ "serie": "abc", "base_n": g.n, "base_h": g.h, "recientes": [] }).to_string();
+        let falsa = format!("{},\"h\":\"{}\"}}\n", &o[..o.len() - 1], "0".repeat(64));
+        assert!(matches!(comprobar(&falsa, &g.llave), Err(Rota::Alterada(_))));
+        // Compactar: la cabecera nueva empieza en la cabeza y recuerda los eslabones de antes.
+        let (bn, bh) = (g.n, g.h.clone());
+        let mut nuevo = format!("{}\n", cabecera(&g, bn, &bh));
+        nuevo.push_str(&eslabon(&mut g, &json!({ "id": 4, "seq": 5 })));
+        nuevo.push('\n');
+        let c = comprobar(&nuevo, &g.llave).unwrap();
+        assert!(c.contiene(bn, &bh) && c.contiene(n2, &h2) && c.contiene(g.n, &g.h));
+        assert_eq!(c.eslabones[0].0, bn + 1);
+    }
 
     #[test]
     fn diario() {

@@ -140,12 +140,14 @@ const marcar = (w, sel) => { const e = w.document.querySelector(sel); e.checked 
     const tarj = (n) => [...d.querySelectorAll('.ch-tarj')].find((x) => x.querySelector('b').textContent === n);
     await hasta(() => tarj('Casa') && tarj('Pruebas del eco'), 'el administrador ve todas las salas');
     ok(/lucia/.test(tarj('Pruebas del eco').querySelector('.ch-tarj-ags').textContent), 'chip con el miembro de la sala');
-    tarj('Casa').querySelector('[data-panel="editar"]').click();
+    tarj('Casa').querySelector('.ch-mas').click();
+    await hasta(() => d.querySelector('.ch-menu [data-panel="editar"]'), 'menú de la sala');
+    d.querySelector('.ch-menu [data-panel="editar"]').click();
     await hasta(() => d.querySelector('[data-ch-miembros]'), 'Editar sala: lista de miembros');
     const casillas = [...d.querySelectorAll('[data-ch-miembros] input[type=checkbox]')];
     ok(casillas.length === 1 && /lucia/.test(casillas[0].closest('label').textContent) && !casillas[0].checked, 'solo usuarios con rol miembro (lucia), sin marcar');
     casillas[0].checked = true;
-    clic(w, '.ch-tarj [data-ch-form="editar"] button[type=submit]');
+    clic(w, '.bk-capa [data-ch-form="editar"] button[type=submit]');
     await hasta(() => /Sala guardada/.test(texto(w, '#aviso')) && /lucia/.test(tarj('Casa').querySelector('.ch-tarj-ags').textContent), 'lucia añadida a Casa');
     await ir(w, 'ajustes');
     await hasta(() => d.querySelectorAll('.us-fila').length === 4, 'lista con los 4 usuarios');

@@ -414,6 +414,16 @@ async function turno(s, agente) {
       paso('Eco: pedir comandos SSH');
       const t = await APR.pedirSsh(a, s, ult.slice(5));
       r = { texto: t, pasos: ['Eco: pedir comandos SSH'], coste_usd: 0, error: false };
+    } else if (/^!tareas/.test(ult)) {
+      // Lista de tareas del agente (ene-2027): tres actualizaciones, despacio para poder capturarla.
+      const l = ['Leer la ficha del proyecto', 'Revisar los registros del servidor', 'Arreglar la configuración', 'Probar que arranca'];
+      const lista = (n) => l.map((t, i) => ({ texto: i === n ? t.replace(/^(\w+)r /, '$1ndo ').replace('Leendo', 'Leyendo').replace('Probando', 'Probando') : t, estado: i < n ? 'hecha' : i === n ? 'haciendo' : 'pendiente' }));
+      for (let n = 0; n < 3; n++) {
+        emitir(s.id, 'proceso', { agente: a.id, tareas: lista(n) });
+        paso(['Read: memoria/proyectos/web.md', 'Bash: journalctl -u web -n 50', 'Edit: /etc/web/config.toml'][n]);
+        await espera(Number(process.env.ECO_TAREAS_MS || 1500));
+      }
+      r = { texto: 'Eco: listo con las tareas', pasos: ['Lista de tareas: 2 de 4 hechas'], coste_usd: 0, error: false };
     } else {
       await espera(500);
       paso('Eco: repetir el mensaje');
@@ -1311,7 +1321,7 @@ async function api(req, res, ruta) {
         if (!x) return error(res, 404, 'Ese archivo no existe');
         if (!admin && x.subio !== yo.id && !CH.msgs.some((y) => y.adjuntos.includes(id) && mia(salaDe(y.sala) || {}))) return error(res, 403, 'No tienes acceso a esta sala: pídeselo a un administrador');
         if (!x.datos) return error(res, 404, 'Falta el archivo (¿no se importó todavía?)');
-        const linea = x.tipo.startsWith('image/') && x.tipo !== 'image/svg+xml';
+        const linea = (x.tipo.startsWith('image/') && x.tipo !== 'image/svg+xml') || x.tipo.startsWith('video/') || x.tipo.startsWith('audio/');
         res.writeHead(200, { 'Content-Type': linea ? x.tipo : 'application/octet-stream', 'Content-Length': x.datos.length, 'X-Content-Type-Options': 'nosniff',
           'Content-Disposition': `${linea ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(x.nombre)}` });
         return res.end(x.datos);
@@ -1428,7 +1438,9 @@ async function api(req, res, ruta) {
 }
 
 // ---- Archivos de web/ ----
-const TIPOS = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.woff2': 'font/woff2' };
+const TIPOS = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.woff2': 'font/woff2', '.mjs': 'text/javascript; charset=utf-8' };
+// La misma política que web.rs (sin ws/frames de apps), para que las pruebas vean lo que bloquearía el navegador.
+const CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' blob:; frame-src 'self'; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 function estatico(req, res, ruta) {
   if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405); return res.end(); }
   let rel;
@@ -1437,7 +1449,7 @@ function estatico(req, res, ruta) {
     const html = fs.readFileSync(path.join(WEB, 'index.html'), 'utf8')
       .replace('<title>Crewdeck</title>', '<title>Crewdeck Chat</title>\n<link rel="manifest" href="/chat.webmanifest">\n<meta name="theme-color" content="#262624">\n<link rel="icon" href="/iconos/chat.svg" type="image/svg+xml">\n<link rel="apple-touch-icon" href="/iconos/chat-192.png">')
       .split('href="estilo.css').join('href="/estilo.css').split('src="app.js').join('src="/app.js').replace('Cargando Crewdeck…', 'Cargando Crewdeck Chat…');
-    res.writeHead(200, { 'Content-Type': TIPOS['.html'], 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff' });
+    res.writeHead(200, { 'Content-Type': TIPOS['.html'], 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': CSP });
     return res.end(req.method === 'HEAD' ? undefined : html);
   }
   if (rel.endsWith('/')) rel += 'index.html';
@@ -1445,7 +1457,8 @@ function estatico(req, res, ruta) {
   if (archivo !== WEB && !archivo.startsWith(WEB + path.sep)) { res.writeHead(403); return res.end(); }
   fs.stat(archivo, (e, st) => {
     if (e || !st.isFile()) { res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('No encontrado'); }
-    res.writeHead(200, { 'Content-Type': TIPOS[path.extname(archivo)] || 'application/octet-stream', 'Content-Length': st.size, 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff' });
+    res.writeHead(200, { 'Content-Type': TIPOS[path.extname(archivo)] || 'application/octet-stream', 'Content-Length': st.size, 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff',
+      ...(path.extname(archivo) === '.html' ? { 'Content-Security-Policy': CSP } : {}) });
     if (req.method === 'HEAD') return res.end();
     fs.createReadStream(archivo).pipe(res);
   });

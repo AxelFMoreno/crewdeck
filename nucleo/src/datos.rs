@@ -118,6 +118,7 @@ impl Datos {
         crate::docker_agentes::crear_tablas(&con)?;
         crate::apps_agentes::crear_tablas(&con)?;
         crate::codigo::crear_tablas(&con)?;
+        crate::etiquetas::crear_tablas(&con)?;
     crate::tienda_equipos::crear_tablas(&con)?;
         // Migraciones sencillas: columnas añadidas después (se ignora si ya existen).
         for m in [
@@ -133,6 +134,8 @@ impl Datos {
             "ALTER TABLE agentes ADD COLUMN al_tope TEXT NOT NULL DEFAULT 'pausar'",
             "ALTER TABLE agentes ADD COLUMN tokens INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE turnos ADD COLUMN tokens INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE turnos ADD COLUMN sala INTEGER",
+            "ALTER TABLE turnos ADD COLUMN modelo TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE smb_compartidas ADD COLUMN uso TEXT NOT NULL DEFAULT 'normal'",
             "ALTER TABLE smb_compartidas ADD COLUMN max_gb INTEGER",
             "ALTER TABLE smb_compartidas ADD COLUMN aviso_dias INTEGER NOT NULL DEFAULT 7",
@@ -373,12 +376,13 @@ impl Datos {
     }
 
     /// Anota un turno. Los que fallan (p. ej. cuenta sin vincular) quedan registrados pero no cuentan para los topes.
-    pub fn anotar_respuesta(&self, id: i64, coste: f64, duracion_ms: u64, error: bool, tokens: u64) {
+    /// `sala` y `modelo` (el elegido, vacío = el de siempre) son para el resumen semanal de la bitácora.
+    pub fn anotar_respuesta(&self, id: i64, coste: f64, duracion_ms: u64, error: bool, tokens: u64, sala: Option<i64>, modelo: &str) {
         let c = self.c();
         let tokens = tokens.min(i64::MAX as u64) as i64;
         let _ = c.execute(
-            "INSERT INTO turnos(agente,momento,coste_usd,duracion_ms,error,tokens) VALUES(?1,?2,?3,?4,?5,?6)",
-            params![id, ahora(), coste, duracion_ms as i64, error, tokens],
+            "INSERT INTO turnos(agente,momento,coste_usd,duracion_ms,error,tokens,sala,modelo) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+            params![id, ahora(), coste, duracion_ms as i64, error, tokens, sala, modelo],
         );
         if !error {
             let _ = c.execute("UPDATE agentes SET ultima_respuesta=?2, preguntas=preguntas+1, coste_usd=coste_usd+?3, tokens=tokens+?4 WHERE id=?1", params![id, ahora(), coste, tokens]);

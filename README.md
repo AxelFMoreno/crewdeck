@@ -43,6 +43,8 @@ Talk to one or several agents in the same room. Type `@Claude` to address one; t
 
 - **Rooms per project**, each with its folder, rules, agents and repository.
 - **Attachments** (images, documents and 3D models with a viewer), and **live** replies while the agent works.
+- **Everything opens inside the room**: photos in a gallery with zoom, **GLB and STL models in 3D** right in the message, and a **document viewer** for PDF, Markdown, CSV (as a table), JSON, XML, code and HTML (shown isolated, nothing runs). No new tabs, no other apps.
+- **The agent's to-do list, live**: while an agent works you see its plan with a progress bar and what it is doing right now (Claude, Gemini and Codex).
 - **Long conversations without cuts, with steady usage**: when the conversation reaches its **context size**, it summarizes itself and the agent carries on. 150,000 tokens by default (100,000 or 200,000 to choose), so every step doesn't reread the whole history and token usage stays steady.
 - **Context size per agent or per room**: each agent has its own, and a room can set one for all its agents or a different one for each. The usage panel shows how full the conversation is. Codex works the same way, and for your local AI it is the model's memory (8k, 16k or 32k).
 - **Export** a room, a date range or a single message to Markdown, with its attachments.
@@ -67,6 +69,8 @@ For each agent and each machine you choose: **forbidden**, **ask** or **allowed*
 
 **"Approve 15 min" is narrow on purpose.** It only covers **that agent, that machine and that type of command**: if you approved restarting a service, during those 15 minutes the agent can't touch files, install packages or shut anything down. Power commands, commands Crewdeck doesn't recognize and **sensitive** ones (SSH keys, `cron`, systemd, `sudoers`, shell startup files) never open a window; the "files" window only covers **the folders** of what you approved; anything dangerous always asks again, and "forbidden" overrides everything.
 
+**Long commands, step by step.** A command chained with `&&`, `||`, `;` or `|` is shown split into its steps, each operator explained ("only if the previous step worked", "receives the previous step's output"…), together with the list of programs it runs, on the web and on Telegram.
+
 **If the command runs a script, you approve its contents.** The card shows the script and Crewdeck keeps its fingerprint: if it changes before running, it doesn't run. Scripts can't be approved from Telegram; they are reviewed on the web.
 
 ![Forbidden, ask or allowed, per agent and machine](diseno/readme/imagenes/crewdeck-permisos-468604c60.png)
@@ -79,7 +83,7 @@ Everything goes into a **history** with filters, the commands and their output:
 - **Its own container**: no privileges, no Docker access, and seeing only the folders you give it, read-only or read-write.
 - **Usage limits** per 5 hours, day, week and month. When it hits the cap it pauses on its own and tells you.
 - **Rules**, general and per agent, **Git repositories** (the agent commits and you decide when it's pushed) and a **shared memory** with a change history.
-- **Repositories wherever you want them**: only on this server, in your own Forgejo (created as private and connected automatically) or on any Git server such as GitHub, with a token that only Crewdeck sees.
+- **Repositories wherever you want them**: only on this server, in your own Forgejo (created as private and connected automatically) or on any Git server such as GitHub, with a token that only Crewdeck sees. The Repositories page also lists **everything in your Forgejo**, with a search box and a "Work here" button that brings a repository into Crewdeck for your agents.
 - **Test virtual machines**: let an agent use the machines you choose, or create its own to try something and delete them when it's done, always with your PIN.
 
 | Paused at its limit | The agent's folders |
@@ -95,7 +99,7 @@ With the **Test box** add-on, your agents open pages in an isolated Chromium: th
 
 ### 3D models, web search and multimedia
 Three more add-ons give your agents tools without opening anything up:
-- **3D modeling**: the agent writes the model as code, with [3dbuildllm](https://github.com/o-bin/3dbuildllm) for organic shapes or [Sculta](https://github.com/wrong-nebula/sculta) for parts in millimeters, and gets back a report, a picture and the GLB, STL and 3MF meshes. It fixes things until nothing fails, and can post the result in the room.
+- **3D modeling**: the agent writes the model as code, with [3dbuildllm](https://github.com/o-bin/3dbuildllm) for organic shapes, [Sculta](https://github.com/wrong-nebula/sculta) for parts in millimeters, or the CAD tools [OpenSCAD](https://openscad.org), [CadQuery](https://github.com/CadQuery/cadquery) and [build123d](https://github.com/gumyr/build123d) (these two also give a **STEP** file), and gets back a report, a two-view picture and the GLB, STL and 3MF meshes. A **print check** says the size, whether the mesh is closed, the volume and approximate grams, whether it fits a 180 mm bed and whether any wall is too thin. It fixes things until nothing fails, and can post the result in the room.
 - **Search engine**: its own [SearXNG](https://github.com/searxng/searxng), so agents search the web and get titles, addresses and summaries without being allowed out to every site.
 - **Multimedia**: remove backgrounds, convert and trim video and audio, and get text or images out of PDFs.
 
@@ -118,7 +122,14 @@ The state of everything at a glance: CPU, memory, disks, network, agents, apps a
 ![Crewdeck home](diseno/readme/imagenes/crewdeck-inicio-versiones-pc-4685923a7.png)
 
 ### Docker and compose projects
-Containers grouped by project, with resource use, **live logs** and a **terminal** in the browser. Compose projects with versions and **update with rollback** if the new version fails. Also images, volumes and networks, with cleanup of what's unused, and the same on your **other machines**. Important containers (your agents', for example) are visible but can't be stopped by mistake.
+Containers grouped by project, with resource use, **live logs** and a **terminal** in the browser. Compose projects with versions and **update with rollback** if the new version fails. Also images, volumes and networks, with cleanup of what's unused, and the same on your **other machines**. Important containers (your agents', for example) are visible but can't be stopped by mistake. Containers on the host network show the ports they really listen on, with a link to open them.
+
+### Supervised Docker, for apps that run Docker
+Some apps start containers of their own: a build server, a CI runner, an emulator manager. Instead of handing them the real Docker socket (which amounts to root on the machine), turn on **Supervised Docker** in the compose project, with your password and the gatekeeper code:
+- The project's containers that mount `/var/run/docker.sock` get **their own Docker** instead. It only sees and manages **that project's** containers, volumes and networks; everything else on the server doesn't exist for it.
+- It follows the gatekeeper's rules: folders only within the ones the project already mounts (read-only stays read-only), no images used by other apps can be replaced, no links to other containers, and Crewdeck's names are off limits.
+- Anything special it asks for (privileged mode, host network, a device) waits in the project page until you approve it with your password and the gatekeeper code.
+- "What it did recently" lists every action, including the ones it was refused, and why.
 
 ![Docker: containers by project](diseno/readme/imagenes/crewdeck-docker-lista-468594fca.png)
 
@@ -173,6 +184,7 @@ Create machines from an ISO (Ubuntu, Debian and Alpine are downloaded and verifi
 - **Windows 11** ready: UEFI with secure boot, TPM and the drivers on a second CD. You only bring your license.
 - **Snapshots** before trying something, to go back if it goes wrong, and **templates** to create identical machines in seconds.
 - **Two networks**: internet access only, or **on your home network**, with its own IP from the router, like any other machine.
+- **Bring the machines you already have**: import a `.qcow2`, `.img`, `.vmdk`, `.vdi` or `.vhdx` disk from another server or a backup. It is copied (the original isn't touched) and the machine is created with it.
 
 ![Virtual machines](diseno/readme/imagenes/crewdeck-vms-119634a54.png)
 
@@ -194,11 +206,15 @@ Static IP, DNS, IPv6, **Wi-Fi**, hostname, **open ports** with the app using eac
 | ![Firewall on, with its rules](diseno/readme/imagenes/crewdeck-cortafuegos-468592201.png) | ![Wi-Fi connected](diseno/readme/imagenes/crewdeck-wifi-46861ba59.png) |
 
 ### Files, shared folders and clouds
-- A complete **file browser**, as a grid with thumbnails or as a list: drag and drop, large resumable uploads, previews for photos, video, audio and PDF, a **text editor** with highlighting, compress and extract, a trash bin and "**Send to an agent**".
+- A complete **file browser**, for your folder, your disks and, for administrators, **any mounted disk** and the whole system (`/`, to look only), as a grid with thumbnails or as a list: drag and drop, large resumable uploads, previews for photos, video, audio and PDF, a **text editor** with highlighting, compress and extract, a trash bin and "**Send to an agent**".
+- **Find and organize**: search by name **across all your disks at once** (with an index that stays small in memory), **color tags** on files and folders, **compare two folders** side by side (only here, only there, different), **batch rename** with preview, and **undo/redo** for renames and moves.
+- **The shelf**: gather files from several folders and copy or move them all at once, with copies you can pause and resume.
+- **Photos by month**: photos and videos grouped by month and year, whole, without cropping. Previews use the same viewers as the Chat (photos with zoom, PDF, code, Markdown, CSV, 3D), and zip and tar archives can be looked into without extracting them.
 - **Share with a link**, with expiry, password and download limit, and a list to revoke them.
 - **Plug and go**: a USB disk is mounted when you plug it in and shows up in the file browser.
 - **Shared folders** over SMB and NFS, with their own users, for your computers and TVs.
-- **Clouds**: Google Drive, OneDrive, Dropbox, S3 and WebDAV inside the same file browser, to copy, migrate or back up, with a check at the end.
+- **Folders from your other machines**: connect an SMB or NFS share from your NAS or a PC and it shows up in the file browser and for your agents. The password is stored encrypted, and it can reconnect on its own at startup.
+- **Clouds**: Google Drive, OneDrive, Dropbox, S3 and WebDAV inside the same file browser, to copy, migrate or back up, with a check at the end. For heavy use of Google Drive you can use **your own OAuth client** from Google Cloud.
 - **DLNA**: your movies, music and photos on the TV and speakers, without installing anything on them.
 - **Search by meaning**: with your local AI, find "the October electricity bill" in files and notes, even if you don't remember the name.
 
@@ -300,7 +316,8 @@ That old phone in the drawer can be a watchdog, a rack monitor or one more machi
 ---
 
 ## Automate and deploy
-- **Scheduled tasks**: commands in containers or on other machines, or a message to your agents, at the time you choose, with history and an alert if they fail.
+- **Scheduled tasks**: commands in containers or on other machines, or a message to your agents, at the time you choose, with history and an alert if they fail. The server's own cron jobs and systemd timers show up there too, so nothing runs out of sight.
+- **Date and time**: time zone, automatic time (NTP) or set by hand, in Settings → System.
 - **Deployments by recipe**: from a repository to a machine with its `docker compose`, versioned in Git, **roll back** with one tap and a backup before touching production, in your maintenance window. Agents can deploy too, always with your approval.
 - **Forgejo with one button**: your repositories at home, with accounts and roles. Your agents' new repositories are created there automatically.
 - **Crewdeck Chat**: an installable app with just your rooms. You can publish the chat and keep the panel at home.
@@ -312,7 +329,7 @@ That old phone in the drawer can be a watchdog, a rack monitor or one more machi
 ---
 
 ## Notes and the household log
-**Notes** in Markdown with folders and tags, private or shared with the household. Agents save theirs when you ask them to ("save this for me"). The **log** records what happens on its own (agents, approvals, alerts, power, backups), and **global search** finds anything in chats, notes, the log and commands.
+**Notes** in Markdown with folders and tags, private or shared with the household, with **images** (paste or attach them, viewed in the photo viewer) and **import** from other note apps. Agents save theirs when you ask them to ("save this for me"). **Memory** uses the same design, with its to-dos grouped and collapsible. The **log** records what happens on its own (agents, approvals, alerts, power, backups) and every Monday leaves a **weekly summary of your agents** (replies, time, cost and models), and **global search** finds anything in chats, notes, the log and commands.
 
 | Notes | Log |
 |---|---|
@@ -368,7 +385,7 @@ No computer for the server yet? **Start with your phone.** Crewdeck runs inside 
 
 ### 2. Automatic photo and video backup
 Your photos and videos go to **your personal Crewdeck folder**, sorted by phone, year and month. No need for Google Photos or any outside cloud.
-- **Connects with a QR code**: in the panel, *My devices → Connect a phone*, and point the camera.
+- **Connects with a QR code**: in the panel, *My devices → Connect a phone*, and scan it **from the app itself** (or with the camera).
 - **Automatic**: it uploads new items as soon as you take a photo, and checks every hour just in case. You choose photos, videos or both, **Wi-Fi only** and **only while charging**.
 - **Nothing gets lost**: if the network drops halfway through a video, it resumes where it left off. Photos keep their **location** (EXIF) if you allow it.
 - **Free up space**: what is already safe in Crewdeck goes to the phone's trash, always with Android's confirmation. The app never deletes anything on its own.
@@ -433,7 +450,7 @@ SMB passwords, SSH keys, Git, Telegram and cloud tokens are kept by Crewdeck in 
 ### The helper and the Docker gatekeeper
 Crewdeck runs as **its own unprivileged user**: it has no sudo and isn't in the `docker` group (which on Linux amounts to being root). Whatever needs root is done by a small **helper** with a **closed list of actions**, which validates each request on its own and doesn't trust the panel.
 
-That helper is also the **Docker gatekeeper**: Crewdeck only talks to Docker through it. Listing, starting, stopping, viewing logs or opening a terminal go straight through; creating a container is reviewed first. Crewdeck's folder, the Docker socket and the configuration are never mounted, not even with permission. Anything special (privileged mode, graphics card, host network, folders outside the usual ones) asks for an administrator's password, which the helper checks itself, and is approved with its exact configuration: if an update changes it, it asks again. Folders are mounted through root-owned "anchors", so nobody can swap them for a link to somewhere else.
+That helper is also the **Docker gatekeeper**: Crewdeck only talks to Docker through it. Listing, starting, stopping, viewing logs or opening a terminal go straight through; creating a container is reviewed first. Crewdeck's folder, the real Docker socket and the configuration are never mounted, not even with permission (apps that need Docker get the project's own one, see Supervised Docker). Anything special (privileged mode, graphics card, host network, folders outside the usual ones) asks for an administrator's password, which the helper checks itself, and is approved with its exact configuration: if an update changes it, it asks again. Folders are mounted through root-owned "anchors", so nobody can swap them for a link to somewhere else.
 
 ### Store and apps
 - Store indexes are **signed**: the official one with a key pinned in Crewdeck, and third-party ones with the key you confirm when adding them. If the signature doesn't match or the key changes, it's blocked until an administrator reviews it.
@@ -483,6 +500,8 @@ On a Linux server, whoever has `sudo` owns everything. Hardened mode adds one mo
 - The helper watches from the Linux kernel (fanotify, the same thing antivirus software uses): before a Crewdeck file is opened, the system asks it, and if whoever is asking isn't Crewdeck, it says no. To know who Crewdeck is it doesn't trust names or users, which root can imitate: it checks with systemd and by the executable itself.
 - A second layer in the Linux kernel (BPF LSM) prevents **raw** reads of the data or vault disk (`dd`, `debugfs`…), `/dev/mem` and `/proc/kcore`, and reading the environment, memory or open files of Crewdeck's processes and its agents'. It needs a kernel with BPF LSM (Ubuntu 24.04 or later has it on); if it's missing, Crewdeck says so ("kernel layer: not available") and those two things aren't covered.
 - Crewdeck leaves no memory dumps if it crashes, and if someone freezes it, systemd detects it and alerts.
+- **A history nobody can quietly edit**: each entry of the guard's history is signed and chained to the previous one (HMAC-SHA256 with a key only root can read, protected by the guard itself). Editing, reordering or deleting a line breaks the chain, and Crewdeck keeps the last link it saw, so it also notices if the end was cut off.
+- **A quota for each agent in the vault**: the agents' linked accounts live in the vault, and each one has its own limit (8 MB by default, in Settings → Security). An agent that writes too much runs out of room on its own, and if it tries to escape its quota, it's put back and you get an alert.
 - **It warns you with a visible red message** on the web (and on Telegram and the phone) if someone tries to open its files, saying who, with which program and when; if someone uses `sudo`; if monitoring stops or the protection is turned off; and if the machine restarted without doing so from Crewdeck. The alert stays until an administrator reviews it.
 - It's turned on at install time (`--blindado`) or in Settings → Security. Emergency exit: `sudo crewdeck blindado desactivar`, with an administrator's password, and it alerts too. That password prevents an accident, not a determined root: what really gives it away is the alert.
 
@@ -651,6 +670,8 @@ Habla con uno o varios agentes en la misma sala. Escribe `@Claude` para dirigirt
 
 - **Salas por proyecto**, cada una con su carpeta, sus reglas, sus agentes y su repositorio.
 - **Adjuntos** (imágenes, documentos y modelos 3D con visor), y respuestas **en vivo** mientras el agente trabaja.
+- **Todo se abre dentro de la sala**: fotos en una galería con zoom, **modelos GLB y STL en 3D** en el mismo mensaje y un **visor de documentos** para PDF, Markdown, CSV (en tabla), JSON, XML, código y HTML (aislado, no se ejecuta nada). Sin abrir pestañas ni otras apps.
+- **La lista de tareas del agente, en vivo**: mientras un agente trabaja ves su plan con una barra de avance y lo que está haciendo en ese momento (Claude, Gemini y Codex).
 - **Conversaciones largas sin cortes y con consumo estable**: cuando la conversación llega a su **tamaño de contexto**, se resume sola y el agente sigue. Por defecto son 150 000 tokens (o 100 000 o 200 000, a elegir): así no se relee todo el historial en cada paso y el consumo de tokens se mantiene estable.
 - **Tamaño de contexto por agente o por sala**: cada agente tiene el suyo, y una sala puede poner uno para todos sus agentes o uno distinto para cada uno. El panel de consumo muestra cuánto lleva la conversación. Codex funciona igual, y en tu IA local es la memoria del modelo (8k, 16k o 32k).
 - **Exporta** una sala, un rango de fechas o un solo mensaje a Markdown, con sus adjuntos.
@@ -674,6 +695,8 @@ Cuando un agente necesita hacer algo en uno de tus equipos, llega una **tarjeta 
 Para cada agente y cada equipo eliges: **prohibido**, **pedir** o **permitido**.
 
 **«Aprobar 15 min» es estrecho a propósito.** Vale solo para **ese agente, ese equipo y ese tipo de orden**: si aprobaste reiniciar un servicio, en esos 15 minutos el agente no puede tocar archivos, instalar paquetes ni apagar nada. Las órdenes de energía, las que escriben en **discos** (`dd`, `mdadm`, `cryptsetup`, LVM…; las consultas como `smartctl -a` cuentan como «consultar»), las que Crewdeck no reconoce y las **sensibles** (llaves SSH, `cron`, systemd, `sudoers`, el arranque del shell) nunca abren ventana; la ventana de «archivos» vale solo **dentro de las carpetas** de lo que aprobaste; lo peligroso siempre vuelve a preguntar y «prohibido» manda sobre todo.
+
+**Órdenes largas, paso a paso.** Una orden encadenada con `&&`, `||`, `;` o `|` se muestra partida en sus pasos, con cada operador explicado («solo si el paso anterior salió bien», «recibe lo que escribe el paso anterior»…) y la lista de programas que ejecuta, en la web y en Telegram.
 
 **Si la orden ejecuta un script, apruebas su contenido.** La tarjeta muestra el script y Crewdeck guarda su huella: si cambia antes de ejecutarse, no se ejecuta. Por Telegram no se pueden aprobar scripts; se revisan en la web.
 
@@ -703,7 +726,7 @@ Con el complemento **Caja de pruebas**, tus agentes abren páginas en un Chromiu
 
 ### Modelos 3D, buscador y multimedia
 Tres complementos más dan herramientas a tus agentes sin abrirles nada:
-- **Modelado 3D**: el agente escribe el modelo en código, con [3dbuildllm](https://github.com/o-bin/3dbuildllm) para formas orgánicas o [Sculta](https://github.com/wrong-nebula/sculta) para piezas en milímetros, y recibe un informe, una imagen y las mallas GLB, STL y 3MF. Corrige hasta que no falle nada y puede publicar el resultado en la sala.
+- **Modelado 3D**: el agente escribe el modelo en código, con [3dbuildllm](https://github.com/o-bin/3dbuildllm) para formas orgánicas, [Sculta](https://github.com/wrong-nebula/sculta) para piezas en milímetros o las herramientas de CAD [OpenSCAD](https://openscad.org), [CadQuery](https://github.com/CadQuery/cadquery) y [build123d](https://github.com/gumyr/build123d) (estas dos dan además un archivo **STEP**), y recibe un informe, una imagen con dos vistas y las mallas GLB, STL y 3MF. Una **revisión para imprimir** dice las medidas, si la malla está cerrada, el volumen y los gramos aproximados, si cabe en una cama de 180 mm y si alguna pared es demasiado fina. Corrige hasta que no falle nada y puede publicar el resultado en la sala.
 - **Buscador**: un [SearXNG](https://github.com/searxng/searxng) propio, para que los agentes busquen en internet y reciban títulos, direcciones y resúmenes sin dejarlos salir a todos los sitios.
 - **Multimedia**: quitar fondos, convertir y recortar video y audio, y sacar el texto o las imágenes de un PDF.
 
@@ -781,6 +804,7 @@ Crea máquinas desde un ISO (Ubuntu, Debian y Alpine se descargan y se comprueba
 - **Windows 11** listo: UEFI con arranque seguro, TPM y los controladores en un segundo CD. Solo pones tu licencia.
 - **Instantáneas** antes de probar algo, para volver atrás si sale mal, y **plantillas** para crear máquinas iguales en segundos.
 - **Dos redes**: solo salida a internet, o **en tu red de casa**, con su propia IP del router, como un equipo más.
+- **Trae las máquinas que ya tienes**: importa un disco `.qcow2`, `.img`, `.vmdk`, `.vdi` o `.vhdx` de otro servidor o de un respaldo. Se copia (el original no se toca) y se crea la máquina con él.
 
 ![Máquinas virtuales](diseno/readme/imagenes/crewdeck-vms-119634a54.png)
 
@@ -802,11 +826,15 @@ IP fija, DNS, IPv6, **wifi**, nombre del equipo, **puertos abiertos** con la app
 | ![Cortafuegos activo con sus reglas](diseno/readme/imagenes/crewdeck-cortafuegos-468592201.png) | ![Wifi conectada](diseno/readme/imagenes/crewdeck-wifi-46861ba59.png) |
 
 ### Archivos, carpetas compartidas y nubes
-- Un **explorador de archivos** completo, en cuadrícula con miniaturas o en lista: arrastrar y soltar, subidas grandes que se reanudan, vista previa de fotos, video, audio y PDF, **editor de texto** con resaltado, comprimir y descomprimir, papelera y «**Enviar a un agente**».
+- Un **explorador de archivos** completo, para tu carpeta, tus discos y, para los administradores, **cualquier disco montado** y el sistema entero (`/`, solo para mirar), en cuadrícula con miniaturas o en lista: arrastrar y soltar, subidas grandes que se reanudan, vista previa de fotos, video, audio y PDF, **editor de texto** con resaltado, comprimir y descomprimir, papelera y «**Enviar a un agente**».
+- **Encontrar y ordenar**: busca por nombre **en todos tus discos a la vez** (con un índice que ocupa poca memoria), **etiquetas de color** en archivos y carpetas, **compara dos carpetas** lado a lado (solo aquí, solo allá, distintos), **renombra en lote** con vista previa, y **deshacer/rehacer** al renombrar y mover.
+- **El estante**: junta archivos de varias carpetas y cópialos o muévelos de una vez, con copias que se pausan y se reanudan.
+- **Fotos por meses**: fotos y videos agrupados por mes y año, enteras, sin recortar. La vista previa usa los mismos visores que el Chat (fotos con zoom, PDF, código, Markdown, CSV, 3D), y los zip y tar se ven por dentro sin descomprimirlos.
 - **Compartir con un enlace**, con caducidad, contraseña y límite de descargas, y una lista para revocarlos.
 - **Conectar y listo**: un disco USB se monta solo al conectarlo y aparece en el explorador.
 - **Carpetas compartidas** por SMB y NFS, con usuarios propios, para tus computadoras y televisores.
-- **Nubes**: Google Drive, OneDrive, Dropbox, S3 y WebDAV dentro del mismo explorador, para copiar, migrar o respaldar, con comprobación al terminar.
+- **Carpetas de tus otros equipos**: conecta una carpeta SMB o NFS de tu NAS o de una PC y aparece en el explorador y para tus agentes. La contraseña se guarda cifrada y puede volver a conectarse sola al arrancar.
+- **Nubes**: Google Drive, OneDrive, Dropbox, S3 y WebDAV dentro del mismo explorador, para copiar, migrar o respaldar, con comprobación al terminar. Para usar Google Drive en serio puedes poner **tu propio cliente OAuth** de Google Cloud.
 - **DLNA**: tus películas, música y fotos en la tele y las bocinas, sin instalar nada en ellas.
 - **Búsqueda por significado**: con tu IA local, encuentra «la factura de la luz de octubre» en archivos y notas, aunque no recuerdes el nombre.
 
@@ -908,7 +936,8 @@ Ese teléfono viejo del cajón puede ser vigilante, monitor del rack o un equipo
 ---
 
 ## Automatiza y despliega
-- **Tareas programadas**: órdenes en contenedores u otros equipos, o un mensaje a tus agentes, a la hora que elijas, con historial y aviso si fallan.
+- **Tareas programadas**: órdenes en contenedores u otros equipos, o un mensaje a tus agentes, a la hora que elijas, con historial y aviso si fallan. Las tareas cron y los timers de systemd del propio servidor también aparecen ahí, para que nada corra a escondidas.
+- **Fecha y hora**: zona horaria, hora automática (NTP) o a mano, en Ajustes → Sistema.
 - **Despliegues por receta**: de un repositorio a un equipo con su `docker compose`, versión en Git, **volver atrás** con un toque y respaldo antes de tocar producción, en tu horario de mantenimiento. Los agentes también pueden desplegar, siempre con tu aprobación.
 - **Forgejo con un botón**: tus repositorios en casa, con cuentas y roles. Los repositorios nuevos de tus agentes se crean ahí solos.
 - **Crewdeck Chat**: una app instalable solo con tus salas. Puedes publicar el chat y dejar el panel en casa.
@@ -920,7 +949,7 @@ Ese teléfono viejo del cajón puede ser vigilante, monitor del rack o un equipo
 ---
 
 ## Notas y bitácora de la casa
-**Notas** en Markdown con carpetas y etiquetas, privadas o compartidas con la casa. Los agentes guardan las suyas cuando se lo pides («guárdame esto»). La **bitácora** apunta sola lo que pasa (agentes, aprobaciones, avisos, energía, respaldos), y la **búsqueda global** encuentra cualquier cosa en chats, notas, bitácora y comandos.
+**Notas** en Markdown con carpetas y etiquetas, privadas o compartidas con la casa, con **imágenes** (pegadas o adjuntas, con el visor de fotos) e **importación** desde otras apps de notas. Los agentes guardan las suyas cuando se lo pides («guárdame esto»). La **Memoria** usa el mismo diseño, con sus pendientes agrupados y plegables. La **bitácora** apunta sola lo que pasa (agentes, aprobaciones, avisos, energía, respaldos) y cada lunes deja un **resumen semanal de tus agentes** (respuestas, tiempo, costo y modelos), y la **búsqueda global** encuentra cualquier cosa en chats, notas, bitácora y comandos.
 
 | Notas | Bitácora |
 |---|---|
@@ -976,7 +1005,7 @@ Toda la web se adapta al celular y se instala como app.
 
 ### 2. Respaldo automático de fotos y videos
 Tus fotos y videos van a **tu carpeta personal de Crewdeck**, ordenados por teléfono, año y mes. No hace falta Google Fotos ni ninguna nube de fuera.
-- **Se conecta con un QR**: en el panel, *Mis dispositivos → Conectar un teléfono*, y apuntas la cámara.
+- **Se conecta con un QR**: en el panel, *Mis dispositivos → Conectar un teléfono*, y lo escaneas **desde la propia app** (o con la cámara).
 - **Automático**: sube lo nuevo en cuanto tomas una foto, y revisa cada hora por si acaso. Eliges si fotos, videos o ambos, **solo con wifi** y **solo mientras carga**.
 - **Nada se pierde**: si se corta la red a medio video, sigue desde donde se quedó. Las fotos conservan su **ubicación** (EXIF) si tú lo permites.
 - **Liberar espacio**: lo que ya está a salvo en Crewdeck pasa a la papelera del teléfono, siempre con la confirmación de Android. La app nunca borra nada por su cuenta.
@@ -1091,6 +1120,8 @@ En un servidor Linux, quien tiene `sudo` es dueño de todo. El modo blindado pon
 - El ayudante vigila desde el núcleo de Linux (fanotify, lo mismo que usan los antivirus): antes de abrir un archivo de Crewdeck, el sistema le pregunta, y si quien lo pide no es Crewdeck, lo niega. Para saber quién es Crewdeck no se fía de nombres ni de usuarios, que root puede imitar: lo comprueba con systemd y por el propio ejecutable.
 - Una segunda capa en el núcleo de Linux (BPF LSM) impide leer **en crudo** el disco de los datos o la bóveda (`dd`, `debugfs`…), `/dev/mem` y `/proc/kcore`, y leer el entorno, la memoria o los archivos abiertos de los procesos de Crewdeck y de sus agentes. Necesita un kernel con BPF LSM (Ubuntu 24.04 o posterior lo trae activo); si falta, Crewdeck lo indica («capa del kernel: no disponible») y estas dos cosas no quedan cubiertas.
 - Crewdeck no deja volcados de memoria si se cae, y si alguien lo congela, systemd lo detecta y avisa.
+- **Un historial que nadie puede retocar a escondidas**: cada entrada del historial del guardia va firmada y encadenada a la anterior (HMAC-SHA256 con una llave que solo lee root, protegida por el propio guardia). Editar, reordenar o borrar una línea rompe la cadena, y Crewdeck guarda el último eslabón que vio, así que también nota si recortaron el final.
+- **Una cuota para cada agente en la bóveda**: las cuentas vinculadas de los agentes viven en la bóveda, y cada una tiene su límite (8 MB por defecto, en Ajustes → Seguridad). Un agente que escriba de más se queda sin sitio él solo, y si intenta saltarse su cuota, se le vuelve a poner y te llega un aviso.
 - **Te avisa con un mensaje rojo visible** en la web (y por Telegram y en el teléfono) si alguien intenta abrir sus archivos, diciendo quién, con qué programa y a qué hora; si alguien usa `sudo`; si se detiene la vigilancia o se apaga la protección; y si el equipo se reinició sin hacerlo desde Crewdeck. El aviso se queda hasta que un administrador lo revisa.
 - Se activa al instalar (`--blindado`) o en Ajustes → Seguridad. Salida de emergencia: `sudo crewdeck blindado desactivar`, con la contraseña de un administrador, y también avisa. Esa contraseña evita un descuido, no a un root decidido: lo que de verdad lo delata es el aviso.
 

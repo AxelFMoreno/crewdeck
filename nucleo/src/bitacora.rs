@@ -186,6 +186,100 @@ pub(crate) fn resumen(e: &Estado, dias: i64) -> String {
     s
 }
 
+/// «3 h 12 min», «45 min».
+fn duracion(ms: i64) -> String {
+    let m = (ms + 30_000) / 60_000;
+    match (m / 60, m % 60) {
+        (0, m) => format!("{m} min"),
+        (h, 0) => format!("{h} h"),
+        (h, m) => format!("{h} h {m} min"),
+    }
+}
+
+/// «1,2 M», «350 mil», «800».
+fn cantidad(n: i64) -> String {
+    if n >= 1_000_000 {
+        format!("{:.1} M", n as f64 / 1e6).replace('.', ",")
+    } else if n >= 1000 {
+        format!("{} mil", (n + 500) / 1000)
+    } else {
+        n.to_string()
+    }
+}
+
+/// Resumen de los agentes entre `desde` y `hasta` (idea de WaveMascot, ene-2027): turnos, tiempo trabajando, tokens,
+/// coste, hora pico, quién trabajó más, modelos y salas. None si no hubo turnos.
+pub(crate) fn resumen_agentes(c: &rusqlite::Connection, desde: i64, hasta: i64) -> Option<String> {
+    let total = |d: i64, h: i64| -> (i64, i64, i64, f64) {
+        c.query_row(
+            "SELECT COUNT(*), COALESCE(SUM(duracion_ms),0), COALESCE(SUM(tokens),0), COALESCE(SUM(coste_usd),0) FROM turnos WHERE momento>=?1 AND momento<?2 AND error=0",
+            [d, h],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap_or((0, 0, 0, 0.0))
+    };
+    let (n, ms, tokens, usd) = total(desde, hasta);
+    if n == 0 {
+        return None;
+    }
+    let lista = |sql: &str| -> Vec<(String, i64)> {
+        let Ok(mut st) = c.prepare(sql) else { return vec![] };
+        st.query_map([desde, hasta], |r| Ok((r.get(0)?, r.get(1)?))).map(|f| f.flatten().collect()).unwrap_or_default()
+    };
+    let junta = |l: &[(String, i64)]| l.iter().map(|(a, b)| format!("{a} ({b})")).collect::<Vec<_>>().join(", ");
+    let mut t = format!("Resumen semanal de los agentes: {n} turnos, {} trabajando, {} tokens", duracion(ms), cantidad(tokens));
+    if usd >= 0.01 {
+        t.push_str(&format!(", {usd:.2} USD").replace('.', ","));
+    }
+    let antes = total(desde - (hasta - desde), desde).0;
+    if antes > 0 {
+        let pc = ((n - antes) as f64 / antes as f64 * 100.0).round() as i64;
+        t.push_str(&match pc {
+            0 => " (igual que la semana anterior)".to_string(),
+            p if p > 0 => format!(" (+{p} % que la semana anterior)"),
+            p => format!(" ({p} % que la semana anterior)"),
+        });
+    }
+    t.push('.');
+    if let Some((h, _)) = lista("SELECT CAST(strftime('%H',momento,'unixepoch','localtime') AS INTEGER) || '', COUNT(*) FROM turnos WHERE momento>=?1 AND momento<?2 AND error=0 GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 1").first() {
+        t.push_str(&format!(" Hora pico: {h}:00."));
+    }
+    let ags = lista("SELECT a.nombre, COUNT(*) FROM turnos t JOIN agentes a ON a.id=t.agente WHERE t.momento>=?1 AND t.momento<?2 AND t.error=0 GROUP BY a.id ORDER BY 2 DESC, 1 LIMIT 4");
+    if !ags.is_empty() {
+        t.push_str(&format!(" Agentes: {}.", junta(&ags)));
+    }
+    let mods = lista("SELECT CASE WHEN t.modelo<>'' THEN t.modelo ELSE a.tipo END, COUNT(*) FROM turnos t JOIN agentes a ON a.id=t.agente WHERE t.momento>=?1 AND t.momento<?2 AND t.error=0 GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 3");
+    if !mods.is_empty() {
+        t.push_str(&format!(" Modelos: {}.", junta(&mods)));
+    }
+    let salas = lista("SELECT s.nombre, COUNT(*) FROM turnos t JOIN salas s ON s.id=t.sala WHERE t.momento>=?1 AND t.momento<?2 AND t.error=0 GROUP BY s.id ORDER BY 2 DESC, 1 LIMIT 4");
+    if !salas.is_empty() {
+        t.push_str(&format!(" Salas: {}.", junta(&salas)));
+    }
+    Some(t)
+}
+
+/// Los lunes a las 8 (hora del servidor), una entrada con el resumen de la semana de los agentes.
+fn resumen_semanal(e: &Estado) {
+    let c = e.0.datos.c();
+    let Ok((hoy, hora, dia, inicio)) = c.query_row(
+        "SELECT date('now','localtime'), CAST(strftime('%H','now','localtime') AS INTEGER), CAST(strftime('%w','now','localtime') AS INTEGER),
+                CAST(strftime('%s','now','localtime','start of day','utc') AS INTEGER)",
+        [],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?)),
+    ) else {
+        return;
+    };
+    if dia != 1 || hora < 8 || e.0.datos.ajuste("bitacora_agentes_semana").as_deref() == Some(hoy.as_str()) {
+        return;
+    }
+    drop(c);
+    let _ = e.0.datos.poner_ajuste("bitacora_agentes_semana", &hoy);
+    if let Some(t) = resumen_agentes(&e.0.datos.c(), inicio - 7 * 86400, inicio) {
+        anotar(e, "agente", &t, json!({ "ruta": "agentes" }));
+    }
+}
+
 /// Cada minuto: borra lo de más de un año y, a la hora elegida, manda el resumen (una vez por día o por semana).
 pub fn al_arrancar(e: Estado) {
     anotar(&e, "sistema", &format!("Crewdeck arrancó (versión {})", env!("CARGO_PKG_VERSION")), Value::Null);
@@ -193,6 +287,7 @@ pub fn al_arrancar(e: Estado) {
         loop {
             tokio::time::sleep(Duration::from_secs(60)).await;
             let _ = e.0.datos.c().execute("DELETE FROM bitacora WHERE momento<?1", [crate::datos::ahora() - GUARDAR_DIAS * 86400]);
+            resumen_semanal(&e);
             let cfg = config(&e);
             let frecuencia = cfg["frecuencia"].as_str().unwrap_or("no").to_string();
             if frecuencia == "no" {
@@ -221,6 +316,28 @@ pub fn al_arrancar(e: Estado) {
 
 #[cfg(test)]
 mod pruebas {
+    #[test]
+    fn resumen_de_los_agentes() {
+        let c = rusqlite::Connection::open_in_memory().unwrap();
+        c.execute_batch(
+            "CREATE TABLE agentes (id INTEGER PRIMARY KEY, nombre TEXT, tipo TEXT);
+             CREATE TABLE salas (id INTEGER PRIMARY KEY, nombre TEXT);
+             CREATE TABLE turnos (id INTEGER PRIMARY KEY, agente INTEGER, momento INTEGER, coste_usd REAL, duracion_ms INTEGER, error INTEGER, tokens INTEGER, sala INTEGER, modelo TEXT NOT NULL DEFAULT '');
+             INSERT INTO agentes VALUES (1,'Claude','claude'),(2,'Gemini','gemini');
+             INSERT INTO salas VALUES (1,'Crewdeck'),(2,'Casa');
+             INSERT INTO turnos(agente,momento,coste_usd,duracion_ms,error,tokens,sala,modelo) VALUES
+               (1,1000,0.5,3600000,0,800000,1,'opus'),(1,1100,0.25,600000,0,300000,1,'opus'),(2,1200,0,1200000,0,150000,2,''),
+               (2,1300,0,5000,1,0,2,''),(1,100,0,1000,0,10,NULL,'');",
+        )
+        .unwrap();
+        assert!(super::resumen_agentes(&c, 5000, 6000).is_none());
+        let t = super::resumen_agentes(&c, 900, 1900).unwrap();
+        assert!(t.starts_with("Resumen semanal de los agentes: 3 turnos, 1 h 30 min trabajando, 1,2 M tokens, 0,75 USD (+200 % que la semana anterior)."), "{t}");
+        assert!(t.contains("Agentes: Claude (2), Gemini (1).") && t.contains("Modelos: opus (2), gemini (1).") && t.contains("Salas: Crewdeck (2), Casa (1).") && t.contains("Hora pico: "), "{t}");
+        assert!(t.chars().count() <= 500);
+        assert_eq!((super::duracion(45 * 60_000), super::cantidad(350_400), super::cantidad(800)), ("45 min".into(), "350 mil".into(), "800".into()));
+    }
+
     #[test]
     fn dias() {
         assert!(super::dia_valido("2026-12-17"));

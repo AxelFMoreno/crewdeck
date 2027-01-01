@@ -105,7 +105,7 @@ async function entrar(w, usuario, clave = 'prueba1234') {
 const ir = async (w, k) => { w.location.hash = '#/' + k; await espera(150); };
 const marcar = (w, sel) => { const e = w.document.querySelector(sel); e.checked = true; e.dispatchEvent(new w.Event('change', { bubbles: true })); };
 const elegir = (w, sel, v) => { const e = w.document.querySelector(sel); e.value = v; e.dispatchEvent(new w.Event('change', { bubbles: true })); };
-const items = (w) => [...w.document.querySelectorAll('#nt-lista .nt-item')].map((b) => b.querySelector('b').textContent);
+const items = (w) => [...w.document.querySelectorAll('#nt-lista .nt-item')].map((b) => b.querySelector('.nt-it-t').textContent);
 const doc = (w) => texto(w, '#nt-doc');
 async function apiComo(base, usuario) {
   const r = await fetch(base + '/api/sesion', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ usuario, contrasena: 'prueba1234' }) });
@@ -137,29 +137,35 @@ const diaMenos = (n) => { const d = new Date(); d.setHours(12); d.setDate(d.getD
     await ir(w, 'notas');
     await hasta(() => items(w).length === 4, 'lista: 4 notas visibles (3 suyas o compartidas + la compartida de lucia)');
     ok(!items(w).includes('Lista del súper de Lucía'), 'no ve la nota privada de lucia');
-    ok(d.querySelector('.nt-modos a[aria-current="page"]').textContent.includes('Notas'), 'pestaña Notas activa');
-    ok(/Elige una nota/.test(doc(w)), 'sin nota abierta: aviso vacío');
+    ok(!d.querySelector('.nt-modos'), 'sin pestañas Notas/Bitácora (la bitácora está en Seguridad → Historial)');
+    ok(/Tus notas/.test(doc(w)) && d.querySelector('.nt-bienv .nt-logo'), 'sin nota abierta: bienvenida como en la app');
+    ok(d.querySelector('.nt-nueva') && /Nueva nota/.test(texto(w, '.nt-nueva')), 'botón flotante «Nueva nota»');
     const agente = [...d.querySelectorAll('.nt-item')].find((b) => /reinicié Mooi/.test(b.textContent));
-    ok(agente.classList.contains('de-agente') && agente.querySelector('use').getAttribute('href').includes('i-agentes'), 'la nota de Uno lleva el icono de agentes');
-    ok(/de Uno/.test(agente.textContent), 'la lista dice «de Uno»');
-    const carpetas = [...d.querySelectorAll('[data-nt-carpeta]')].map((b) => b.dataset.ntCarpeta);
-    ok(['', 'Casa', 'Casa/Red', 'Proyectos', 'Proyectos/Mooi'].every((x) => carpetas.includes(x)), 'árbol de carpetas con las intermedias (Proyectos)');
-    ok(d.querySelector('[data-nt-carpeta="Casa/Red"]').closest('ul').parentElement.querySelector(':scope > [data-nt-carpeta="Casa"]'), 'Casa/Red cuelga de Casa');
-    ok(d.querySelectorAll('[data-nt-etiqueta]').length === 5, '5 etiquetas como filtro');
+    ok(agente.querySelector('.nt-it-a use').getAttribute('href').includes('i-agentes') && /Uno/.test(agente.querySelector('.nt-it-a').textContent), 'la nota de Uno lleva el icono de agentes y su nombre');
+    ok(agente.querySelector('.nt-it-c') && agente.querySelector('.nt-it-x'), 'cada nota: carpeta en color, fecha y resumen');
+    const carpetas = [...d.querySelectorAll('.nt-chip[data-nt-carpeta]')].map((b) => b.dataset.ntCarpeta);
+    ok(['', 'Casa', 'Casa/Red', 'Proyectos', 'Proyectos/Mooi'].every((x) => carpetas.includes(x)), 'carpetas como fichas, con las intermedias (Proyectos)');
+    ok(/Todas\s*4/.test(texto(w, '[data-nt-carpeta=""]')) && /Casa\s*3/.test(texto(w, '[data-nt-carpeta="Casa"]')), 'cada ficha con su cuenta (Casa incluye Casa/Red)');
+    ok(!d.querySelector('#nt-chips [data-nt-etiqueta]'), 'las etiquetas ya no llenan la lista: se tocan en la nota');
 
     console.log('Filtros');
     clic(w, '[data-nt-carpeta="Casa"]');
     await hasta(() => items(w).length === 3 && d.querySelector('[data-nt-carpeta="Casa"]').getAttribute('aria-pressed') === 'true', 'carpeta Casa: 3 (incluye Casa/Red)');
-    clic(w, '[data-nt-etiqueta="red"]');
-    await hasta(() => items(w).length === 1 && items(w)[0] === 'Puertos abiertos del router', 'Casa + etiqueta red: 1');
-    clic(w, '[data-nt-etiqueta="red"]');
-    await hasta(() => items(w).length === 3, 'otra vez la etiqueta: se quita');
+    clic(w, '[data-nt-abrir="2"]');
+    await hasta(() => d.querySelector('.nt-info [data-nt-etiqueta="red"]'), 'la nota muestra sus etiquetas (#red)');
+    clic(w, '.nt-info [data-nt-etiqueta="red"]');
+    await hasta(() => items(w).length === 1 && items(w)[0] === 'Puertos abiertos del router' && d.querySelector('.nt-chip-etq'), 'tocar #red: Casa + etiqueta red = 1, con la ficha «#red»');
+    clic(w, '.nt-chip-etq');
+    await hasta(() => items(w).length === 3 && !d.querySelector('.nt-chip-etq'), 'tocar la ficha quita la etiqueta');
     clic(w, '[data-nt-carpeta=""]');
     await hasta(() => items(w).length === 4, 'Todas: 4');
     escribir(w, '#nt-q', 'docker compose');
     await hasta(() => items(w).length === 1 && /Mooi/.test(items(w)[0]), 'buscar «docker compose» (en el texto): 1');
+    ok(/docker/i.test(texto(w, '.nt-it-x mark')), 'lo buscado sale resaltado en el fragmento');
+    escribir(w, '#nt-q', 'COMO REINICIE');
+    await hasta(() => items(w).length === 1 && /Mooi/.test(items(w)[0]) && d.querySelector('.nt-it-t mark'), 'sin acentos ni mayúsculas: «COMO REINICIE» encuentra «Cómo reinicié» y lo resalta');
     escribir(w, '#nt-q', 'zzz-nada');
-    await hasta(() => /Nada por aquí/.test(texto(w, '#nt-lista')), 'sin resultados: aviso y «Quitar filtros»');
+    await hasta(() => /No hay notas que coincidan/.test(texto(w, '#nt-lista')), 'sin resultados: aviso y «Quitar filtros»');
     clic(w, '[data-nt="limpiar"]');
     await hasta(() => items(w).length === 4 && d.querySelector('#nt-q').value === '', 'Quitar filtros: vuelve todo');
 
@@ -167,7 +173,8 @@ const diaMenos = (n) => { const d = new Date(); d.setHours(12); d.setDate(d.getD
     clic(w, `[data-nt-abrir="3"]`);
     await hasta(() => /Cómo reinicié Mooi/.test(texto(w, '#nt-doc h2')), 'abre la nota de Uno');
     ok(w.location.hash === '#/notas/3', 'el enlace queda en #/notas/3');
-    ok(/Guardada por Uno/.test(texto(w, '.nt-agente')), 'marca «Guardada por Uno» con icono');
+    ok(/Uno/.test(texto(w, '.nt-agente')) && d.querySelector('.nt-agente use[href="#i-agentes"]'), 'marca la nota de Uno con icono');
+    ok(/Proyectos\/Mooi/.test(texto(w, '.nt-barra small')) && /Actualizada/.test(texto(w, '.nt-info')), 'barra con carpeta y título; «Actualizada …»');
     await espera(200);
     ok(w.__xss === undefined, 'el onerror del texto no se ejecutó');
     ok(!d.querySelector('#nt-doc .md script, #nt-doc .md img'), 'sin <script> ni <img> en el DOM');
@@ -179,22 +186,23 @@ const diaMenos = (n) => { const d = new Date(); d.setHours(12); d.setDate(d.getD
     clic(w, '[data-nt-abrir="2"]');
     await hasta(() => /Puertos abiertos/.test(texto(w, '#nt-doc h2')), 'abre «Puertos abiertos del router»');
     ok(d.querySelector('#nt-doc .md table') && d.querySelector('#nt-doc .md blockquote'), 'tabla y cita en Markdown');
-    ok(/Compartida con la casa/.test(doc(w)), 'chip «Compartida con la casa»');
+    ok(/Compartida/.test(texto(w, '.nt-priv')), 'marca «Compartida»');
 
     console.log('Compartir');
     clic(w, '[data-nt-abrir="1"]');
     await hasta(() => /Contraseñas no/.test(texto(w, '#nt-doc h2')), 'abre la privada');
-    ok(/Privada/.test(doc(w)) && /Compartir con la casa/.test(texto(w, '[data-nt="compartir"]')), 'privada con botón «Compartir con la casa»');
+    const lbl = () => d.querySelector('[data-nt="compartir"]').getAttribute('aria-label');
+    ok(/Privada/.test(texto(w, '.nt-priv')) && /Compartir con la casa/.test(lbl()), 'privada con botón «Compartir con la casa»');
     clic(w, '[data-nt="compartir"]');
-    await hasta(() => /Compartida con la casa/.test(doc(w)) && /Dejar de compartir/.test(texto(w, '[data-nt="compartir"]')), 'compartida al momento');
+    await hasta(() => /Compartida/.test(texto(w, '.nt-priv')) && /Dejar de compartir/.test(lbl()), 'compartida al momento');
     ok((await apiLucia('GET', '/api/notas/1')).estado === 200, 'lucia ya la ve');
     w.__confirmar = false;
     clic(w, '[data-nt="compartir"]');
     await espera(250);
-    ok(/Compartida con la casa/.test(doc(w)), 'dejar de compartir: si cancela, no cambia');
+    ok(/Compartida/.test(texto(w, '.nt-priv')), 'dejar de compartir: si cancela, no cambia');
     w.__confirmar = undefined;
     clic(w, '[data-nt="compartir"]');
-    await hasta(() => /Privada/.test(doc(w)), 'dejar de compartir: vuelve a privada');
+    await hasta(() => /Privada/.test(texto(w, '.nt-priv')), 'dejar de compartir: vuelve a privada');
     ok((await apiLucia('GET', '/api/notas/1')).estado === 404, 'lucia ya no la ve');
 
     console.log('Crear');
@@ -247,10 +255,10 @@ const diaMenos = (n) => { const d = new Date(); d.setHours(12); d.setDate(d.getD
     clic(w, '[data-nt="escribir"]');
     marcar(w, '#nt-ed [name=compartida]');
     d.querySelector('#nt-cuerpo').dispatchEvent(new w.KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true }));
-    await hasta(() => /Clave del wifi/.test(texto(w, '#nt-doc h2')), 'Ctrl+S: creada y abierta');
-    ok(/^#\/notas\/\d+$/.test(w.location.hash), 'hash con su id');
+    await hasta(() => /Clave del wifi/.test(texto(w, '#nt-doc h2')) && !d.querySelector('#nt-ed'), 'Ctrl+S: creada y abierta');
+    ok(/^#\/notas\/\d+$/.test(w.location.hash), 'hash con su id (' + w.location.hash + ')');
     await hasta(() => d.querySelector('[data-nt-carpeta="Casa/Wifi"]'), 'la lista ya se recargó');
-    ok(d.querySelector('#nt-exp-una').getAttribute('href') === '/api/notas/' + w.location.hash.split('/')[2] + '/exportar' && d.querySelector('#nt-exp-una').hasAttribute('download'), 'exportar la nota en .md');
+    ok(d.querySelector('.nt-barra [data-nt="exportar"]'), 'botón para compartir o descargar la nota (.md)');
     ok(!d.querySelector('#nt-exp').hidden && d.querySelector('#nt-exp').getAttribute('href') === '/api/notas/exportar' && /Exportar todas/.test(texto(w, '#nt-exp')), 'exportar todas (.zip)');
     clic(w, '[data-nt-carpeta="Casa/Wifi"]');
     await hasta(() => /carpeta=Casa%2FWifi/.test(d.querySelector('#nt-exp').getAttribute('href')), 'con una carpeta elegida, exporta solo esa');
@@ -258,9 +266,9 @@ const diaMenos = (n) => { const d = new Date(); d.setHours(12); d.setDate(d.getD
     clic(w, '[data-nt-carpeta=""]');
     await hasta(() => d.querySelector('#nt-exp').getAttribute('href') === '/api/notas/exportar', 'otra vez todas');
     ok(/Casa\/Wifi/.test(doc(w)) && /wifi/.test(doc(w)) && /invitados/.test(doc(w)), 'carpeta y etiquetas normalizadas');
-    ok(/Compartida con la casa/.test(doc(w)), 'creada ya compartida');
+    ok(/Compartida/.test(texto(w, '.nt-priv')), 'creada ya compartida');
     await hasta(() => items(w).includes('Clave del wifi de invitados'), 'aparece en la lista');
-    ok(d.querySelector('[data-nt-carpeta="Casa/Wifi"]'), 'la carpeta nueva sale en el árbol');
+    ok(d.querySelector('[data-nt-carpeta="Casa/Wifi"]'), 'la carpeta nueva sale entre las fichas');
     const idNueva = Number(w.location.hash.split('/').pop());
 
     console.log('Editar');
@@ -280,7 +288,7 @@ const diaMenos = (n) => { const d = new Date(); d.setHours(12); d.setDate(d.getD
     await hasta(() => d.querySelector('#nt-ed'), 'editar otra vez');
     escribir(w, '#nt-ed [name=titulo]', 'Wifi de invitados');
     d.querySelector('#nt-ed').dispatchEvent(new w.Event('submit', { bubbles: true, cancelable: true }));
-    await hasta(() => texto(w, '#nt-doc h2') === 'Wifi de invitados', 'guardado');
+    await hasta(() => texto(w, '#nt-doc h2') === 'Wifi de invitados' && !d.querySelector('#nt-ed'), 'guardado');
     await hasta(() => items(w).includes('Wifi de invitados'), 'la lista se actualiza');
 
     console.log('Borrar');
@@ -290,14 +298,14 @@ const diaMenos = (n) => { const d = new Date(); d.setHours(12); d.setDate(d.getD
     ok(items(w).includes('Wifi de invitados'), 'borrar: si cancela, sigue');
     w.__confirmar = undefined;
     clic(w, '[data-nt="borrar"]');
-    await hasta(() => !items(w).includes('Wifi de invitados') && /Elige una nota/.test(doc(w)), 'borrada: fuera de la lista');
+    await hasta(() => !items(w).includes('Wifi de invitados') && /Tus notas/.test(doc(w)), 'borrada: fuera de la lista');
     ok(w.location.hash === '#/notas', 'hash vuelve a #/notas');
 
     console.log('Enlace directo');
     await ir(w, 'notas/3');
     await hasta(() => /Cómo reinicié Mooi/.test(texto(w, '#nt-doc h2')), '#/notas/3 abre la nota');
     await ir(w, 'notas/999');
-    await hasta(() => /Elige una nota/.test(doc(w)) && w.location.hash === '#/notas', 'nota que no existe: aviso y vuelve a la lista');
+    await hasta(() => /Tus notas/.test(doc(w)) && w.location.hash === '#/notas', 'nota que no existe: aviso y vuelve a la lista');
 
     console.log('Lucía (miembro)');
     const wl = await abrir(B);
@@ -325,7 +333,6 @@ const diaMenos = (n) => { const d = new Date(); d.setHours(12); d.setDate(d.getD
     ok(nNota === 6, 'compartir, dejar de compartir, crear compartida, editar y borrar quedaron en la bitácora');
     await ir(w, 'notas/bitacora');
     await hasta(() => d.querySelectorAll('.bt-l').length === nHoy, `hoy: ${nHoy} líneas`);
-    ok(d.querySelector('.nt-modos a[aria-current="page"]').textContent.includes('Bitácora'), 'pestaña Bitácora activa');
     ok(texto(w, '#titulo') === 'Bitácora', 'título Bitácora');
     ok(!d.querySelector('.bt-l b') && /<b>sin escapar<\/b>/.test(texto(w, '.bt-lineas')), 'texto escapado');
     const ln = [...d.querySelectorAll('.bt-l')];

@@ -289,6 +289,9 @@ pub fn atender_root(accion: &str, a: &Value) -> Result<Value, String> {
         if activo { virsh(&["autostart", &u])? } else { virsh(&["autostart", "--disable", &u])? };
         return Ok(json!({ "ok": true }));
     }
+    if let Some(r) = crate::vms_importar::atender_root(accion, a) {
+        return r;
+    }
     if let Some(r) = crate::vms_crear::atender_root(accion, a) {
         return r;
     }

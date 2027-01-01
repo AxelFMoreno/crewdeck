@@ -65,8 +65,13 @@ module.exports = function ({ json, error, opcion, fuentes, carpeta }) {
     if (ruta === '/api/nubes/oauth' && m === 'POST') {
       if (sinRclone()) return true;
       if (!['drive', 'onedrive', 'dropbox'].includes(b.tipo)) return error(res, 400, 'Esa nube no se conecta así'), true;
-      N.oauth = { tipo: b.tipo, estado: 'e' + Date.now() };
-      return json(res, 200, { enlace: `https://cuentas.ejemplo/${b.tipo}/oauth?state=${N.oauth.estado}`, tipo: b.tipo, espera_seg: 600 }), true;
+      const ci = String(b.cliente_id || '').trim(), cs = String(b.cliente_secreto || '').trim();
+      if ((ci || cs) && b.tipo !== 'drive') return error(res, 400, 'El ID de cliente propio solo se usa con Google Drive'), true;
+      if ((ci || cs) && !/^[A-Za-z0-9_-]+\.apps\.googleusercontent\.com$/.test(ci)) return error(res, 400, 'El ID de cliente termina en .apps.googleusercontent.com (cópialo de Google Cloud → Credenciales)'), true;
+      if (ci && !/^[A-Za-z0-9_-]{10,100}$/.test(cs)) return error(res, 400, 'Falta el secreto del cliente (empieza por GOCSPX-, en la misma ficha de Google Cloud)'), true;
+      N.oauth = { tipo: b.tipo, estado: 'e' + Date.now(), cliente: ci || null };
+      N.ultimoCliente = ci || null;
+      return json(res, 200, { enlace: `https://cuentas.ejemplo/${b.tipo}/oauth?state=${N.oauth.estado}${ci ? `&client_id=${encodeURIComponent(ci)}` : ''}`, tipo: b.tipo, espera_seg: 600 }), true;
     }
     if (ruta === '/api/nubes/oauth' && m === 'DELETE') { N.oauth = null; return json(res, 200, { ok: true }), true; }
     if (ruta === '/api/nubes/oauth/terminar' && m === 'POST') {

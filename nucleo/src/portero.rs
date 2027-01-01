@@ -22,6 +22,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+mod vigilado;
+pub(crate) use vigilado::proyecto_valido as proyecto_vigilable;
+
 /// Socket filtrado. El núcleo lo usa con `DOCKER_HOST=unix://…` (lo pone crewdeck.service).
 pub const SOCKET_DOCKER: &str = "/run/crewdeck-ayudante/docker.sock";
 const DOCKER_REAL: &str = "/var/run/docker.sock";
@@ -174,7 +177,14 @@ struct Estado {
     pendientes: Vec<Pendiente>,
     /// Secreto del código del portero aún sin confirmar (alta desde la web), con su hora.
     alta: Option<(String, Instant)>,
+    /// Último código del portero bueno: quién, para qué proyecto y cuándo. Durante `SEGUIR` ese administrador puede
+    /// seguir con el mismo proyecto (activar su Docker vigilado y aprobar lo que pida al aplicar) solo con su
+    /// contraseña: el código es de un solo uso y si no habría que esperar al siguiente a mitad de una misma acción.
+    reciente: Option<(String, String, Instant)>,
 }
+
+/// Cuánto vale un código del portero para seguir con el mismo proyecto.
+const SEGUIR: Duration = Duration::from_secs(120);
 
 #[derive(Clone, Debug)]
 struct Pendiente {
@@ -188,6 +198,8 @@ struct Pendiente {
     graves: bool,
     volumenes: Vec<String>,
     cuando: Instant,
+    /// Proyecto del contenedor (compose o Docker vigilado), para enseñarlo en su página.
+    proyecto: Option<String>,
 }
 
 static ESTADO: std::sync::OnceLock<Mutex<Estado>> = std::sync::OnceLock::new();
@@ -217,6 +229,11 @@ fn guardar(d: &Value) {
     if ok {
         let _ = std::fs::rename(&tmp, ARCHIVO);
     }
+}
+
+/// Proyectos con Docker vigilado (`docker_proyectos` en portero.json).
+fn vigilados_de(d: &Value) -> Vec<String> {
+    d["docker_proyectos"].as_object().map(|m| m.keys().filter(|p| vigilado::proyecto_valido(p)).cloned().collect()).unwrap_or_default()
 }
 
 fn carpetas_registradas(d: &Value) -> Vec<String> {
@@ -400,13 +417,43 @@ fn alta_de(sec: &str) -> Value {
 
 /// El código del portero y, si vale, la lista completa de administradores y la contraseña de quien autoriza. Ok(None)
 /// si todo vale; Ok(Some(respuesta)) si falta el código (o su alta), para que el núcleo se lo pida a la web.
+/// Proyecto al que se refiere una acción del portero: `proyecto` (Docker vigilado), `compose:<p>` o el proyecto de lo
+/// pendiente para `nombre:<contenedor>`.
+fn alcance_de(g: &Estado, a: &Value) -> Option<String> {
+    if let Some(p) = a["proyecto"].as_str().filter(|p| vigilado::proyecto_valido(p)) {
+        return Some(p.to_string());
+    }
+    let clave = a["clave"].as_str()?;
+    if let Some(p) = clave.strip_prefix("compose:").filter(|p| vigilado::proyecto_valido(p)) {
+        return Some(p.to_string());
+    }
+    let mut ps = g.pendientes.iter().filter(|x| x.ventana == clave).map(|x| x.proyecto.clone());
+    let p = ps.next()??;
+    ps.all(|x| x.as_deref() == Some(p.as_str())).then_some(p)
+}
+
+/// Si el mismo administrador usó un código bueno para el mismo proyecto hace menos de `SEGUIR`.
+fn sigue_valiendo(g: &Estado, usuario: &str, alcance: Option<&str>) -> bool {
+    match (&g.reciente, alcance) {
+        (Some((u, p, t)), Some(al)) => u == usuario && p == al && t.elapsed() < SEGUIR,
+        _ => false,
+    }
+}
+
 fn autorizar_root(g: &mut Estado, a: &Value) -> Result<Option<Value>, String> {
     let usuario = a["usuario"].as_str().unwrap_or("");
     let contrasena = a["contrasena"].as_str().unwrap_or("");
+    let alcance = alcance_de(g, a);
+    if sigue_valiendo(g, usuario, alcance.as_deref()) {
+        aplicar_admins(g, &a["admins"]);
+        comprobar_clave(g, usuario, contrasena)?;
+        return Ok(None);
+    }
     match comprobar_codigo(g, a["codigo_portero"].as_str().unwrap_or("")) {
         Factor::Vale => {
             aplicar_admins(g, &a["admins"]);
             comprobar_clave(g, usuario, contrasena)?;
+            g.reciente = alcance.map(|p| (usuario.to_string(), p, Instant::now()));
             Ok(None)
         }
         Factor::Alta(x) => {
@@ -542,7 +589,40 @@ pub fn atender_root(accion: &str, a: &Value) -> Result<Value, String> {
             "anclas": g.datos["anclas"].as_object().map(|m| m.len()).unwrap_or(0),
             "carpetas": carpetas_registradas(&g.datos),
             "aprobados": g.datos["aprobados"].as_array().map(|a| a.iter().map(|x| json!({ "clave": x["clave"], "resumen": x["resumen"], "fecha": x["fecha"] })).collect::<Vec<_>>()),
+            "vigilados": g.datos["docker_proyectos"].clone(),
+            "pendientes": g.pendientes.iter().filter(|p| p.cuando.elapsed() < VENTANA).map(|p| json!({ "clave": p.clave, "ventana": p.ventana, "resumen": p.resumen, "proyecto": p.proyecto, "hace": p.cuando.elapsed().as_secs() })).collect::<Vec<_>>(),
+            "acciones": vigilado::acciones(),
         })),
+        // Docker vigilado de un proyecto. Activarlo pide el código del portero; apagarlo, la contraseña.
+        "portero_vigilado" => {
+            let p = a["proyecto"].as_str().unwrap_or("");
+            if !vigilado::proyecto_valido(p) {
+                return Err("Proyecto no válido".into());
+            }
+            let activar = a["activar"] == true;
+            if activar {
+                if let Some(r) = autorizar_root(&mut g, a)? {
+                    return Ok(r);
+                }
+            } else {
+                comprobar_clave(&mut g, a["usuario"].as_str().unwrap_or(""), a["contrasena"].as_str().unwrap_or(""))?;
+            }
+            if !g.datos["docker_proyectos"].is_object() {
+                g.datos["docker_proyectos"] = json!({});
+            }
+            if let Some(m) = g.datos["docker_proyectos"].as_object_mut() {
+                if activar {
+                    m.insert(p.to_string(), json!({ "fecha": hoy(), "por": a["usuario"].as_str().unwrap_or("").chars().take(64).collect::<String>() }));
+                } else {
+                    m.remove(p);
+                }
+            }
+            let d = g.datos.clone();
+            guardar(&d);
+            vigilado::sincronizar(&vigilados_de(&d));
+            vigilado::anotar(p, format!("Docker vigilado {} por {}", if activar { "activado" } else { "apagado" }, a["usuario"].as_str().unwrap_or("?")), false);
+            Ok(json!({ "activo": activar }))
+        }
         "portero_olvidar" => {
             let clave = a["clave"].as_str().unwrap_or("");
             if let Some(l) = g.datos["aprobados"].as_array_mut() {
@@ -671,6 +751,10 @@ pub(crate) struct Contexto {
     cuenta: Option<PathBuf>,
     /// uid y gid de `crewdeck` (en el ayudante): para saber qué carpetas puede cambiar el núcleo. None en las pruebas.
     quien: Option<(u32, u32)>,
+    /// Proyectos con Docker vigilado activado.
+    vigilados: Vec<String>,
+    /// Carpeta del socket del Docker vigilado de su proyecto: lo único de `/run/crewdeck-docker` que puede montar.
+    socket_proyecto: Option<PathBuf>,
 }
 
 /// `crewdeck-agente-<n>` (con o sin «/» delante) → n.
@@ -684,6 +768,7 @@ impl Contexto {
         let datos_txt = std::env::var("CREWDECK_DATOS").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/var/lib/crewdeck".into());
         let mut c = Self::con(&datos_txt, &carpetas_registradas(d));
         c.quien = QUIEN.get().copied();
+        c.vigilados = vigilados_de(d);
         for (h, real) in d["anclas"].as_object().into_iter().flatten() {
             if let Some(r) = real.as_str() {
                 c.anclas.insert(Path::new(ANCLAS).join(h), PathBuf::from(r));
@@ -697,7 +782,7 @@ impl Contexto {
         let datos_montables = DATOS_MONTABLES.iter().map(|x| datos.join(x)).collect();
         let mut prohibidas: Vec<PathBuf> = vec![datos.clone()];
         // También la imagen de la bóveda (en el tipo ext4 va sin cifrar) y el estado del guardia (segunda auditoría).
-        for s in [DOCKER_REAL, "/run/docker.sock", "/run/containerd", "/var/lib/docker", "/var/lib/containerd", "/run/crewdeck-ayudante", "/etc/crewdeck", "/var/lib/crewdeck-boveda", "/var/lib/crewdeck-guardia", "/run/crewdeck-guardia", "/run/crewdeck-boveda-nueva"] {
+        for s in [DOCKER_REAL, "/run/docker.sock", "/run/containerd", "/var/lib/docker", "/var/lib/containerd", "/run/crewdeck-ayudante", "/etc/crewdeck", "/var/lib/crewdeck-boveda", "/var/lib/crewdeck-guardia", "/run/crewdeck-guardia", "/run/crewdeck-boveda-nueva", vigilado::DIR] {
             prohibidas.push(PathBuf::from(s));
             if let Some(c) = resolver(s) {
                 prohibidas.push(c);
@@ -705,7 +790,7 @@ impl Contexto {
         }
         let mut libres: Vec<PathBuf> = RAICES_LIBRES.iter().filter_map(|r| resolver(r)).collect();
         libres.extend(registradas.iter().filter_map(|r| resolver(r)));
-        Contexto { datos, datos_montables, prohibidas, libres, anclas: HashMap::new(), cuenta: None, quien: None }
+        Contexto { datos, datos_montables, prohibidas, libres, anclas: HashMap::new(), cuenta: None, quien: None, vigilados: vec![], socket_proyecto: None }
     }
 
     /// Para el contenedor `nombre`: si es el de un agente, puede montar su cuenta de la bóveda (y nada más de ella); si
@@ -719,10 +804,21 @@ impl Contexto {
         self
     }
 
+    /// Para un contenedor del proyecto `p`: si tiene el Docker vigilado activado, puede montar su socket (y nada más de
+    /// `/run/crewdeck-docker`).
+    pub(crate) fn del_proyecto(mut self, p: Option<&str>) -> Self {
+        self.socket_proyecto = p.filter(|p| self.vigilados.iter().any(|x| x == p)).map(vigilado::dir_de);
+        self
+    }
+
+    fn es_su_socket(&self, c: &Path) -> bool {
+        self.socket_proyecto.as_ref().is_some_and(|s| c.starts_with(s))
+    }
+
     /// Nunca, ni con autorización: la carpeta de datos (salvo sus subcarpetas montables), el socket de Docker, lo
     /// de containerd y el propio ayudante, y cualquier carpeta que los contenga (`/`, `/var`, `/run`…).
     fn prohibida(&self, c: &Path) -> bool {
-        if self.datos_montables.iter().any(|m| c.starts_with(m)) || self.es_su_cuenta(c) {
+        if self.datos_montables.iter().any(|m| c.starts_with(m)) || self.es_su_cuenta(c) || self.es_su_socket(c) {
             return false;
         }
         self.prohibidas.iter().any(|x| c.starts_with(x) || x.starts_with(c))
@@ -730,7 +826,7 @@ impl Contexto {
 
     /// Se monta sin pedir nada: subcarpetas montables de los datos, raíces libres y carpetas registradas.
     fn libre(&self, c: &Path) -> bool {
-        !self.prohibida(c) && (self.datos_montables.iter().any(|m| c.starts_with(m)) || self.es_su_cuenta(c) || self.libres.iter().any(|l| c.starts_with(l)))
+        !self.prohibida(c) && (self.datos_montables.iter().any(|m| c.starts_with(m)) || self.es_su_cuenta(c) || self.es_su_socket(c) || self.libres.iter().any(|l| c.starts_with(l)))
     }
 
     fn es_su_cuenta(&self, c: &Path) -> bool {
@@ -852,7 +948,12 @@ fn juzgar_carpeta(origen: &str, solo_lectura: bool, ctx: &Contexto, r: &mut Revi
         return None;
     }
     if ctx.prohibida(&c) || de_la_boveda(&c) {
-        r.prohibidos.push(format!("monta {} (datos de Crewdeck o Docker: nunca se permite)", c.display()));
+        let sock = [DOCKER_REAL, "/run/docker.sock"].iter().any(|s| resolver(s).as_deref() == Some(c.as_path()));
+        if sock {
+            r.prohibidos.push(format!("monta el socket de Docker ({}), que da control de todo el equipo: activa el «Docker vigilado» del proyecto en Crewdeck para darle Docker solo para sus propios contenedores", c.display()));
+        } else {
+            r.prohibidos.push(format!("monta {} (datos de Crewdeck o Docker: nunca se permite)", c.display()));
+        }
         return None;
     }
     if !ctx.libre(&c) {
@@ -1369,6 +1470,9 @@ fn hoy() -> String {
     format!("{s}")
 }
 
+/// Marca de `decidir_crear` para «la imagen no está»: se responde 404 como Docker.
+const SIN_IMAGEN: &str = "\u{0}sin-imagen:";
+
 /// Decide un `containers/create` ya revisado. Ok = pasa. Si pide algo especial que no está aprobado tal cual, queda
 /// pendiente (eso, y solo eso, es lo que aprobará la autorización del administrador: `aprobar_pendientes`).
 fn decidir_crear(cuerpo: &Value, nombre: Option<&str>, r: &Revision, q: &dyn Consultar) -> Result<(), String> {
@@ -1391,6 +1495,11 @@ fn decidir_crear(cuerpo: &Value, nombre: Option<&str>, r: &Revision, q: &dyn Con
     if r.especiales.is_empty() || integ {
         return Ok(());
     }
+    // Sin la imagen descargada no se aprueba nada (la aprobación va atada a su id): se contesta como Docker, 404, y el
+    // cliente (`docker run`) la descarga y vuelve a pedir el contenedor, ya con imagen.
+    if img.is_null() {
+        return Err(format!("{SIN_IMAGEN}{img_ref}"));
+    }
     let h = huella(cuerpo, r);
     let resumen: Vec<String> = r.especiales.iter().map(|e| e.texto.clone()).collect();
     let ok = g.datos["aprobados"].as_array().into_iter().flatten().any(|a| a["clave"] == clave.as_str() && a["huella"] == h.as_str() && imagen_coincide(&a["imagen"], &img));
@@ -1412,6 +1521,7 @@ fn decidir_crear(cuerpo: &Value, nombre: Option<&str>, r: &Revision, q: &dyn Con
         graves: r.especiales.iter().any(|e| e.grave),
         volumenes: vols,
         cuando: ahora,
+        proyecto: vigilado::proyecto_de(campo(cuerpo, "Labels")),
     });
     let quien = clave.split_once(':').map(|x| x.1).unwrap_or(&clave);
     Err(format!(
@@ -1426,7 +1536,7 @@ fn contenedor_existente(id: &str, q: &dyn Consultar, ctx: &Contexto) -> Option<(
     let c = q.get(&format!("/containers/{id}/json"))?;
     let mut hc = campo(&c, "HostConfig").clone();
     let nombre = texto(campo(&c, "Name")).to_string();
-    let ctx = ctx.clone().para(Some(&nombre));
+    let ctx = ctx.clone().para(Some(&nombre)).del_proyecto(vigilado::proyecto_de(campo(campo(&c, "Config"), "Labels")).as_deref());
     let r = revisar_host(&mut hc, &ctx, q, true);
     let cfg = json!({ "Image": campo(campo(&c, "Config"), "Image"), "HostConfig": hc });
     let integ = integrado(Some(&nombre), &cfg, &r, q);
@@ -1893,7 +2003,8 @@ pub fn arrancar(uid: u32, gid: u32) {
     let _ = std::os::unix::fs::chown(SOCKET_DOCKER, Some(0), Some(gid));
     let _ = std::fs::set_permissions(SOCKET_DOCKER, std::fs::Permissions::from_mode(0o660));
     eprintln!("Portero de Docker escuchando en {SOCKET_DOCKER}");
-    drop(estado());
+    let vigilados = vigilados_de(&estado().datos);
+    vigilado::sincronizar(&vigilados);
     std::thread::spawn(move || {
         for c in l.incoming().flatten() {
             let quien = crate::ayudante::peer_uid(&c);
@@ -1910,7 +2021,7 @@ pub fn arrancar(uid: u32, gid: u32) {
             // para el modo blindado (solo eso puede abrir las cuentas de los agentes; quien.rs).
             let pid = crate::ayudante::peer_pid(&c).unwrap_or(0);
             std::thread::spawn(move || {
-                let _ = conexion(c, pid);
+                let _ = conexion(c, pid, None);
                 CONEXIONES.fetch_sub(1, Ordering::SeqCst);
             });
         }
@@ -2280,18 +2391,49 @@ enum Decision {
     Rechazar(u16, String),
 }
 
-fn revisar_peticion(que: &Que, cuerpo: &[u8], q: &HashMap<String, String>) -> Decision {
+fn revisar_peticion(que: &Que, cuerpo: &[u8], q: &HashMap<String, String>, alcance: Option<&str>) -> Decision {
     let leer = || serde_json::from_slice::<Value>(if cuerpo.is_empty() { b"{}" } else { cuerpo });
     let ctx = || Contexto::del_sistema(&estado().datos);
     match que {
         Que::Crear => {
             let Ok(mut v) = leer() else { return Decision::Rechazar(400, "cuerpo no válido".into()) };
-            let c = ctx().para(q.get("name").map(|s| s.as_str()));
+            let nombre = q.get("name").map(|s| s.as_str());
+            let quien = format!("{} ({})", nombre.unwrap_or("sin nombre"), texto(campo(&v, "Image")));
+            // Las etiquetas de proyecto que trae la imagen no cuentan (las pone quien crea: compose o el portero).
+            vigilado::tapar_heredadas(&mut v, &DockerReal);
+            // Por el socket de un proyecto (Docker vigilado): su etiqueta y nada de lo de otros, antes de lo de siempre.
+            if let Some(p) = alcance {
+                if !claves_sanas(&v, 0) {
+                    return Decision::Rechazar(400, "cuerpo no válido".into());
+                }
+                if let Err(m) = vigilado::preparar_crear(&mut v, p) {
+                    vigilado::anotar(p, format!("crear {quien}: {m}"), true);
+                    return Decision::Rechazar(403, format!("no se permite: {m}"));
+                }
+            }
+            let proyecto = vigilado::proyecto_de(campo(&v, "Labels"));
+            let c = ctx().para(nombre).del_proyecto(proyecto.as_deref());
+            if let (Some(p), Some(_)) = (proyecto.as_deref(), c.socket_proyecto.as_ref()) {
+                vigilado::sustituir_socket(&mut v, p);
+            }
             let r = revisar_crear(&mut v, &c, &DockerReal);
-            match decidir_crear(&v, q.get("name").map(|s| s.as_str()), &r, &DockerReal).and_then(|_| anclar_montajes(&mut v)) {
-                Ok(()) => Decision::Reenviar(Some(v.to_string().into_bytes())),
+            let carpetas = || match alcance {
+                Some(p) if r.prohibidos.is_empty() => vigilado::revisar_carpetas(&v, p, &c).map_err(|m| format!("no se permite: {m}")),
+                _ => Ok(()),
+            };
+            match carpetas().and_then(|_| decidir_crear(&v, nombre, &r, &DockerReal)).and_then(|_| anclar_montajes(&mut v)) {
+                Ok(()) => {
+                    if let Some(p) = alcance {
+                        vigilado::anotar(p, format!("crea el contenedor {quien}"), false);
+                    }
+                    Decision::Reenviar(Some(v.to_string().into_bytes()))
+                }
+                Err(m) if m.starts_with(SIN_IMAGEN) => Decision::Rechazar(404, format!("No such image: {}", &m[SIN_IMAGEN.len()..])),
                 Err(m) => {
-                    eprintln!("Portero de Docker: rechazado crear {}: {m}", q.get("name").map(|s| s.as_str()).unwrap_or("?"));
+                    eprintln!("Portero de Docker: rechazado crear {}: {m}", nombre.unwrap_or("?"));
+                    if let Some(p) = alcance {
+                        vigilado::anotar(p, format!("crear {quien}: {m}"), true);
+                    }
                     Decision::Rechazar(403, m)
                 }
             }
@@ -2303,7 +2445,21 @@ fn revisar_peticion(que: &Que, cuerpo: &[u8], q: &HashMap<String, String>) -> De
         }
         Que::Volumen => {
             let Ok(mut v) = leer() else { return Decision::Rechazar(400, "cuerpo no válido".into()) };
+            if let Some(p) = alcance {
+                if let Err(m) = vigilado::preparar_otro(&mut v, p, false) {
+                    vigilado::anotar(p, format!("crear un volumen: {m}"), true);
+                    return Decision::Rechazar(403, format!("no se permite: {m}"));
+                }
+            }
             let r = revisar_volumen(&mut v, &ctx());
+            if let Some(p) = alcance {
+                // Tras la revisión normal (rutas ya reales): opciones solo de tmpfs o carpetas del proyecto.
+                if let Err(m) = vigilado::revisar_opciones(texto(campo(&v, "Name")), campo(&v, "DriverOpts"), p, &ctx()) {
+                    vigilado::anotar(p, format!("crear un volumen: {m}"), true);
+                    return Decision::Rechazar(403, format!("no se permite: {m}"));
+                }
+                vigilado::anotar(p, format!("crea el volumen {}", texto(campo(&v, "Name"))), false);
+            }
             if !r.prohibidos.is_empty() || !r.especiales.is_empty() {
                 let mut m: Vec<String> = r.prohibidos;
                 m.extend(r.especiales.into_iter().map(|e| e.texto));
@@ -2336,6 +2492,9 @@ fn revisar_peticion(que: &Que, cuerpo: &[u8], q: &HashMap<String, String>) -> De
                 return Decision::Rechazar(404, format!("no se encuentra el contenedor {id}"));
             };
             let graves: Vec<String> = r.especiales.iter().filter(|e| e.grave).map(|e| e.texto.clone()).collect();
+            if let Some(p) = alcance {
+                vigilado::anotar(p, format!("{} {id}", if matches!(que, Que::Exec(_)) { "ejecuta una orden en" } else { "copia o se conecta dentro de" }), false);
+            }
             if !graves.is_empty() && !integ && !ventana_abierta(&c) {
                 return Decision::Rechazar(403, format!("{} tiene permisos que dan control del equipo ({}): entrar o copiar dentro necesita autorización", texto(campo(&c, "Name")).trim_start_matches('/'), graves.join(", ")));
             }
@@ -2344,6 +2503,9 @@ fn revisar_peticion(que: &Que, cuerpo: &[u8], q: &HashMap<String, String>) -> De
         Que::Arrancar(id) => {
             if !nombre_valido(id) {
                 return Decision::Rechazar(400, "contenedor no válido".into());
+            }
+            if let Some(p) = alcance {
+                vigilado::anotar(p, format!("arranca {id}"), false);
             }
             if let Some(c) = DockerReal.get(&format!("/containers/{id}/json")) {
                 if let Err(m) = revisar_arranque(&c, &ctx(), &DockerReal).and_then(|extra| refrescar_anclas(&c, &extra)) {
@@ -2378,7 +2540,7 @@ fn escribir_peticion<W: Write>(w: &mut W, c: &Cabecera, cuerpo: Cuerpo) -> std::
     w.write_all(s.as_bytes())
 }
 
-fn conexion(cliente: UnixStream, pid: i32) -> Result<(), String> {
+fn conexion(cliente: UnixStream, pid: i32, alcance: Option<&str>) -> Result<(), String> {
     let docker = match UnixStream::connect(DOCKER_REAL) {
         Ok(d) => d,
         Err(e) => {
@@ -2430,9 +2592,66 @@ fn conexion(cliente: UnixStream, pid: i32) -> Result<(), String> {
             return Err("formulario".into());
         }
         let que = clasificar(&metodo.to_ascii_uppercase(), &t, &q, &orig);
+        // Docker vigilado: lista blanca de lo que puede pedir el proyecto, y qué hay que revisar o filtrar.
+        let mut lista: Option<vigilado::Lista> = None;
+        let mut con_cuerpo = false;
+        if let Some(p) = alcance {
+            let consulta = objetivo.split_once('?').map(|x| x.1).unwrap_or("");
+            match vigilado::permiso(&metodo.to_ascii_uppercase(), &t, &q, &orig, consulta, p) {
+                vigilado::Permiso::No(m) => {
+                    vigilado::anotar(p, format!("{} /{}: {m}", metodo.to_ascii_uppercase(), t.join("/")), true);
+                    let _ = responder(&mut cw, 403, &format!("Docker vigilado: {m}"));
+                    return Ok(());
+                }
+                vigilado::Permiso::Si => {
+                    let s: Vec<&str> = t.iter().map(|x| x.as_str()).collect();
+                    let acc = match (metodo.to_ascii_uppercase().as_str(), s.as_slice()) {
+                        ("POST", ["containers", id, a]) if matches!(*a, "stop" | "restart" | "kill" | "pause" | "update" | "rename") => Some(format!("{a} {id}")),
+                        ("DELETE", ["containers" | "volumes" | "networks", id]) => Some(format!("borra {}", id)),
+                        ("POST", ["images", "create"]) => Some(format!("baja la imagen {}", q.get("fromimage").or_else(|| q.get("repo")).map(|x| x.as_str()).unwrap_or("?"))),
+                        ("POST", ["build"]) => Some("construye una imagen".to_string()),
+                        ("POST", ["images", .., "tag"]) => Some(format!("etiqueta una imagen como {}", q.get("repo").map(|x| x.as_str()).unwrap_or("?"))),
+                        _ => None,
+                    };
+                    if let Some(a) = acc {
+                        vigilado::anotar(p, a, false);
+                    }
+                }
+                vigilado::Permiso::Cuerpo => con_cuerpo = true,
+                vigilado::Permiso::Lista(l) => lista = Some(l),
+            }
+        }
         let es_head = metodo.eq_ignore_ascii_case("HEAD");
         let hijack = matches!((metodo.as_str(), t.iter().map(|x| x.as_str()).collect::<Vec<_>>().as_slice()), ("POST", ["containers", _, "attach"]) | ("POST", ["exec", _, "start"]) | ("GET", ["containers", _, "attach", "ws"]) | ("POST", ["session"]) | ("POST", ["grpc"]));
-        if que == Que::Pasar {
+        if que == Que::Pasar && con_cuerpo {
+            // Docker vigilado: crear una red o conectar a una (el resto con cuerpo ya pasa por `revisar_peticion`).
+            let p = alcance.unwrap_or("");
+            let cuerpo = match leer_cuerpo(&mut cr, modo) {
+                Ok(c) => c,
+                Err(m) => {
+                    let _ = responder(&mut cw, 413, &m);
+                    return Err(m);
+                }
+            };
+            let mut v: Value = match serde_json::from_slice(if cuerpo.is_empty() { b"{}" } else { &cuerpo }) {
+                Ok(v) if claves_sanas(&v, 0) => v,
+                _ => {
+                    responder(&mut cw, 400, "cuerpo no válido").map_err(|e| e.to_string())?;
+                    continue;
+                }
+            };
+            let crear = t.last().map(|x| x.as_str()) == Some("create");
+            let r = if crear { vigilado::preparar_otro(&mut v, p, true) } else { vigilado::revisar_conectar(&v, p) };
+            if let Err(m) = r {
+                vigilado::anotar(p, format!("/{}: {m}", t.join("/")), true);
+                responder(&mut cw, 403, &format!("Docker vigilado: no se permite: {m}")).map_err(|e| e.to_string())?;
+                continue;
+            }
+            vigilado::anotar(p, if crear { format!("crea la red {}", texto(campo(&v, "Name"))) } else { format!("{} {}", t.join(" "), texto(campo(&v, "Container"))) }, false);
+            let b = v.to_string().into_bytes();
+            escribir_peticion(&mut dw, &pet, Cuerpo::Largo(b.len() as u64)).map_err(|e| e.to_string())?;
+            dw.write_all(&b).map_err(|e| e.to_string())?;
+        } else if que == Que::Pasar {
             escribir_peticion(&mut dw, &pet, modo).map_err(|e| e.to_string())?;
             pasar_cuerpo(&mut cr, &mut dw, modo)?;
         } else {
@@ -2443,7 +2662,7 @@ fn conexion(cliente: UnixStream, pid: i32) -> Result<(), String> {
                     return Err(m);
                 }
             };
-            match revisar_peticion(&que, &cuerpo, &q) {
+            match revisar_peticion(&que, &cuerpo, &q, alcance) {
                 Decision::Rechazar(e, m) => {
                     responder(&mut cw, e, &m).map_err(|e| e.to_string())?;
                     continue;
@@ -2465,6 +2684,26 @@ fn conexion(cliente: UnixStream, pid: i32) -> Result<(), String> {
             break r;
         };
         let codigo: u16 = resp.primera.split(' ').nth(1).and_then(|x| x.parse().ok()).unwrap_or(0);
+        // Docker vigilado: las listas (contenedores, volúmenes, redes) salen solo con lo del proyecto.
+        if let (Some(l), 200, false) = (&lista, codigo, es_head) {
+            let modo_r = cuerpo_de(&resp, false)?;
+            let b = leer_cuerpo(&mut dr, modo_r)?;
+            let f = vigilado::filtrar(l, &b, alcance.unwrap_or(""));
+            let mut cab = format!("{}\r\n", resp.primera);
+            for (k, v) in &resp.campos {
+                if !k.eq_ignore_ascii_case("content-length") && !k.eq_ignore_ascii_case("transfer-encoding") {
+                    cab.push_str(&format!("{k}: {v}\r\n"));
+                }
+            }
+            cab.push_str(&format!("Content-Length: {}\r\n\r\n", f.len()));
+            cw.write_all(cab.as_bytes()).map_err(|e| e.to_string())?;
+            cw.write_all(&f).map_err(|e| e.to_string())?;
+            if modo_r == Cuerpo::HastaCerrar || resp.valor("connection").is_some_and(|v| v.eq_ignore_ascii_case("close")) {
+                let _ = cw.shutdown(std::net::Shutdown::Both);
+                return Ok(());
+            }
+            continue;
+        }
         let mut cab = String::new();
         cab.push_str(&resp.primera);
         cab.push_str("\r\n");
@@ -2922,6 +3161,10 @@ mod pruebas {
         assert!(decidir(&red("nginx:2", false)).is_err());
         // Y una autorización sin nada pendiente de ese contenedor no aprueba nada.
         assert!(aprobar_pendientes(&mut estado(), "nombre:otro-que-no-pidio-nada").is_empty());
+        // Imagen sin descargar: ni pendiente ni aprobación (iría sin id); se contesta como Docker para que la descargue.
+        let antes = estado().pendientes.len();
+        assert!(decidir(&red("nginx:3", false)).unwrap_err().starts_with(SIN_IMAGEN));
+        assert_eq!(estado().pendientes.len(), antes, "no deja nada pendiente");
         // Un volumen que usa con escritura un grave aprobado: nadie más lo monta con escritura.
         {
             let mut g = estado();
@@ -2939,6 +3182,49 @@ mod pruebas {
 
     /// Segunda auditoría (ALTA): el código del portero es un TOTP propio del ayudante, de un solo uso; sin él no se
     /// autoriza, y con solo la contraseña no se añaden administradores.
+    #[test]
+    fn etiquetas_heredadas_de_la_imagen() {
+        let f = Falso(HashMap::from([(
+            "/images/local/toolbox/json".to_string(),
+            json!({ "Config": { "Labels": { "com.docker.compose.project": "otro", "crewdeck.docker-de": "otro", "maintainer": "x" } } }),
+        )]));
+        // Por el Docker vigilado: lo heredado queda tapado y el contenedor es del proyecto que lo crea.
+        let mut v = json!({ "Image": "local/toolbox" });
+        vigilado::tapar_heredadas(&mut v, &f);
+        assert_eq!(v["Labels"]["com.docker.compose.project"], "");
+        assert!(v["Labels"].get("maintainer").is_none());
+        assert!(vigilado::preparar_crear(&mut v, "mio").is_ok());
+        assert_eq!(vigilado::proyecto_de(&v["Labels"]).as_deref(), Some("mio"));
+        // Compose pone las suyas: esas no se tocan.
+        let mut c = json!({ "Image": "local/toolbox", "Labels": { "com.docker.compose.project": "p" } });
+        vigilado::tapar_heredadas(&mut c, &f);
+        assert_eq!(vigilado::proyecto_de(&c["Labels"]).as_deref(), Some("p"));
+        // Sin compose ni vigilado (p. ej. el contenedor de un agente): no pasa por ser de «otro».
+        let mut a = json!({ "Image": "local/toolbox" });
+        vigilado::tapar_heredadas(&mut a, &f);
+        assert_eq!(vigilado::proyecto_de(&a["Labels"]), None);
+        // Con valor, siguen prohibidas por el Docker vigilado.
+        let mut x = json!({ "Image": "alpine", "Labels": { "com.docker.compose.project": "otro" } });
+        assert!(vigilado::preparar_crear(&mut x, "mio").is_err());
+    }
+
+    #[test]
+    fn codigo_sigue_para_el_mismo_proyecto() {
+        let mut g = Estado { reciente: Some(("ana".into(), "p".into(), Instant::now())), ..Default::default() };
+        assert!(sigue_valiendo(&g, "ana", Some("p")));
+        assert!(!sigue_valiendo(&g, "ana", Some("q")), "otro proyecto pide su código");
+        assert!(!sigue_valiendo(&g, "luis", Some("p")), "otro administrador pide su código");
+        assert!(!sigue_valiendo(&g, "ana", None));
+        if let Some(antes) = Instant::now().checked_sub(SEGUIR + Duration::from_secs(1)) {
+            g.reciente = Some(("ana".into(), "p".into(), antes));
+            assert!(!sigue_valiendo(&g, "ana", Some("p")), "pasados los 2 minutos pide otro");
+        }
+        assert_eq!(alcance_de(&g, &json!({ "proyecto": "p" })).as_deref(), Some("p"));
+        assert_eq!(alcance_de(&g, &json!({ "clave": "compose:fgc" })).as_deref(), Some("fgc"));
+        assert_eq!(alcance_de(&g, &json!({ "clave": "nombre:x" })), None);
+        assert_eq!(alcance_de(&g, &json!({ "proyecto": "../x" })), None);
+    }
+
     #[test]
     fn codigo_del_portero() {
         let mut g = Estado::default();

@@ -74,6 +74,7 @@ pub fn rutas(e: Estado) -> Router {
         .route("/api/seguridad/eventos", get(crate::seguridad::eventos))
         .route("/api/seguridad/revisado", post(crate::seguridad::revisado))
         .route("/api/seguridad/blindado", post(crate::seguridad::blindado))
+        .route("/api/seguridad/cuotas", post(crate::seguridad::cuotas))
         .route("/api/seguridad/tpm/preparar", post(crate::seguridad::tpm_preparar))
         .route("/api/seguridad/tpm/confirmar", post(crate::seguridad::tpm_confirmar))
         .route("/api/seguridad/tpm/desactivar", post(crate::seguridad::tpm_desactivar))
@@ -90,6 +91,7 @@ pub fn rutas(e: Estado) -> Router {
         .route("/api/sistema/red/confirmar", post(crate::red::confirmar))
         .route("/api/sistema/red/deshacer", post(crate::red::deshacer_ya))
         .route("/api/sistema/red/nombre", post(crate::red::cambiar_nombre))
+        .route("/api/sistema/hora", get(crate::hora::ver).post(crate::hora::cambiar))
         .route("/api/sistema/discos", get(crate::discos::lista))
         .route("/api/sistema/discos/montar", post(crate::discos::montar))
         .route("/api/sistema/discos/desmontar", post(crate::discos::desmontar))
@@ -130,6 +132,8 @@ pub fn rutas(e: Estado) -> Router {
         .route("/api/forgejo/destino", axum::routing::put(crate::forgejo::destino))
         .route("/api/forgejo/cuentas", get(crate::forgejo::cuentas).post(crate::forgejo::crear))
         .route("/api/forgejo/quitar", post(crate::forgejo::quitar))
+        .route("/api/forgejo/repos", get(crate::forgejo::repos))
+        .route("/api/forgejo/repos/trabajar", post(trabajar_repo))
         .route("/api/repos/{id}", axum::routing::delete(borrar_repo))
         .route("/api/repos/{id}/token", axum::routing::put(token_repo).delete(quitar_token_repo))
         .route("/api/repos/{id}/traer", post(traer_repo))
@@ -159,6 +163,13 @@ pub fn rutas(e: Estado) -> Router {
         .route("/api/archivos/fuentes", get(crate::archivos::lista_fuentes))
         .route("/api/archivos/lista", get(crate::archivos::lista))
         .route("/api/archivos/descargar", get(crate::archivos::descargar))
+        .route("/api/archivos/comprimido", get(crate::comprimidos::contenido))
+        .route("/api/archivos/estante", get(crate::estante::lista).post(crate::estante::crear))
+        .route("/api/archivos/buscar", get(crate::indice::buscar))
+        .route("/api/archivos/etiquetas", get(crate::etiquetas::ver).post(crate::etiquetas::poner).patch(crate::etiquetas::cambiar))
+        .route("/api/archivos/etiquetas/con", get(crate::etiquetas::con))
+        .route("/api/archivos/buscar/reindexar", post(crate::indice::reindexar))
+        .route("/api/archivos/estante/{id}/{accion}", post(crate::estante::accion))
         .route("/api/archivos/subir", post(crate::archivos::subir).layer(axum::extract::DefaultBodyLimit::disable()))
         .route("/api/archivos/carpeta", post(crate::archivos::crear_carpeta))
         .route("/api/archivos/renombrar", post(crate::archivos::renombrar))
@@ -186,6 +197,9 @@ pub fn rutas(e: Estado) -> Router {
         .route("/api/sistema/red/wifi/{interfaz}/redes", get(crate::red::buscar_wifi))
         .route("/api/notas", get(crate::notas::lista).post(crate::notas::crear))
         .route("/api/notas/exportar", get(crate::notas::exportar))
+        .route("/api/notas/importar", post(crate::notas::importar).layer(axum::extract::DefaultBodyLimit::max(80 * 1024 * 1024)))
+        .route("/api/notas/imagenes", post(crate::notas::subir_imagen).layer(axum::extract::DefaultBodyLimit::max(15 * 1024 * 1024)))
+        .route("/api/notas/imagenes/{nombre}", get(crate::notas::imagen))
         .route("/api/notas/{id}/exportar", get(crate::notas::exportar_una))
         .route("/api/notas/{id}", get(crate::notas::ver).put(crate::notas::cambiar).delete(crate::notas::borrar))
         .route("/api/bitacora", get(crate::bitacora::ver))
@@ -193,6 +207,7 @@ pub fn rutas(e: Estado) -> Router {
         .route("/api/respaldos/historial", get(crate::respaldos::historial))
         .route("/api/tareas", get(crate::tareas::lista).post(crate::tareas::crear))
         .route("/api/tareas/cron", post(crate::tareas::vista_cron))
+        .route("/api/tareas/sistema", get(crate::tareas::sistema))
         .route("/api/tareas/historial", get(crate::tareas::historial))
         .route("/api/tareas/historial/{id}", get(crate::tareas::ver_historial))
         .route("/api/tareas/{id}", put(crate::tareas::cambiar).delete(crate::tareas::quitar))
@@ -232,6 +247,10 @@ pub fn rutas(e: Estado) -> Router {
         .route("/api/equipos/{id}/mac", axum::routing::put(crate::energia::poner_mac))
         .route("/api/equipos/{id}/horario", get(crate::energia::ver_horario).put(crate::energia::poner_horario).delete(crate::energia::quitar_horario))
         .route("/api/nfs", get(crate::nfs::estado).post(crate::nfs::crear))
+        .route("/api/carpetas-red", get(crate::remotas::lista).post(crate::remotas::crear))
+        .route("/api/carpetas-red/{nombre}", axum::routing::delete(crate::remotas::quitar))
+        .route("/api/carpetas-red/{nombre}/montar", post(crate::remotas::montar))
+        .route("/api/carpetas-red/{nombre}/desmontar", post(crate::remotas::desmontar))
         .route("/api/complementos", get(crate::complementos::lista))
         // Encargo 57a: teléfonos conectados (sesión) y sus fotos (token del teléfono).
         .route("/api/dispositivos", get(crate::dispositivos::lista))
@@ -301,6 +320,8 @@ pub fn rutas(e: Estado) -> Router {
         .route("/api/vms", get(crate::vms::ver).post(crate::vms_crear::crear_api))
         .route("/api/vms/iso", get(crate::vms_crear::isos_ver).post(crate::vms_crear::iso_subir).layer(axum::extract::DefaultBodyLimit::disable()))
         .route("/api/vms/iso/descargar", post(crate::vms_crear::iso_descargar))
+        .route("/api/vms/importar", get(crate::vms_importar::importaciones).post(crate::vms_importar::importar_api))
+        .route("/api/vms/importar/revisar", post(crate::vms_importar::revisar))
         .route("/api/vms/iso/{nombre}", axum::routing::delete(crate::vms_crear::iso_borrar))
         .route("/api/vms/{id}", put(crate::vms_crear::cambiar_api).delete(crate::vms_crear::borrar_api))
         .route("/api/vms/{id}/disco", post(crate::vms_crear::disco_api))
@@ -403,6 +424,8 @@ pub fn rutas(e: Estado) -> Router {
         .route("/api/docker/proyectos/{nombre}", get(crate::docker::ver_proyecto).put(crate::docker::cambiar_proyecto).delete(crate::docker::borrar_proyecto))
         .route("/api/docker/proyectos/{nombre}/versiones/{version}", get(crate::docker::ver_version))
         .route("/api/docker/proyectos/{nombre}/actualizar", post(crate::docker::actualizar_proyecto))
+        .route("/api/docker/proyectos/{nombre}/docker-vigilado", get(crate::docker_vigilado::ver).post(crate::docker_vigilado::cambiar))
+        .route("/api/docker/proyectos/{nombre}/docker-vigilado/autorizar", post(crate::docker_vigilado::autorizar))
         .route("/api/docker/proyectos/{nombre}/volver", post(crate::docker::volver_proyecto))
         .route("/api/docker/proyectos/{nombre}/{accion}", post(crate::docker::accion_proyecto))
         .route("/api/salas", get(crate::chat::lista).post(crate::chat::crear))
@@ -1298,7 +1321,7 @@ async fn preguntar_agente(State(e): State<Estado>, h: HeaderMap, Path(id): Path<
     e.0.agentes.liberar(id);
     crate::chat::reanudar_pendientes(&e, id);
     let mut r = r.map_err(|m| error(StatusCode::BAD_GATEWAY, &m))?;
-    e.0.datos.anotar_respuesta(id, r.coste_usd, r.duracion_ms, r.error, r.tokens);
+    e.0.datos.anotar_respuesta(id, r.coste_usd, r.duracion_ms, r.error, r.tokens, None, &crate::agentes::eleccion(id).0);
     r.aviso = aviso;
     Ok(Json(r))
 }
@@ -1494,6 +1517,7 @@ pub fn al_arrancar(e: Estado) {
     crate::sincronizar::al_arrancar(e.clone());
     crate::nubes::al_arrancar(e.clone());
     crate::copias::al_arrancar(&e);
+    crate::indice::al_arrancar(e.clone());
     // Nada de esto existe en un teléfono: Docker, SMART, UPS, WireGuard ni libvirt.
     if !crate::plataforma::es_android() {
         crate::tienda::al_arrancar(e.clone());
@@ -1504,6 +1528,7 @@ pub fn al_arrancar(e: Estado) {
         crate::sedes::al_arrancar(e.clone());
         crate::vms::al_arrancar();
         crate::ia_local::al_arrancar(e.clone());
+        crate::remotas::al_arrancar(e.clone());
     }
     tokio::spawn(async move {
         let datos = e.0.config.datos.clone();
@@ -2030,6 +2055,45 @@ async fn crear_repo(State(e): State<Estado>, h: HeaderMap, Json(p): Json<NuevoRe
         e.0.datos.borrar_repo(id);
         return Err(deshacer(StatusCode::BAD_GATEWAY, format!("No se pudo preparar el repositorio: {m}")).await);
     }
+    Ok(Json(vista_repos(&e).await))
+}
+
+#[derive(Deserialize)]
+struct TrabajarRepo {
+    ruta: String,
+    #[serde(default)]
+    nombre: Option<String>,
+}
+
+/// «Trabajar aquí» (2026-12-31): un repositorio que ya está en el Forgejo de Crewdeck pasa a la lista de los agentes,
+/// clonado y conectado con el token de git de Crewdeck (solo `write:repository`).
+async fn trabajar_repo(State(e): State<Estado>, h: HeaderMap, Json(p): Json<TrabajarRepo>) -> R<Json<Value>> {
+    let yo = admin(&e, &h)?;
+    let (url, usuario, token, sugerido) = crate::forgejo::para_clonar(&e, p.ruta.trim()).await.map_err(|(c, m)| error(c, &m))?;
+    let nombre = p.nombre.as_deref().map(|n| n.trim().to_lowercase()).filter(|n| !n.is_empty()).unwrap_or(sugerido);
+    if !(1..=40).contains(&nombre.len()) || !nombre.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_') || nombre.starts_with(['-', '_']) {
+        return Err(error(StatusCode::BAD_REQUEST, "El nombre debe tener de 1 a 40 caracteres: letras sin acentos, números, guion o guion bajo"));
+    }
+    let locales = e.0.datos.repos();
+    if locales.iter().any(|r| r.url.as_deref() == Some(url.as_str())) {
+        return Err(error(StatusCode::CONFLICT, "Ese repositorio ya está en la lista"));
+    }
+    if locales.iter().any(|r| r.nombre == nombre) {
+        return Err(error(StatusCode::CONFLICT, &format!("Ya hay un repositorio con el nombre «{nombre}»: elige otro")));
+    }
+    let id = e.0.datos.crear_repo(&nombre, Some(&url)).map_err(|_| error(StatusCode::CONFLICT, "Ya hay un repositorio con ese nombre"))?;
+    let datos = &e.0.config.datos;
+    let r = async {
+        gt::guardar_token(datos, id, &usuario, &token)?;
+        gt::crear_repo(datos, id, &nombre, Some(&url)).await
+    }
+    .await;
+    if let Err(m) = r {
+        gt::quitar_token(datos, id);
+        e.0.datos.borrar_repo(id);
+        return Err(error(StatusCode::BAD_GATEWAY, &format!("No se pudo traer el repositorio: {m}")));
+    }
+    crate::bitacora::anotar(&e, "repos", &format!("{} trajo {} de Forgejo para los agentes", yo.usuario, p.ruta.trim()), json!({ "ruta": "repos" }));
     Ok(Json(vista_repos(&e).await))
 }
 

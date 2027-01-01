@@ -19,6 +19,7 @@ const COMPONENTES: &[(&str, &str)] = &[
     ("ssh", "el servidor SSH"),
     ("rclone", "rclone y FUSE (para las nubes)"),
     ("nfs", "el servidor NFS (nfs-kernel-server)"),
+    ("red", "el cliente de carpetas de red (cifs-utils y nfs-common)"),
     ("syncthing", "Syncthing (para sincronizar con tus computadoras)"),
     ("tailscale", "Tailscale (para entrar desde fuera con tu cuenta de Tailscale)"),
 ];
@@ -95,7 +96,7 @@ pub fn atender_root(accion: &str, a: &Value) -> Result<Value, String> {
             if en_marcha(que) {
                 return Ok(estado_root(que));
             }
-            let yo = std::env::current_exe().map_err(|e| e.to_string())?;
+            let yo = crate::ejecutable().map_err(|e| e.to_string())?;
             escribir(que, &json!({ "fase": "instalando" }))?;
             crate::guardia::registrar_unidad(&unidad(que));
             let r = crate::ayudante::orden(
@@ -154,6 +155,10 @@ fn hacer(que: &str) -> Result<(), String> {
             crate::sshd::por_defecto()?;
             apt("openssh-server")?;
             crate::ayudante::orden("systemctl", &["enable", "--now", "ssh"], None).map(|_| ())
+        }
+        "red" => {
+            apt("cifs-utils")?;
+            apt("nfs-common")
         }
         "nfs" => {
             apt("nfs-kernel-server")?;

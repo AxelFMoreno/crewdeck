@@ -124,7 +124,9 @@ pub fn analizar_ss(s: &str) -> Vec<Value> {
         let dir = dir.trim_start_matches('[').trim_end_matches(']');
         let dir = dir.split('%').next().unwrap_or(dir).to_string();
         let proceso = l.split("((\"").nth(1).and_then(|x| x.split('"').next()).map(String::from);
-        v.push(json!({ "proto": proto, "direccion": dir, "puerto": puerto, "proceso": proceso }));
+        // Todos los procesos que comparten el socket (`users:(("a",pid=1,fd=3),("b",pid=2,fd=3))`).
+        let pids: Vec<u32> = l.split("pid=").skip(1).filter_map(|x| x.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()).collect();
+        v.push(json!({ "proto": proto, "direccion": dir, "puerto": puerto, "proceso": proceso, "pids": pids }));
     }
     v
 }
@@ -246,6 +248,9 @@ mod pruebas {
                  tcp LISTEN 0 128 0.0.0.0:8080 0.0.0.0:* users:((\"crewdeck\",pid=1,fd=17))\n\
                  tcp LISTEN 0 128 [::]:22 [::]:*\n";
         let v = analizar_ss(s);
+        assert_eq!(v[1]["pids"], json!([1]));
+        assert_eq!(v[2]["pids"], json!([]));
+        assert_eq!(analizar_ss("tcp LISTEN 0 511 0.0.0.0:3090 0.0.0.0:* users:((\"node\",pid=26866,fd=18),(\"node\",pid=27001,fd=18))\n")[0]["pids"], json!([26866, 27001]));
         assert_eq!(v.len(), 3);
         assert_eq!(v[0]["direccion"], "127.0.0.53");
         assert_eq!(v[1]["puerto"], 8080);

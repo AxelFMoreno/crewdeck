@@ -1,4 +1,6 @@
 'use strict';
+const fs = require('fs');
+const path = require('path');
 /*
   Explorador de archivos falso para la API de pruebas («Contrato de S4b» de PLAN-FASE2.md):
   fuentes, lista, descargar (y ver=1), subir (cuerpo en bruto), carpeta, renombrar, mover y borrar
@@ -38,9 +40,9 @@ module.exports = function crearArchivos({ json, error }) {
     { id: 'disco:datos', nombre: 'datos', tipo: 'disco', ruta: '/mnt/crewdeck/datos', existe: true, escritura: true, total: 931 * G, libre: 612 * G,
       raiz: carpeta({
         Fotos: carpeta({
-          'atardecer.png': archivo(png(320, 200, [230, 120, 60]), 5000),
+          'atardecer.png': archivo(png(320, 200, [230, 120, 60]), 5000 + (process.argv.includes('--visores') ? 86400 * 75 : 0)),
           'bosque.png': archivo(png(320, 200, [40, 140, 80]), 6000),
-          'mar.jpg': archivo(png(200, 320, [40, 100, 200]), 7000),
+          'mar.jpg': archivo(png(200, 320, [40, 100, 200]), 7000 + (process.argv.includes('--visores') ? 86400 * 400 : 0)),
           Viaje: carpeta({ 'playa.png': archivo(png(240, 160, [240, 210, 120])) }),
         }, 3000),
         Videos: carpeta({ 'cumple.mp4': archivo(Buffer.alloc(2048), 90000, 734003200) }),
@@ -51,6 +53,18 @@ module.exports = function crearArchivos({ json, error }) {
           'presupuesto.csv': archivo('concepto,monto\ndisco,1500\n', 50000),
         }, 4000),
         'Vacía': carpeta({}, 500000),
+        // Estante (ene-2027); solo con --estante.
+        ...(process.argv.includes('--estante') ? { Descargas: carpeta({ 'lento.bin': archivo(Buffer.alloc(64), 3000, 31457280), 'guia.txt': archivo('Pasos.\n', 3000) }, 3000) } : {}),
+        // Visores de Archivos (ene-2027); solo con --visores.
+        ...(process.argv.includes('--visores') ? { Visores: carpeta({
+          'datos.json': archivo('{"nombre":"Crewdeck","discos":[{"id":"datos","libre":612}],"ok":true}', 410000),
+          'lista.md': archivo('# Pendientes\n\n- **Probar** los visores\n- Revisar discos\n', 410000),
+          'modelo.glb': archivo(fs.readFileSync(path.join(__dirname, 'datos', 'modelo.glb')), 410000),
+          'fotos-2026.zip': archivo(Buffer.alloc(2048), 410000, 157286400),
+          'tabla.csv': archivo('mes,gasto\nenero,1500\nfebrero,900\n', 410000),
+        }, 410000) } : {}),
+        // Discos de máquinas para «Importar una máquina» (ene-2027); solo con --maquinas, para no cambiar las demás pruebas.
+        ...(process.argv.includes('--maquinas') ? { Maquinas: carpeta({ 'ubuntu-vieja.qcow2': archivo(Buffer.alloc(4096), 400000, 6442450944), 'con-base.qcow2': archivo(Buffer.alloc(4096), 400000, 1073741824), 'notas.txt': archivo('x\n', 400000) }, 400000) } : {}),
         'respaldo-2026-12.zip': archivo(Buffer.alloc(4096), 300000, 1288490188),
         'leeme.md': archivo('# Disco de datos\nAquí viven las fotos y los documentos de la casa.\n', 800000),
         '.env': archivo('NO_LEER=1\n', 900000),
@@ -104,6 +118,29 @@ module.exports = function crearArchivos({ json, error }) {
   }
 
   // Fuente + ruta → { f, p, nodo } o responde el error y devuelve null.
+  const COPIAS = []; let COPIA_N = 0;
+  const ETQ = { defs: new Map(), items: [] };
+  const vistaCopia = (c) => ({ id: c.id, mover: c.mover, fuente_destino: c.fuente_destino, ruta_destino: c.ruta_destino, estado: c.fin ? c.estado : (c._pausa ? 'pausado' : 'copiando'), total: c.total, hechos: c.hechos, creado: c.creado, fin: c.fin, actual: c.actual,
+    elementos: c.elementos.map((x) => ({ nombre: x.nombre, tam: x.tam, estado: x.estado, error: x.error, como: x.como })) });
+  const copiaNodo = (n) => n.tipo === 'carpeta' ? { ...n, hijos: new Map([...n.hijos].map(([k, v]) => [k, copiaNodo(v)])) } : { ...n };
+  // Cada consulta copia un elemento (el «lento.bin» tarda tres consultas, para ver la pausa).
+  function avanzaCopia(c) {
+    if (c.fin || c._pausa) return;
+    const x = c.elementos[c._i];
+    if (!x) { c.fin = ahora(); c.actual = null; c.estado = c.elementos.some((e) => e.estado === 'error') ? 'con_errores' : 'hecho'; return; }
+    c.actual = x.nombre; x.estado = 'copiando';
+    if (x.nombre === 'lento.bin' && (x._vueltas = (x._vueltas || 0) + 1) < 8) { c.hechos += Math.floor(x.tam / 8); return; }
+    const padre = buscar(x._f.raiz, x._p.slice(0, -1)), n = padre && padre.hijos.get(x.nombre);
+    if (!n) { x.estado = 'error'; x.error = 'ya no existe'; c._i++; return; }
+    let nom = x.nombre, k = 2;
+    const punto = x.nombre.lastIndexOf('.'), base = punto > 0 ? x.nombre.slice(0, punto) : x.nombre, ext = punto > 0 ? x.nombre.slice(punto) : '';
+    while (c._dest.hijos.has(nom)) nom = `${base} (${k++})${ext}`;
+    c._dest.hijos.set(nom, c.mover ? n : copiaNodo(n));
+    if (c.mover) padre.hijos.delete(x.nombre);
+    if (nom !== x.nombre) x.como = nom;
+    x.estado = 'hecho'; c._i++;
+    c.hechos = c.elementos.filter((e) => e.estado === 'hecho').reduce((t, e) => t + e.tam, 0);
+  }
   function resolver(res, fuente, ruta, { escribir = false, nodo = true } = {}) {
     if (YO && YO.rol === 'miembro' && fuente !== 'personal') return error(res, 403, 'Solo tienes acceso a tu carpeta personal'), null;
     const f = fuente === 'personal' && YO ? personalDe(YO) : FUENTES.find((x) => x.id === fuente);
@@ -160,6 +197,15 @@ module.exports = function crearArchivos({ json, error }) {
       return json(res, 200, lista(r.f, r.p, r.nodo)), true;
     }
 
+    if (ruta_m === 'GET /api/archivos/comprimido') {
+      const r = resolver(res, q.get('fuente'), q.get('ruta'));
+      if (!r) return true;
+      const nombre = r.p[r.p.length - 1] || '';
+      if (!/\.(zip|tar|tgz)$|\.tar\.gz$/i.test(nombre)) return error(res, 400, 'Solo se ve por dentro un zip, tar o tar.gz (los 7z y rar, descárgalos)'), true;
+      const entradas = [{ nombre: 'fotos', tam: null, carpeta: true }, ...Array.from({ length: 40 }, (_, i) => ({ nombre: `fotos/IMG_${String(i + 1).padStart(4, '0')}.jpg`, tam: 3_500_000 + i * 1000, carpeta: false }))];
+      return json(res, 200, { formato: 'zip', entradas, total: entradas.length, cortado: false, tam_total: entradas.reduce((t, x) => t + (x.tam || 0), 0) }), true;
+    }
+
     if (ruta_m === 'GET /api/archivos/descargar') {
       const r = resolver(res, q.get('fuente'), q.get('ruta'));
       if (!r) return true;
@@ -168,8 +214,8 @@ module.exports = function crearArchivos({ json, error }) {
       if (esSensible(nombre)) return error(res, 403, 'Este archivo es sensible: no se descarga desde el explorador.'), true;
       const mime = mimeDe(nombre);
       const cab = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Content-Length': r.nodo.datos.length };
-      if (q.get('ver') === '1') {
-        if (!VER.test(mime)) return error(res, 400, 'Este tipo de archivo no tiene vista previa.'), true;
+      // Como el núcleo: con ver=1, lo que no se muestra en línea se sirve igual, como descarga (los visores lo leen con fetch).
+      if (q.get('ver') === '1' && VER.test(mime)) {
         res.writeHead(200, { ...cab, 'Content-Type': mime.startsWith('text/') || mime === 'application/json' ? 'text/plain; charset=utf-8' : mime,
           'Content-Disposition': 'inline', 'Content-Security-Policy': 'sandbox' });
       } else {
@@ -217,6 +263,103 @@ module.exports = function crearArchivos({ json, error }) {
       padre.hijos.set(nuevo, r.nodo);
       r.nodo.modificado = ahora();
       return json(res, 200, { ruta: unir([...r.p.slice(0, -1), nuevo]) }), true;
+    }
+
+    // Etiquetas (ene-2027): por usuario, en memoria.
+    if (ruta.startsWith('/api/archivos/etiquetas')) {
+      const COL = ['rojo', 'naranja', 'amarillo', 'verde', 'azul', 'morado', 'gris'];
+      const D = ETQ.defs.get(YO.id) || ETQ.defs.set(YO.id, new Map()).get(YO.id);
+      const mias = () => ETQ.items.filter((x) => x.u === YO.id);
+      const defs = () => [...D].sort((a, b) => a[0].localeCompare(b[0])).map(([nombre, color]) => ({ nombre, color, n: mias().filter((x) => x.e === nombre).length }));
+      if (ruta_m === 'GET /api/archivos/etiquetas') {
+        const en = {}, pre = (q.get('ruta') || '/').replace(/\/$/, '');
+        for (const x of mias()) if (x.f === q.get('fuente') && x.r.startsWith(pre + '/') && !x.r.slice(pre.length + 1).includes('/')) (en[x.r.slice(pre.length + 1)] = en[x.r.slice(pre.length + 1)] || []).push(x.e);
+        return json(res, 200, { etiquetas: defs(), en, colores: COL }), true;
+      }
+      if (ruta_m === 'POST /api/archivos/etiquetas') {
+        for (const n of cuerpo.poner || []) {
+          if (!D.has(n)) D.set(n, COL.includes(cuerpo.color) ? cuerpo.color : COL[D.size % COL.length]);
+          for (const r of cuerpo.rutas) if (!ETQ.items.some((x) => x.u === YO.id && x.f === cuerpo.fuente && x.r === r && x.e === n)) ETQ.items.push({ u: YO.id, f: cuerpo.fuente, r, e: n });
+        }
+        for (const n of cuerpo.quitar || []) ETQ.items = ETQ.items.filter((x) => !(x.u === YO.id && x.f === cuerpo.fuente && cuerpo.rutas.includes(x.r) && x.e === n));
+        return json(res, 200, { etiquetas: defs() }), true;
+      }
+      if (ruta_m === 'PATCH /api/archivos/etiquetas') {
+        const n = cuerpo.nombre;
+        if (cuerpo.borrar) { D.delete(n); ETQ.items = ETQ.items.filter((x) => !(x.u === YO.id && x.e === n)); }
+        else {
+          if (cuerpo.color) D.set(n, cuerpo.color);
+          if (cuerpo.nuevo && cuerpo.nuevo !== n) { if (D.has(cuerpo.nuevo)) return error(res, 409, 'Ya tienes una etiqueta con ese nombre'), true; D.set(cuerpo.nuevo, D.get(n)); D.delete(n); mias().forEach((x) => { if (x.e === n) x.e = cuerpo.nuevo; }); }
+        }
+        return json(res, 200, { etiquetas: defs() }), true;
+      }
+      if (ruta_m === 'GET /api/archivos/etiquetas/con') {
+        const resultados = [];
+        for (const x of mias().filter((x) => x.e === q.get('etiqueta'))) {
+          const fu = x.f === 'personal' ? personalDe(YO) : FUENTES.find((y) => y.id === x.f);
+          const n = fu && fu.raiz && buscar(fu.raiz, partes(x.r));
+          if (!n) continue;
+          const nom = x.r.split('/').pop();
+          resultados.push({ fuente: x.f, fuente_nombre: fu.nombre, carpeta: x.r.slice(0, -nom.length - 1) || '/', ruta: x.r, nombre: nom, tipo: n.tipo === 'carpeta' ? 'carpeta' : 'archivo', tam: n.tipo === 'archivo' ? (n.tam || n.datos.length) : 0, modificado: n.modificado, sensible: false });
+        }
+        return json(res, 200, { resultados, total: resultados.length, olvidados: 0 }), true;
+      }
+    }
+    // Buscar en todos los discos (ene-2027): recorre el árbol falso en cada consulta.
+    if (ruta_m === 'GET /api/archivos/buscar') {
+      const plano = (x) => String(x).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+      const qq = plano((q.get('q') || '').trim()), palabras = qq.split(/\s+/).filter(Boolean);
+      if (qq.length < 2) return error(res, 400, 'Escribe al menos dos letras'), true;
+      const fs_ = [personalDe(YO), ...(YO.rol === 'administrador' ? FUENTES.filter((f) => f.existe && f.raiz) : [])];
+      const res_ = [];
+      for (const f of fs_) (function rec(n, dir) {
+        for (const [nom, h] of n.hijos) {
+          if (nom === PAPELERA) continue;
+          const c = plano(nom);
+          if (palabras.every((w) => c.includes(w))) res_.push({ s: c === qq || c.replace(/\.[^.]*$/, '') === qq ? 0 : c.startsWith(qq) ? 1 : 3, x: { fuente: f.id, fuente_nombre: f.nombre, carpeta: dir || '/', ruta: `${dir}/${nom}`, nombre: nom, tipo: h.tipo === 'carpeta' ? 'carpeta' : 'archivo', tam: h.tipo === 'archivo' ? (h.tam || h.datos.length) : 0, modificado: h.modificado, sensible: h.tipo === 'archivo' && esSensible(nom) } });
+          if (h.tipo === 'carpeta') rec(h, `${dir}/${nom}`);
+        }
+      })(f.raiz, '');
+      res_.sort((a, b) => a.s - b.s || a.x.carpeta.length - b.x.carpeta.length);
+      return json(res, 200, { resultados: res_.slice(0, Math.min(500, Number(q.get('limite')) || 200)).map((r) => r.x), total: res_.length, indexado: ahora() - 600, tarda_ms: 40, cortado: false, en_curso: false }), true;
+    }
+    if (ruta_m === 'POST /api/archivos/buscar/reindexar') return json(res, 202, { en_curso: true }), true;
+
+    // Estante (ene-2027): copias/movimientos en segundo plano con progreso simulado (un trozo por consulta).
+    if (ruta_m === 'GET /api/archivos/estante') {
+      for (const c of COPIAS) avanzaCopia(c);
+      return json(res, 200, { copias: COPIAS.filter((c) => c.usuario === YO.id).map(vistaCopia) }), true;
+    }
+    if (ruta_m === 'POST /api/archivos/estante') {
+      if (!Array.isArray(cuerpo.origenes) || !cuerpo.origenes.length) return error(res, 400, 'No hay nada que copiar'), true;
+      const d = cuerpo.destino || {};
+      const r = resolver(res, d.fuente, d.ruta || '/', { escribir: true });
+      if (!r) return true;
+      if (r.nodo.tipo !== 'carpeta') return error(res, 400, 'El destino no es una carpeta'), true;
+      const elementos = [];
+      for (const o of cuerpo.origenes) {
+        const ro = resolver(res, o.fuente, o.ruta, { escribir: !!cuerpo.mover });
+        if (!ro) return true;
+        if (!ro.p.length) return error(res, 400, 'No se puede copiar una fuente entera'), true;
+        if (o.fuente === d.fuente && r.p.length >= ro.p.length && ro.p.every((x, i) => r.p[i] === x)) return error(res, 400, 'No se puede copiar una carpeta dentro de sí misma'), true;
+        const tam = (function med(n) { return n.tipo === 'carpeta' ? [...n.hijos.values()].reduce((t, h) => t + med(h), 0) : n.tipo === 'archivo' ? (n.tam || n.datos.length) : 0; })(ro.nodo);
+        elementos.push({ nombre: ro.p[ro.p.length - 1], tam, estado: 'pendiente', error: null, como: null, _f: ro.f, _p: ro.p });
+      }
+      const c = { id: ++COPIA_N, usuario: YO.id, mover: !!cuerpo.mover, fuente_destino: d.fuente, ruta_destino: d.ruta || '/', estado: 'copiando', total: elementos.reduce((t, x) => t + x.tam, 0), hechos: 0, creado: ahora(), fin: null, actual: null, elementos, _dest: r.nodo, _pausa: false, _i: 0 };
+      COPIAS.push(c);
+      return json(res, 202, vistaCopia(c)), true;
+    }
+    const mCp = /^POST \/api\/archivos\/estante\/(\d+)\/(pausar|seguir|cancelar|quitar)$/.exec(ruta_m);
+    if (mCp) {
+      const i = COPIAS.findIndex((c) => c.id === +mCp[1] && c.usuario === YO.id);
+      if (i < 0) return error(res, 404, 'Esa copia ya no está'), true;
+      const c = COPIAS[i], acc = mCp[2];
+      if (acc === 'quitar') { if (!c.fin) return error(res, 409, 'Primero cancélala o espera a que termine'), true; COPIAS.splice(i, 1); return json(res, 200, { ok: true }), true; }
+      if (c.fin) return error(res, 409, 'Esa copia ya terminó'), true;
+      if (acc === 'pausar') c._pausa = true;
+      if (acc === 'seguir') c._pausa = false;
+      if (acc === 'cancelar') { c.elementos.forEach((x) => { if (x.estado !== 'hecho') x.estado = 'cancelado'; }); c.estado = 'cancelado'; c.fin = ahora(); c.actual = null; }
+      return json(res, 200, vistaCopia(c)), true;
     }
 
     if (ruta_m === 'POST /api/archivos/mover' || ruta_m === 'POST /api/archivos/borrar') {

@@ -985,7 +985,7 @@ pub fn atender_root(accion: &str, a: &Value, gid: u32) -> Result<Value, String> 
                 let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o750));
             }
             escribir_estado(&dir, gid, &json!({ "trabajo": t["trabajo"], "accion": t["accion"], "fase": "empezando", "empezo": crate::datos::ahora() }));
-            let yo = std::env::current_exe().map_err(|e| e.to_string())?;
+            let yo = crate::ejecutable().map_err(|e| e.to_string())?;
             // Modo blindado: esta unidad la lanza Crewdeck y puede leer la clave del respaldo en secretos/.
             crate::guardia::registrar_unidad(&unidad);
             let o = Command::new("systemd-run")

@@ -269,6 +269,8 @@ pub fn al_arrancar(e: Estado) {
                                 evento_nucleo(&e, "historial_borrado", true, "El historial del guardia del ayudante se borró o se rehízo (alguien tocó /var/lib/crewdeck-guardia)");
                             }
                             let _ = e.0.datos.poner_ajuste("seguridad_serie", &nueva);
+                            let _ = e.0.datos.poner_ajuste("seguridad_cadena_n", "0");
+                            let _ = e.0.datos.poner_ajuste("seguridad_cadena_h", "");
                             let todos = crate::ayudante::pedir("guardia_eventos", json!({ "desde": 0 }), Duration::from_secs(8)).await.unwrap_or(r.clone());
                             guardar_eventos(&e, &todos);
                             let _ = e.0.datos.poner_ajuste("seguridad_seq", &todos["seq"].as_u64().unwrap_or(0).to_string());
@@ -280,6 +282,7 @@ pub fn al_arrancar(e: Estado) {
                                 }
                             }
                         }
+                        revisar_cadena(&e, &r).await;
                     }
                 }
                 Err(_) => {
@@ -293,6 +296,45 @@ pub fn al_arrancar(e: Estado) {
             tokio::time::sleep(Duration::from_secs(5)).await;
         }
     });
+}
+
+/// Cadena firmada del historial del guardia: el núcleo guarda el último eslabón que vio y, cuando cambia (o cada 10
+/// min), pregunta si el archivo sigue cuadrando y si ese eslabón sigue en él. Si no, alguien editó o recortó el historial.
+async fn revisar_cadena(e: &Estado, r: &Value) {
+    use std::sync::atomic::AtomicI64;
+    static ULTIMA: AtomicI64 = AtomicI64::new(0);
+    let Some(n) = r["cadena"]["n"].as_u64() else { return }; // ayudante de antes de la cadena
+    let h = r["cadena"]["h"].as_str().unwrap_or("");
+    let n0 = ajuste_num(e, "seguridad_cadena_n");
+    let h0 = e.0.datos.ajuste("seguridad_cadena_h").unwrap_or_default();
+    let ahora = crate::datos::ahora();
+    if n == n0 && h == h0 && ahora - ULTIMA.load(Ordering::Relaxed) < 600 {
+        return;
+    }
+    let Ok(v) = crate::ayudante::pedir("guardia_verificar", json!({ "n": n0, "h": h0 }), Duration::from_secs(8)).await else { return };
+    ULTIMA.store(ahora, Ordering::Relaxed);
+    let cabeza = format!("{}:{}", v["cabeza"]["n"], v["cabeza"]["h"].as_str().unwrap_or(""));
+    let fallo = if v["integra"] == false {
+        Some(("historial_alterado", format!("El historial del guardia (/var/lib/crewdeck-guardia/eventos.jsonl) se modificó a mano: {}", v["motivo"].as_str().unwrap_or("la cadena de firmas no cuadra"))))
+    } else if v["contiene"] == false {
+        Some(("historial_recortado", "Faltan avisos en el historial del guardia: alguien borró las últimas líneas de /var/lib/crewdeck-guardia/eventos.jsonl".to_string()))
+    } else {
+        None
+    };
+    if let Some((tipo, texto)) = fallo {
+        // Un aviso por cada estado roto (no cada 10 min mientras siga igual).
+        if e.0.datos.ajuste("seguridad_cadena_aviso").as_deref() != Some(cabeza.as_str()) {
+            let _ = e.0.datos.poner_ajuste("seguridad_cadena_aviso", &cabeza);
+            evento_nucleo(e, tipo, true, &texto);
+        }
+        if v["integra"] == false {
+            return; // se sigue comprobando contra el último eslabón bueno
+        }
+    }
+    if let Some(cn) = v["cabeza"]["n"].as_u64() {
+        let _ = e.0.datos.poner_ajuste("seguridad_cadena_n", &cn.to_string());
+        let _ = e.0.datos.poner_ajuste("seguridad_cadena_h", v["cabeza"]["h"].as_str().unwrap_or(""));
+    }
 }
 
 /// Al detener el núcleo con el blindado activo: aviso antes de irse (si no lo detuvo Crewdeck, alguien lo hizo).
@@ -331,10 +373,19 @@ pub async fn ver(State(e): State<Estado>, h: HeaderMap) -> R<Json<Value>> {
     let u = ultimo();
     let (n, _) = sin_revisar(&e);
     let ultimo_respaldo = respaldo_cifrado(&e);
+    // Las cuotas de la bóveda vienen por número de agente: se les pone el nombre.
+    let mut boveda = u["boveda"].clone();
+    if let Some(l) = boveda["cuotas"]["agentes"].as_array_mut() {
+        for a in l.iter_mut() {
+            if let Some(ag) = a["agente"].as_i64().and_then(|id| e.0.datos.agente(id)) {
+                a["nombre"] = json!(ag.nombre);
+            }
+        }
+    }
     Ok(Json(json!({
         "ayudante": RESPONDE.load(Ordering::Relaxed),
         "blindado": u["blindado"],
-        "boveda": u["boveda"],
+        "boveda": boveda,
         "bloqueado": bloqueado(),
         "sin_revisar": n,
         "respaldo": { "ultimo": ultimo_respaldo, "reciente": ultimo_respaldo.is_some_and(|m| crate::datos::ahora() - m < 30 * 86400) },
@@ -395,6 +446,8 @@ pub struct ConClave {
     /// PIN del TPM (poner) o palabras de recuperación (quitar el PIN).
     pin: Option<String>,
     palabras: Option<String>,
+    /// Cuota de la bóveda por agente, en MB (0 = sin límite).
+    mb: Option<u64>,
 }
 
 fn args_admin(e: &Estado, u: &crate::datos::Usuario, contrasena: &str) -> Value {
@@ -421,6 +474,19 @@ pub async fn blindado(State(e): State<Estado>, ConnectInfo(dir): ConnectInfo<Soc
     let accion = if activar { "blindado_activar" } else { "blindado_desactivar" };
     let r = crate::ayudante::pedir(accion, args_admin(&e, &u, &p.contrasena), Duration::from_secs(120)).await.map_err(de_ayudante)?;
     crate::bitacora::anotar(&e, "seguridad", &format!("{} {} el modo blindado desde {}", u.usuario, if activar { "activó" } else { "desactivó" }, dir.ip()), Value::Null);
+    refrescar().await;
+    Ok(Json(r))
+}
+
+/// POST /api/seguridad/cuotas {mb, contrasena, codigo}: cuota de cada agente en la bóveda (la activa si la bóveda es
+/// de antes: para los agentes un momento).
+pub async fn cuotas(State(e): State<Estado>, ConnectInfo(dir): ConnectInfo<SocketAddr>, h: HeaderMap, Json(p): Json<ConClave>) -> R<Json<Value>> {
+    let u = admin(&e, &h)?;
+    exigir_reautenticacion(&e, dir.ip(), &u, &p.contrasena, &p.codigo)?;
+    let mut a = args_admin(&e, &u, &p.contrasena);
+    a["mb"] = json!(p.mb);
+    let r = crate::ayudante::pedir("boveda_cuotas", a, Duration::from_secs(180)).await.map_err(de_ayudante)?;
+    crate::bitacora::anotar(&e, "seguridad", &format!("{} puso la cuota de la bóveda por agente en {} desde {}", u.usuario, match r["mb"].as_u64() { Some(0) => "sin límite".to_string(), Some(m) => format!("{m} MB"), None => "?".into() }, dir.ip()), Value::Null);
     refrescar().await;
     Ok(Json(r))
 }

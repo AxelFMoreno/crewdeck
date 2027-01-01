@@ -508,9 +508,15 @@ async function aparte() {
     console.log('Memoria');
     w.location.hash = '#/memoria';
     await hasta(() => d().querySelectorAll('.me-p').length === 4, 'franja de pendientes: 4 próximos (sin el de 20 días ni el hecho)');
-    const venc = d().querySelector('.me-p.vencido');
-    ok(venc && /Vencido/.test(venc.textContent) && venc.querySelector('use[href="#i-aviso"]') && /Renovar el certificado/.test(venc.textContent), 'el vencido lleva icono y texto «Vencido»');
-    ok(/Hoy/.test(texto(w, '.me-p.hoy')), 'el de hoy dice «Hoy»');
+    const venc = d().querySelector('details.me-pg-vencido');
+    ok(venc && /Vencidos/.test(venc.querySelector('summary').textContent) && venc.querySelector('summary use[href="#i-aviso"]') && /Renovar el certificado/.test(venc.textContent) && !venc.open, 'vencidos: grupo aparte con icono, plegado');
+    ok(/Revisar los respaldos/.test(texto(w, 'details.me-pg-hoy')) && d().querySelector('details.me-pg-hoy').open, 'el de hoy en su grupo «Hoy», abierto');
+    const bp = d().querySelector('#me-pend-t');
+    ok(bp && bp.getAttribute('aria-expanded') === 'false' && d().querySelector('#me-pend-l').hidden && /1 vencido(?!s)/.test(texto(w, '#me-pend-cuenta')), 'la franja empieza plegada y muestra cuántos hay');
+    bp.click();
+    ok(!d().querySelector('#me-pend-l').hidden && bp.getAttribute('aria-expanded') === 'true' && w.localStorage.getItem('cd.me.pend') === 'abierto', 'se despliega y lo recuerda');
+    bp.click();
+    ok(d().querySelector('#me-pend-l').hidden, 'y se vuelve a plegar');
     await hasta(() => d().querySelectorAll('.me-arch').length === 6 && d().querySelector('details[data-dir="proyectos/notas"]'), 'árbol con 6 archivos y carpetas anidadas');
     await hasta(() => /Plantilla: LEEME.md|Eco 1: proyectos\/notas\/ideas.md/.test(texto(w, '#me-rec-l')), 'sin archivo abierto: cambios recientes');
     const dir = d().querySelector('details[data-dir="proyectos"]');
@@ -545,11 +551,11 @@ async function aparte() {
     await hasta(() => /Memoria compartida/.test(texto(w, '#me-panel')), 'cambiar de archivo con borrador');
     clic(w, '.me-arch[data-ruta="proyectos/pixel-prueba.md"]');
     await hasta(() => d().querySelector('#me-ed textarea') && /negrita/.test(d().querySelector('#me-ed textarea').value), 'el borrador se recupera al volver');
-    clic(w, '#me-ed button[type=submit]');
+    clic(w, 'button[type=submit][form=me-ed]');
     await hasta(() => d().querySelector('#me-panel .md strong'), 'guardar: vuelve a la vista previa');
     ok(!d().querySelector('#me-panel script') && /&lt;script|<script>/.test(d().querySelector('#me-panel .md').textContent) && !d().querySelector('#me-panel a[href^="javascript"]'), 'HTML escapado y sin enlaces javascript:');
     ok(/Web \(admin\): proyectos\/pixel-prueba.md/.test(d().querySelector('#me-t-historial').textContent + texto(w, '#me-panel')) || /Historial \(2\)/.test(texto(w, '#me-t-historial')), 'el historial suma el guardado');
-    clic(w, '#me-t-editar'); escribir(w, '#me-ed textarea', ''); clic(w, '#me-ed button[type=submit]');
+    clic(w, '#me-t-editar'); escribir(w, '#me-ed textarea', ''); clic(w, 'button[type=submit][form=me-ed]');
     await hasta(() => /Archivo vacío/.test(texto(w, '#me-panel')), 'vaciar el archivo');
 
     console.log('Repositorios');
@@ -618,17 +624,17 @@ async function aparte() {
     await hasta(() => tarjSala('Casa') && tarjSala('Pruebas del eco'), 'lista de salas');
     ok(/Eco 1/.test(tarjSala('Casa').querySelector('.ch-tarj-ags').textContent) && tarjSala('Casa').querySelector('.ch-ult').textContent.trim(), 'tarjeta: agentes y último mensaje');
     clic(w, '[data-ch="nueva"]');
-    clic(w, '#ch-form button[type=submit]');
-    ok(/1 a 60/.test(texto(w, '#ch-form .error')), 'nueva sala sin nombre: error');
-    escribir(w, '#ch-form [name=nombre]', 'Casa');
-    clic(w, '#ch-form button[type=submit]');
-    ok(/al menos un agente/.test(texto(w, '#ch-form .error')), 'nueva sala sin agentes: error');
-    [...d().querySelectorAll('#ch-form [data-ch="ag-poner"]')].find((b) => /Eco 1/.test(b.textContent)).click();
-    ok(d().querySelectorAll('#ch-form .ch-orden li').length === 1, 'agregar agente al orden');
-    clic(w, '#ch-form button[type=submit]');
-    await hasta(() => /existe|Ya hay/i.test(texto(w, '#ch-form .error')), 'nombre repetido: error de la API');
-    escribir(w, '#ch-form [name=nombre]', 'Pixel chat');
-    clic(w, '#ch-form button[type=submit]');
+    clic(w, 'form[data-ch-form=nueva] button[type=submit]');
+    ok(/1 a 60/.test(texto(w, 'form[data-ch-form=nueva] .error')), 'nueva sala sin nombre: error');
+    escribir(w, 'form[data-ch-form=nueva] [name=nombre]', 'Casa');
+    clic(w, 'form[data-ch-form=nueva] button[type=submit]');
+    ok(/al menos un agente/.test(texto(w, 'form[data-ch-form=nueva] .error')), 'nueva sala sin agentes: error');
+    [...d().querySelectorAll('form[data-ch-form=nueva] [data-ch="ag-poner"]')].find((b) => /Eco 1/.test(b.textContent)).click();
+    ok(d().querySelectorAll('form[data-ch-form=nueva] .ch-orden li').length === 1, 'agregar agente al orden');
+    clic(w, 'form[data-ch-form=nueva] button[type=submit]');
+    await hasta(() => /existe|Ya hay/i.test(texto(w, 'form[data-ch-form=nueva] .error')), 'nombre repetido: error de la API');
+    escribir(w, 'form[data-ch-form=nueva] [name=nombre]', 'Pixel chat');
+    clic(w, 'form[data-ch-form=nueva] button[type=submit]');
     await hasta(() => /^#\/chat\/\d+$/.test(w.location.hash) && d().querySelector('#ch-texto'), 'crear sala abre la sala');
     await hasta(() => texto(w, '#ch-nombre') === 'Pixel chat' && d().querySelector('.ch-vacio'), 'sala nueva: título y vacío');
     ok(/Exportar/.test(texto(w, '#ch-exportar')) && /\/api\/salas\/\d+\/exportar$/.test(d().querySelector('#ch-exportar').getAttribute('href')), 'enlace Exportar .md');
@@ -660,7 +666,7 @@ async function aparte() {
     await hasta(() => texto(w, '#ch-nombre') === 'Casa' && d().querySelectorAll('#ch-msgs .cm').length >= 50, 'abrir Casa');
     const n0 = d().querySelectorAll('#ch-msgs .cm').length;
     ok(!d().querySelector('#ch-antes').hidden, 'hay «Cargar anteriores»');
-    ok(d().querySelector('.cm-img img') && d().querySelector('.cm-ficha') && /Modelo 3D/.test(texto(w, '#ch-msgs')), 'adjuntos: miniatura, descarga y .glb');
+    ok(d().querySelector('.cm-img img') && d().querySelector('.cm-ficha') && d().querySelector('.cm-3d .visor3d[data-modelo]'), 'adjuntos: miniatura, descarga y .glb con visor 3D');
     ok(d().querySelector('details.cm-proc') && /pasos?/.test(texto(w, 'details.cm-proc summary')), 'tarjeta de proceso plegable');
     ok(d().querySelectorAll('.ch-ag').length === 2, 'barra de agentes');
     // Panel de consumo: Claude con sus ventanas de la cuenta; Eco sin datos de cuenta.
@@ -744,9 +750,11 @@ async function aparte() {
     await hasta(() => d().querySelectorAll('#ch-msgs .cm').length > n0, 'cargar anteriores');
     w.location.hash = '#/chat';
     await hasta(() => tarjSala('Pixel chat'), 'volver a la lista');
-    tarjSala('Pixel chat').querySelector('[data-ch="panel"][data-panel="borrar"]').click();
-    await hasta(() => tarjSala('Pixel chat').querySelector('form[data-ch-form=borrar]'), 'borrar pide confirmar');
-    tarjSala('Pixel chat').querySelector('form[data-ch-form=borrar] button[type=submit]').click();
+    tarjSala('Pixel chat').querySelector('.ch-mas').click();
+    await hasta(() => d().querySelector('.ch-menu [data-panel="borrar"]'), 'menú de la sala');
+    d().querySelector('.ch-menu [data-panel="borrar"]').click();
+    await hasta(() => d().querySelector('.bk-capa form[data-ch-form=borrar]'), 'borrar pide confirmar');
+    d().querySelector('.bk-capa form[data-ch-form=borrar] button[type=submit]').click();
     await hasta(() => !tarjSala('Pixel chat'), 'borrar sala');
 
     // Último mensaje solo con adjuntos: la lista dice «Adjunto» (ultimo no trae adjuntos).
@@ -764,9 +772,13 @@ async function aparte() {
       ok(tc.length >= 1 && tc.some((b) => /Claude A/.test(b.textContent) && /modo terminal/.test(b.textContent) && b.querySelector('.ag-ic')) && !tc.some((b) => /Eco/.test(b.textContent)), 'chats: modo terminal con icono, nombre y descripción (no para Eco)');
       const ultima = [...d().querySelectorAll('#ch-lista .ch-tarj')].pop();
       const nom = ultima.querySelector('.ch-tarj-cab b').textContent;
-      ultima.querySelector('[data-ch="fijar"]').click();
+      ultima.querySelector('.ch-mas').click();
+      await hasta(() => d().querySelector('.ch-menu [data-ch="fijar"]'), 'chats: menú de la sala');
+      d().querySelector('.ch-menu [data-ch="fijar"]').click();
       await hasta(() => { const p = d().querySelector('#ch-lista .ch-tarj'); return p && p.querySelector('.ch-tarj-cab b').textContent === nom && p.classList.contains('ch-fijada'); }, 'chats: fijar una sala la sube arriba');
-      d().querySelector('#ch-lista .ch-tarj [data-ch="fijar"]').click();
+      d().querySelector('#ch-lista .ch-tarj .ch-mas').click();
+      await hasta(() => d().querySelector('.ch-menu [data-ch="fijar"][aria-pressed="true"]'), 'chats: el menú ofrece soltar');
+      d().querySelector('.ch-menu [data-ch="fijar"]').click();
       await hasta(() => !d().querySelector('#ch-lista .ch-fijada'), 'chats: soltarla');
     }
 
@@ -976,11 +988,11 @@ async function aparte() {
     await hasta(() => d().querySelector('#ch-exportar-todo'), 'Chat: botón «Exportar todos»');
     ok(d().querySelector('#ch-exportar-todo').getAttribute('href') === '/api/salas/exportar', 'Chat: «Exportar todos» apunta a /api/salas/exportar');
     clic(w, '[data-ch="importar"]');
-    await hasta(() => !d().querySelector('#ch-imp').hidden, 'Chat: abre Importar');
-    ponArchivo(w, '#ch-imp input[name=archivo]', JSON.stringify(todo), 'crewdeck-chats.json');
-    escribir(w, '#ch-imp input[name=nombre]', 'Copia');
-    clic(w, '#ch-imp button[type=submit]');
-    await hasta(() => /Entraron/.test(texto(w, '#ch-imp .ch-imp-res')), 'Chat: importa el archivo de «Exportar todos»', 6000);
+    await hasta(() => d().querySelector('.bk-capa form[data-ch-form=importar]'), 'Chat: abre Importar');
+    ponArchivo(w, 'form[data-ch-form=importar] input[name=archivo]', JSON.stringify(todo), 'crewdeck-chats.json');
+    escribir(w, 'form[data-ch-form=importar] input[name=nombre]', 'Copia');
+    clic(w, 'form[data-ch-form=importar] button[type=submit]');
+    await hasta(() => /Entraron/.test(texto(w, 'form[data-ch-form=importar] .ch-imp-res')), 'Chat: importa el archivo de «Exportar todos»', 6000);
     const ls = await pide('GET', '/api/salas');
     const nombresS = (ls.salas || ls).map((s) => s.nombre);
     ok(nombresS.filter((n) => n.startsWith('Copia · ')).length === Object.keys(todo.canales).length, 'Chat: una sala nueva por cada sala exportada');
@@ -1249,27 +1261,28 @@ async function aparte() {
     // Visor de imágenes (el clic del ratón enfoca el botón; jsdom no lo hace solo)
     arItem('bosque.png').querySelector('.ar-abrir').focus();
     arItem('bosque.png').querySelector('.ar-abrir').click();
-    await hasta(() => d().querySelector('#ar .ar-visor img'), 'Archivos: vista previa de la imagen');
-    const img = () => d().querySelector('#ar .ar-visor img');
-    ok(/ver=1/.test(img().getAttribute('src')) && /bosque\.png/.test(decodeURIComponent(img().getAttribute('src'))) && texto(w, '#ar .ar-cuenta') === '2 de 3', 'Archivos: la imagen se pide con ver=1 y cuenta 2 de 3');
-    ok(d().querySelector('#ar .ar-dialogo[role=dialog][aria-modal=true]') && d().activeElement === d().querySelector('#ar [data-ar-dlg=cerrar]'), 'Archivos: el visor es un diálogo y enfoca «Cerrar»');
-    clic(w, '#ar .ar-sig');
-    ok(/mar\.jpg/.test(decodeURIComponent(img().getAttribute('src'))) && texto(w, '#ar .ar-cuenta') === '3 de 3' && d().activeElement === d().querySelector('#ar .ar-sig'), 'Archivos: flecha siguiente (y el foco sigue en ella)');
-    d().querySelector('#ar .ar-capa').dispatchEvent(new w.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
-    ok(/atardecer/.test(decodeURIComponent(img().getAttribute('src'))), 'Archivos: flecha del teclado, da la vuelta');
-    ok(/download/.test(d().querySelector('#ar .ar-visor-pie a').outerHTML) && !/ver=1/.test(d().querySelector('#ar .ar-visor-pie a').getAttribute('href')), 'Archivos: «Descargar» en el visor');
-    d().querySelector('#ar .ar-capa').dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-    ok(!d().querySelector('#ar .ar-capa') && d().activeElement === arItem('bosque.png').querySelector('.ar-abrir'), 'Archivos: Esc cierra y devuelve el foco');
+    // Ideas de Arke (ene-2027): las fotos se abren en la galería con zoom, con todas las de la carpeta.
+    await hasta(() => { const v = d().querySelector('.visor'); return v && !v.hidden && v.querySelector('.visor-lienzo img').getAttribute('src'); }, 'Archivos: la foto se abre en la galería con zoom');
+    const vimg = () => d().querySelector('.visor .visor-lienzo img');
+    ok(/ver=1/.test(vimg().getAttribute('src')) && /bosque\.png/.test(decodeURIComponent(vimg().getAttribute('src'))) && texto(w, '.visor .visor-cont') === '2 / 3', 'Archivos: la foto se pide con ver=1 y cuenta 2 / 3');
+    clic(w, '.visor [data-v=sig]');
+    ok(/mar\.jpg/.test(decodeURIComponent(vimg().getAttribute('src'))) && texto(w, '.visor .visor-cont') === '3 / 3', 'Archivos: siguiente foto en la galería');
+    clic(w, '.visor [data-v=cerrar]');
+    ok(d().querySelector('.visor').hidden && d().activeElement === arItem('bosque.png').querySelector('.ar-abrir'), 'Archivos: cerrar la galería devuelve el foco');
     clic(w, '#ar .ruta-pill [data-ar-ir="/"]');
     await hasta(() => arItem('Documentos'), 'Archivos: al principio');
     arItem('Documentos').querySelector('.ar-abrir').click();
     await hasta(() => arItem('notas.txt'), 'Archivos: Documentos');
     arItem('notas.txt').querySelector('.ar-abrir').click();
-    await hasta(() => /Revisar discos/.test(texto(w, '#ar .ar-texto')), 'Archivos: vista previa de texto');
-    clic(w, '#ar [data-ar-dlg=cerrar]');
+    // (jsdom no descarga con rutas relativas: el contenido se comprueba en prueba-archivos-visores.cjs, con Chromium)
+    await hasta(() => d().querySelector('.dv') && !d().querySelector('.dv').hidden, 'Archivos: el texto se abre en el visor de documentos');
+    ok(/ver=1/.test(d().querySelector('.dv .dv-bajar').getAttribute('href')) && /notas\.txt/.test(texto(w, '.dv .dv-tit b')), 'Archivos: visor de documentos con su nombre y «Descargar»');
+    clic(w, '.dv .dv-x');
+    await hasta(() => d().querySelector('.dv').hidden, 'Archivos: cerrar el visor de documentos');
     arItem('informe.pdf').querySelector('.ar-abrir').click();
-    ok(d().querySelector('#ar .ar-visor iframe[src*="ver=1"]'), 'Archivos: el PDF se ve en un marco');
-    clic(w, '#ar [data-ar-dlg=cerrar]');
+    await hasta(() => !d().querySelector('.dv').hidden && /informe\.pdf/.test(texto(w, '.dv .dv-tit b')), 'Archivos: el PDF se abre en el visor de documentos (pdf.js)');
+    clic(w, '.dv .dv-x');
+    await hasta(() => d().querySelector('.dv').hidden, 'Archivos: cerrar el PDF');
     // Selección, barra y menú contextual
     arItem('notas.txt').querySelector('.ar-check').click();
     ok(AK().classList.contains('con-sel') && /1 seleccionado/.test(texto(w, '#ar .selbar')) && d().querySelector('#ar .selbar [data-ar-acc=renombrar]'), 'Archivos: marcar uno enseña la barra con Renombrar');

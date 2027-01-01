@@ -490,10 +490,12 @@ fn atender(accion: &str, a: &Value, uid: u32, gid: u32) -> Result<Value, String>
             Ok(json!({ "ruta": destino, "fs": fs, "etiqueta": etiqueta }))
         }
         "puertos" => crate::red::puertos_root(),
+        "cron_sistema" => crate::tareas::cron_sistema_root(),
         x if x.starts_with("red_") => crate::red::atender_root(x, a),
         x if x.starts_with("cf_") => crate::cortafuegos::atender_root(x, a),
         x if x.starts_with("energia_") => crate::energia::atender_root(x, a),
         x if x.starts_with("nfs_") => crate::nfs::atender_root(x, a),
+        x if x.starts_with("remota_") => crate::remotas::atender_root(x, a, uid, gid),
         x if x.starts_with("ssh_") => crate::sshd::atender_root(x, a),
         x if x.starts_with("raid_") => {
             // Un disco para un RAID: entero, no protegido, sin nada montado y sin estar ya en otro RAID.
@@ -537,7 +539,7 @@ fn atender(accion: &str, a: &Value, uid: u32, gid: u32) -> Result<Value, String>
         x if x.starts_with("vm_") => crate::vms::atender_root(x, a),
         x if x.starts_with("nube_") => crate::nubes::atender_root(x, a, uid, gid),
         x if x.starts_with("portero_") => crate::portero::atender_root(x, a),
-        x if x.starts_with("blindado_") || x.starts_with("guardia_") || x.starts_with("tpm_") || x.starts_with("boveda_") => atender_seguridad(x, a),
+        x if x.starts_with("blindado_") || x.starts_with("guardia_") || x.starts_with("tpm_") || x.starts_with("boveda_") || x == "hora_cambiar" => atender_seguridad(x, a),
         // Cuentas de los agentes en la bóveda (DISENO §5.2): solo la carpeta de ese agente, sin seguir enlaces.
         "cuenta_agente" => crate::boveda::cuenta_agente(a["id"].as_i64().unwrap_or(0)),
         "cuenta_agente_borrar" => crate::boveda::cuenta_agente_borrar(a["id"].as_i64().unwrap_or(0)),
@@ -553,7 +555,16 @@ fn atender_seguridad(accion: &str, a: &Value) -> Result<Value, String> {
     match accion {
         "guardia_estado" => Ok(json!({ "blindado": crate::guardia::estado(), "boveda": crate::boveda::estado() })),
         "guardia_eventos" => Ok(crate::guardia::eventos_desde(a["desde"].as_u64().unwrap_or(0))),
+        "guardia_verificar" => Ok(crate::guardia::verificar(a["n"].as_u64().unwrap_or(0), a["h"].as_str().unwrap_or(""))),
         "boveda_estado" => Ok(crate::boveda::estado()),
+        "hora_cambiar" => {
+            verificar()?;
+            crate::hora::cambiar_root(a)
+        }
+        "boveda_cuotas" => {
+            verificar()?;
+            crate::boveda::activar_cuotas(a["mb"].as_u64(), &usuario)
+        }
         "blindado_activar" => {
             verificar()?;
             crate::guardia::activar(&usuario)

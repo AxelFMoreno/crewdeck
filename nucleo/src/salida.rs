@@ -646,7 +646,7 @@ pub async fn asegurar(datos_dir: &Path) -> Result<(), String> {
     if docker(&["image", "inspect", "-f", "{{.Id}}", &img]).await.is_err() {
         let d = datos_dir.join("imagenes").join("salida");
         tokio::fs::create_dir_all(&d).await.map_err(|e| e.to_string())?;
-        let yo = std::env::current_exe().map_err(|e| e.to_string())?;
+        let yo = crate::ejecutable().map_err(|e| e.to_string())?;
         tokio::fs::copy(&yo, d.join("crewdeck")).await.map_err(|e| format!("No se pudo copiar el binario: {e}"))?;
         // bookworm: la misma glibc que el compilador (y comparte capas con las imágenes de los agentes).
         tokio::fs::write(d.join("Dockerfile"), "FROM debian:bookworm-slim\nCOPY crewdeck /usr/local/bin/crewdeck\nENTRYPOINT [\"/usr/local/bin/crewdeck\", \"salida\"]\n").await.map_err(|e| e.to_string())?;

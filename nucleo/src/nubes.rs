@@ -137,7 +137,7 @@ fn clave_permitida(tipo: &str, k: &str, v: &str) -> bool {
             _ => ["provider", "access_key_id", "secret_access_key", "endpoint", "region"].contains(&k),
         },
         "webdav" => ["url", "vendor", "user", "pass"].contains(&k),
-        "drive" => ["scope", "token"].contains(&k),
+        "drive" => ["scope", "token", "client_id", "client_secret"].contains(&k),
         "onedrive" => ["token", "drive_id", "drive_type"].contains(&k),
         "dropbox" => k == "token",
         _ => false,
@@ -275,12 +275,28 @@ fn usada_por(e: &Estado, id: i64) -> Vec<String> {
 }
 
 fn ver(e: &Estado, n: &Nube) -> Value {
+    // Drive con ID de cliente propio: se enseña el ID (no es secreto), nunca el secreto.
+    let cliente = if n.tipo == "drive" { seccion(&e.0.config.datos, n.id).and_then(|p| p.into_iter().find(|x| x.0 == "client_id").map(|x| x.1)) } else { None };
     json!({
         "id": n.id, "nombre": n.nombre, "tipo": n.tipo, "ajustes": n.ajustes, "montar": n.montar, "montada": montada(n.id),
         "comprobada": n.comprobada, "error": n.error, "espacio": n.espacio, "usada_por": usada_por(e, n.id),
-        "fuente": format!("nube:{}", n.id),
+        "fuente": format!("nube:{}", n.id), "cliente_id": cliente,
     })
 }
+
+/// ID de cliente OAuth de Google Cloud (tipo «App de escritorio»): `<números>-<letras>.apps.googleusercontent.com`.
+pub(crate) fn cliente_id_valido(c: &str) -> bool {
+    c.len() <= 200
+        && c.strip_suffix(".apps.googleusercontent.com").is_some_and(|x| !x.is_empty() && x.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+}
+
+/// El secreto de ese cliente (hoy `GOCSPX-…`).
+pub(crate) fn cliente_secreto_valido(c: &str) -> bool {
+    (10..=100).contains(&c.len()) && c.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// Un token con el cliente que lo emitió (None = el cliente compartido de rclone).
+type Cliente = Option<(String, String)>;
 
 pub async fn lista(State(e): State<Estado>, h: HeaderMap) -> R<Json<Value>> {
     admin(&e, &h)?;
@@ -379,7 +395,7 @@ fn validar_ajustes(tipo: &str, a: &Value) -> Result<Value, String> {
 }
 
 /// Pares de la sección de rclone. `antes`: la sección vieja, para conservar los secretos que no se cambian.
-async fn pares(datos: &Ruta, tipo: &str, a: &Value, claves: &Value, token: Option<&str>, antes: Option<&[(String, String)]>) -> Result<Vec<(String, String)>, String> {
+async fn pares(datos: &Ruta, tipo: &str, a: &Value, claves: &Value, token: Option<&str>, cliente: &Cliente, antes: Option<&[(String, String)]>) -> Result<Vec<(String, String)>, String> {
     let viejo = |k: &str| antes.and_then(|p| p.iter().find(|x| x.0 == k).map(|x| x.1.clone()));
     let mut v: Vec<(String, String)> = vec![("type".into(), tipo.into())];
     match tipo {
@@ -425,6 +441,15 @@ async fn pares(datos: &Ruta, tipo: &str, a: &Value, claves: &Value, token: Optio
             let t = token.map(String::from).or_else(|| viejo("token")).ok_or("Falta conectar la cuenta")?;
             if tipo == "drive" {
                 v.push(("scope".into(), "drive".into()));
+                // El token solo se renueva con el cliente que lo emitió: con token nuevo, el cliente de esa conexión;
+                // sin token nuevo, el que ya tenía.
+                let c = match token {
+                    Some(_) => cliente.clone(),
+                    None => viejo("client_id").zip(viejo("client_secret")),
+                };
+                if let Some((i, s)) = c {
+                    v.extend([("client_id".into(), i), ("client_secret".into(), s)]);
+                }
             }
             v.push(("token".into(), t.clone()));
             if tipo == "onedrive" {
@@ -525,13 +550,14 @@ pub async fn crear(State(e): State<Estado>, ConnectInfo(dir): ConnectInfo<Socket
     }
     let ajustes = validar_ajustes(&p.tipo, &p.ajustes).map_err(|m| error(StatusCode::BAD_REQUEST, &m))?;
     // El token: el del último «Conectar».
-    let token = if OAUTH.contains(&p.tipo.as_str()) {
-        Some(tomar_token(&p.tipo).ok_or_else(|| error(StatusCode::BAD_REQUEST, "Primero conecta tu cuenta"))?)
+    let (token, cliente) = if OAUTH.contains(&p.tipo.as_str()) {
+        let (t, c) = tomar_token(&p.tipo).ok_or_else(|| error(StatusCode::BAD_REQUEST, "Primero conecta tu cuenta"))?;
+        (Some(t), c)
     } else {
-        None
+        (None, None)
     };
     let datos = e.0.config.datos.clone();
-    let pa = pares(&datos, &p.tipo, &ajustes, &p.claves, token.as_deref(), None).await.map_err(|m| error(StatusCode::BAD_REQUEST, &m))?;
+    let pa = pares(&datos, &p.tipo, &ajustes, &p.claves, token.as_deref(), &cliente, None).await.map_err(|m| error(StatusCode::BAD_REQUEST, &m))?;
     let id = {
         let c = e.0.datos.c();
         c.execute(
@@ -581,18 +607,15 @@ pub async fn cambiar(State(e): State<Estado>, ConnectInfo(dir): ConnectInfo<Sock
     if ajustes != n.ajustes && !usada_por(&e, id).is_empty() {
         return Err(error(StatusCode::CONFLICT, "Una receta de respaldo guarda en esta nube: no se puede cambiar a dónde apunta"));
     }
-    let token = if OAUTH.contains(&n.tipo.as_str()) {
-        if p.claves["reconectar"].as_bool() == Some(true) {
-            Some(tomar_token(&n.tipo).ok_or_else(|| error(StatusCode::BAD_REQUEST, "Primero conecta tu cuenta otra vez"))?)
-        } else {
-            None
-        }
+    let (token, cliente) = if OAUTH.contains(&n.tipo.as_str()) && p.claves["reconectar"].as_bool() == Some(true) {
+        let (t, c) = tomar_token(&n.tipo).ok_or_else(|| error(StatusCode::BAD_REQUEST, "Primero conecta tu cuenta otra vez"))?;
+        (Some(t), c)
     } else {
-        None
+        (None, None)
     };
     let datos = e.0.config.datos.clone();
     let antes = seccion(&datos, id);
-    let pa = pares(&datos, &n.tipo, &ajustes, &p.claves, token.as_deref(), antes.as_deref()).await.map_err(|m| error(StatusCode::BAD_REQUEST, &m))?;
+    let pa = pares(&datos, &n.tipo, &ajustes, &p.claves, token.as_deref(), &cliente, antes.as_deref()).await.map_err(|m| error(StatusCode::BAD_REQUEST, &m))?;
     poner_seccion(&datos, id, Some(&pa)).map_err(|m| error(StatusCode::INTERNAL_SERVER_ERROR, &m))?;
     let r = e.0.datos.c().execute("UPDATE nubes SET nombre=?2, ajustes=?3 WHERE id=?1", params![id, nombre, ajustes.to_string()]);
     if r.is_err() {
@@ -687,6 +710,7 @@ pub fn al_arrancar(e: Estado) {
 
 struct EsperaOauth {
     tipo: String,
+    cliente: Cliente,
     hijo: tokio::process::Child,
     salida: Arc<Mutex<String>>,
     empezo: Instant,
@@ -694,15 +718,16 @@ struct EsperaOauth {
 struct TokenListo {
     tipo: String,
     token: String,
+    cliente: Cliente,
     cuando: Instant,
 }
 static ESPERA: tokio::sync::Mutex<Option<EsperaOauth>> = tokio::sync::Mutex::const_new(None);
 static LISTO: Mutex<Option<TokenListo>> = Mutex::new(None);
 
-fn tomar_token(tipo: &str) -> Option<String> {
+fn tomar_token(tipo: &str) -> Option<(String, Cliente)> {
     let mut l = LISTO.lock().unwrap_or_else(|e| e.into_inner());
     match l.take() {
-        Some(t) if t.tipo == tipo && t.cuando.elapsed() < Duration::from_secs(1800) => Some(t.token),
+        Some(t) if t.tipo == tipo && t.cuando.elapsed() < Duration::from_secs(1800) => Some((t.token, t.cliente)),
         otro => {
             *l = otro;
             None
@@ -763,6 +788,11 @@ pub struct PedidoOauth {
     tipo: String,
     #[serde(default)]
     direccion: String,
+    /// Solo Drive: ID y secreto de un cliente OAuth propio de Google Cloud (el compartido de rclone da 403 rate_limit_exceeded).
+    #[serde(default)]
+    cliente_id: String,
+    #[serde(default)]
+    cliente_secreto: String,
 }
 
 pub async fn oauth_empezar(State(e): State<Estado>, h: HeaderMap, Json(p): Json<PedidoOauth>) -> R<Json<Value>> {
@@ -773,11 +803,27 @@ pub async fn oauth_empezar(State(e): State<Estado>, h: HeaderMap, Json(p): Json<
     if version().await.is_none() {
         return Err(error(StatusCode::CONFLICT, FALTA));
     }
+    let (ci, cs) = (p.cliente_id.trim().to_string(), p.cliente_secreto.trim().to_string());
+    let cliente: Cliente = if ci.is_empty() && cs.is_empty() {
+        None
+    } else if p.tipo != "drive" {
+        return Err(error(StatusCode::BAD_REQUEST, "El ID de cliente propio solo se usa con Google Drive"));
+    } else if !cliente_id_valido(&ci) {
+        return Err(error(StatusCode::BAD_REQUEST, "El ID de cliente termina en .apps.googleusercontent.com (cópialo de Google Cloud → Credenciales)"));
+    } else if !cliente_secreto_valido(&cs) {
+        return Err(error(StatusCode::BAD_REQUEST, "Falta el secreto del cliente (empieza por GOCSPX-, en la misma ficha de Google Cloud)"));
+    } else {
+        Some((ci, cs))
+    };
     let mut g = ESPERA.lock().await;
     if let Some(mut x) = g.take() {
         let _ = x.hijo.kill().await;
     }
     let mut c = tokio::process::Command::new(rclone());
+    // El cliente propio va por el entorno (rclone lo lee igual que de la configuración): no sale en la lista de procesos.
+    if let Some((i, s)) = &cliente {
+        c.env("RCLONE_DRIVE_CLIENT_ID", i).env("RCLONE_DRIVE_CLIENT_SECRET", s);
+    }
     c.args(["authorize", &p.tipo, "--auth-no-open-browser"])
         .arg("--config")
         .arg(e.0.config.datos.join("secretos").join("nubes").join("authorize.conf"))
@@ -823,7 +869,7 @@ pub async fn oauth_empezar(State(e): State<Estado>, h: HeaderMap, Json(p): Json<
             return Err(error(StatusCode::BAD_GATEWAY, "rclone no dio el enlace para entrar"));
         }
     };
-    *g = Some(EsperaOauth { tipo: p.tipo.clone(), hijo, salida, empezo: Instant::now() });
+    *g = Some(EsperaOauth { tipo: p.tipo.clone(), cliente, hijo, salida, empezo: Instant::now() });
     drop(g);
     // A los 10 minutos se deja de esperar.
     tokio::spawn(async {
@@ -869,7 +915,7 @@ pub async fn oauth_terminar(State(e): State<Estado>, h: HeaderMap, Json(p): Json
     };
     let tipo = x.tipo.clone();
     let _ = x.hijo.kill().await;
-    *LISTO.lock().unwrap_or_else(|e| e.into_inner()) = Some(TokenListo { tipo: tipo.clone(), token, cuando: Instant::now() });
+    *LISTO.lock().unwrap_or_else(|e| e.into_inner()) = Some(TokenListo { tipo: tipo.clone(), token, cliente: x.cliente.take(), cuando: Instant::now() });
     Ok(Json(json!({ "listo": true, "tipo": tipo })))
 }
 
@@ -966,6 +1012,36 @@ pub fn atender_root(accion: &str, a: &Value, uid: u32, gid: u32) -> Result<Value
 #[cfg(test)]
 mod pruebas {
     use super::*;
+
+    #[test]
+    fn cliente_propio_de_drive() {
+        assert!(cliente_id_valido("123456789012-abcdEFG_hij-89.apps.googleusercontent.com"));
+        for malo in ["", "x.apps.googleusercontent.com.evil", ".apps.googleusercontent.com", "12 34.apps.googleusercontent.com", "123-abc.apps.google.com"] {
+            assert!(!cliente_id_valido(malo), "{malo}");
+        }
+        assert!(cliente_secreto_valido("GOCSPX-abcDEF123_-xyz"));
+        assert!(!cliente_secreto_valido("corto") && !cliente_secreto_valido("GOCSPX-con espacio") && !cliente_secreto_valido("GOCSPX\nx=y"));
+        // Los respaldos (root) reciben el cliente de Drive, pero nunca claves que ejecutan cosas.
+        let p = |v: &[(&str, &str)]| v.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect::<Vec<_>>();
+        let f = filtrar(p(&[("type", "drive"), ("client_id", "1-a.apps.googleusercontent.com"), ("client_secret", "GOCSPX-xxxxxxxx"), ("token", "{}"), ("service_account_file", "/etc/shadow")])).unwrap();
+        assert!(f.iter().any(|x| x.0 == "client_id") && f.iter().any(|x| x.0 == "client_secret") && !f.iter().any(|x| x.0 == "service_account_file"));
+    }
+
+    #[tokio::test]
+    async fn el_cliente_va_con_su_token() {
+        let d = Ruta::new("/tmp");
+        let c: Cliente = Some(("1-a.apps.googleusercontent.com".into(), "GOCSPX-xxxxxxxx".into()));
+        let tk = r#"{"access_token":"a"}"#;
+        // Token nuevo con cliente propio: se guarda el cliente.
+        let v = pares(d, "drive", &json!({}), &json!({}), Some(tk), &c, None).await.unwrap();
+        assert!(v.iter().any(|x| x.0 == "client_id" && x.1 == "1-a.apps.googleusercontent.com"));
+        // Cambiar otra cosa sin reconectar: conserva el cliente que tenía.
+        let v2 = pares(d, "drive", &json!({}), &json!({}), None, &None, Some(&v)).await.unwrap();
+        assert!(v2.iter().any(|x| x.0 == "client_secret"));
+        // Reconectar con el cliente compartido: el cliente viejo no sirve para ese token, se quita.
+        let v3 = pares(d, "drive", &json!({}), &json!({}), Some(tk), &None, Some(&v)).await.unwrap();
+        assert!(!v3.iter().any(|x| x.0 == "client_id"));
+    }
 
     #[test]
     fn archivo_de_claves() {

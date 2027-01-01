@@ -35,7 +35,7 @@ module.exports = ({ json, error, opcion, puerto, instalado = () => {} }) => {
     b = b || {};
     if (ruta === '/api/_prueba/tunel') return Object.assign(T, b), json(res, 200, { ok: true }), true;
     // «Cero terminal»: instalar con un botón (POST /api/instalar/{que}); tarda una consulta y, con --instalar-falla, da error.
-    const ins = /^\/api\/instalar\/(cloudflared|vms|ups|ssh|rclone|nfs|syncthing|tailscale)$/.exec(ruta);
+    const ins = /^\/api\/instalar\/(cloudflared|vms|ups|ssh|rclone|nfs|red|syncthing|tailscale)$/.exec(ruta);
     if (ins) {
       if (!yo) return error(res, 401, 'Inicia sesión'), true;
       if (yo.rol !== 'administrador') return error(res, 403, 'Solo un administrador puede hacer esto'), true;

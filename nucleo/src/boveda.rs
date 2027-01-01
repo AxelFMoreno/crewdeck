@@ -217,13 +217,14 @@ fn montar(t: Tipo, llave_hex: Option<&str>) -> Result<(), String> {
     match t {
         Tipo::Carpeta => return Ok(()),
         Tipo::Ext4 => {
-            orden("mount", &["-t", "ext4", "-o", "loop,nodev,nosuid,noexec", IMAGEN, &p], None)?;
+            orden("mount", &["-t", "ext4", "-o", &opciones_montaje(IMAGEN, true), IMAGEN, &p], None)?;
         }
         Tipo::Luks => {
             if !Path::new(&format!("/dev/mapper/{MAPA}")).exists() {
                 orden("cryptsetup", &["open", "--type", "luks2", "--key-file", "-", IMAGEN, MAPA], llave_hex)?;
             }
-            orden("mount", &["-t", "ext4", "-o", "nodev,nosuid,noexec", &format!("/dev/mapper/{MAPA}"), &p], None)?;
+            let dev = format!("/dev/mapper/{MAPA}");
+            orden("mount", &["-t", "ext4", "-o", &opciones_montaje(&dev, false), &dev, &p], None)?;
         }
     }
     crate::guardia::recargar_marcas();
@@ -294,6 +295,11 @@ pub fn vigilar_espacio() {
         }
     } else if usado < 70 {
         AVISADO.store(false, Ordering::Relaxed);
+    }
+    // Se llama cada 10 s: las cuotas, cada minuto.
+    static VUELTA: AtomicU64 = AtomicU64::new(0);
+    if VUELTA.fetch_add(1, Ordering::Relaxed) % 6 == 0 {
+        repasar_cuotas();
     }
 }
 
@@ -395,6 +401,9 @@ pub fn cuenta_agente(id: i64) -> Result<Value, String> {
     let u = crate::agentes::UID_AGENTE;
     let d = crate::portero::carpeta_sin_enlaces(&base, &id.to_string(), u, u, 0o700)?;
     let real = crate::portero::resolver(&d.to_string_lossy()).unwrap_or(d.clone());
+    if let Err(m) = cuota_cuenta(id, &real) {
+        eprintln!("Cuota del agente {id}: {m}");
+    }
     let reanclada = crate::portero::reanclar(&real)?;
     let c = crate::agentes::contenedor(id);
     let mut reiniciado = false;
@@ -507,10 +516,10 @@ fn migrar_sin_agentes(destino: Tipo, llave: Option<&[u8; 32]>) -> Result<(), Str
                 orden("cryptsetup", &["luksFormat", "--batch-mode", "--type", "luks2", "--pbkdf", "pbkdf2", "--pbkdf-force-iterations", "1000", "--label", "crewdeck-boveda", "--key-file", "-", &nuevo], Some(k))?;
                 orden("cryptsetup", &["open", "--type", "luks2", "--key-file", "-", &nuevo, MAPA_NUEVA], Some(k))?;
                 let dev = format!("/dev/mapper/{MAPA_NUEVA}");
-                orden("mkfs.ext4", &["-q", "-F", "-L", "crewdeck-secretos", "-E", &dueno, &dev], None)?;
+                orden("mkfs.ext4", &["-q", "-F", "-L", "crewdeck-secretos", "-O", "quota,project", "-I", "256", "-E", &dueno, &dev], None)?;
                 orden("mount", &["-t", "ext4", "-o", "nodev,nosuid,noexec", &dev, TEMPORAL], None)?;
             } else {
-                orden("mkfs.ext4", &["-q", "-F", "-L", "crewdeck-secretos", "-E", &dueno, &nuevo], None)?;
+                orden("mkfs.ext4", &["-q", "-F", "-L", "crewdeck-secretos", "-O", "quota,project", "-I", "256", "-E", &dueno, &nuevo], None)?;
                 orden("mount", &["-t", "ext4", "-o", "loop,nodev,nosuid,noexec", &nuevo, TEMPORAL], None)?;
             }
             let _ = std::fs::remove_dir(Path::new(TEMPORAL).join("lost+found"));
@@ -575,6 +584,315 @@ pub fn asegurar_imagen() -> Result<(), String> {
     }
 }
 
+// ---------- Cuotas por agente (cuotas de proyecto de ext4) ----------
+//
+// Todos los agentes usan el mismo usuario, así que la cuota va por «proyecto»: la cuenta de cada agente
+// (`secretos/agentes/<id>`) y todo lo que tiene dentro llevan el proyecto `PROYECTO_BASE + id`, y el sistema de archivos
+// no les deja pasar de su límite. La imagen necesita las funciones `quota` y `project` de ext4 (las imágenes nuevas ya
+// las traen; las de antes se ponen con `activar_cuotas`, que para un momento los agentes) y montarse con `prjquota`.
+// El dueño de un archivo puede cambiarle el proyecto: cada pocos segundos se repasan las cuentas y, si un agente lo
+// hizo, se le vuelve a poner y queda avisado.
+
+const PROYECTO_BASE: u32 = 100_000;
+pub const CUOTA_MB: u64 = 8;
+const CUOTA_ARCHIVOS: u64 = 2_000;
+/// Tope de entradas al repasar una cuenta (más que esto no cabe con la cuota puesta).
+const MAX_ENTRADAS: usize = 20_000;
+const MAX_NIVELES: usize = 64;
+
+mod cuotas_ffi {
+    use std::ffi::{c_char, c_void};
+    #[repr(C)]
+    #[derive(Default)]
+    pub struct FsXattr {
+        pub xflags: u32,
+        pub extsize: u32,
+        pub nextents: u32,
+        pub projid: u32,
+        pub cowextsize: u32,
+        pub pad: [u8; 8],
+    }
+    #[repr(C)]
+    #[derive(Default)]
+    pub struct DqBlk {
+        pub bhardlimit: u64,
+        pub bsoftlimit: u64,
+        pub curspace: u64,
+        pub ihardlimit: u64,
+        pub isoftlimit: u64,
+        pub curinodes: u64,
+        pub btime: u64,
+        pub itime: u64,
+        pub valid: u32,
+    }
+    pub const FS_IOC_FSGETXATTR: u64 = 0x801c_581f;
+    pub const FS_IOC_FSSETXATTR: u64 = 0x401c_5820;
+    pub const FS_XFLAG_PROJINHERIT: u32 = 0x200;
+    const PRJQUOTA: i32 = 2;
+    pub const Q_GETQUOTA: i32 = (0x80_0007 << 8) | PRJQUOTA;
+    pub const Q_SETQUOTA: i32 = (0x80_0008 << 8) | PRJQUOTA;
+    pub const QIF_LIMITS: u32 = 1 | 4;
+    extern "C" {
+        pub fn ioctl(fd: i32, req: u64, ...) -> i32;
+        pub fn quotactl(cmd: i32, special: *const c_char, id: i32, addr: *mut c_void) -> i32;
+    }
+}
+
+fn proyecto_de(id: i64) -> u32 {
+    PROYECTO_BASE + id as u32
+}
+
+/// El dispositivo montado en secretos/ (el loop de la imagen o el de LUKS).
+fn dispositivo() -> Option<String> {
+    let p = punto();
+    std::fs::read_to_string("/proc/self/mountinfo").ok().and_then(|m| {
+        m.lines().find(|l| l.split_whitespace().nth(4) == Some(p.to_str().unwrap_or("-"))).and_then(|l| l.split(" - ").nth(1)?.split_whitespace().nth(1).map(String::from))
+    })
+}
+
+/// La imagen (o el volumen abierto) tiene las funciones de cuotas de proyecto.
+fn admite_cuotas(dev: &str) -> bool {
+    orden("tune2fs", &["-l", dev], None).is_ok_and(|o| {
+        o.lines().find(|l| l.starts_with("Filesystem features:")).is_some_and(|l| {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            f.contains(&"quota") && f.contains(&"project")
+        })
+    })
+}
+
+/// Montada con las cuotas de proyecto en marcha.
+pub fn cuotas_activas() -> bool {
+    let p = punto();
+    std::fs::read_to_string("/proc/self/mountinfo").is_ok_and(|m| {
+        m.lines().filter(|l| l.split_whitespace().nth(4) == Some(p.to_str().unwrap_or("-"))).any(|l| l.split(" - ").nth(1).is_some_and(|x| x.contains("prjquota")))
+    })
+}
+
+fn opciones_montaje(dev: &str, loop_: bool) -> String {
+    let mut o = String::from(if loop_ { "loop,nodev,nosuid,noexec" } else { "nodev,nosuid,noexec" });
+    if admite_cuotas(dev) {
+        o.push_str(",prjquota");
+    }
+    o
+}
+
+fn abrir_sin_enlace(ruta: &Path, carpeta: bool) -> Option<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    const O_NOFOLLOW: i32 = 0o400000;
+    const O_DIRECTORY: i32 = 0o200000;
+    const O_NONBLOCK: i32 = 0o4000;
+    std::fs::OpenOptions::new().read(true).custom_flags(O_NOFOLLOW | O_NONBLOCK | if carpeta { O_DIRECTORY } else { 0 }).open(ruta).ok()
+}
+
+/// Pone el proyecto `proy` (y la herencia en las carpetas) a la carpeta abierta `dir` y a todo lo de dentro, sin seguir
+/// enlaces: cada nombre se abre desde la carpeta ya abierta (/proc/self/fd/N/nombre, con O_NOFOLLOW), así que cambiar
+/// una carpeta por un enlace a mitad del repaso no saca a nadie fuera. Suma en `cambiados` los que tenían otro proyecto.
+fn marcar_proyecto(dir: std::fs::File, proy: u32, cambiados: &mut usize, vistos: &mut usize) {
+    marcar_nivel(dir, proy, cambiados, vistos, 0);
+}
+
+/// Hasta `MAX_NIVELES` carpetas de hondo (auditoría 2027-01-01: sin tope, un agente con miles de carpetas anidadas
+/// desbordaría la pila del ayudante). Más abajo, lo nuevo hereda el proyecto igual; solo no se repasa.
+fn marcar_nivel(dir: std::fs::File, proy: u32, cambiados: &mut usize, vistos: &mut usize, nivel: usize) {
+    use cuotas_ffi::*;
+    use std::os::unix::fs::FileTypeExt;
+    use std::os::unix::io::AsRawFd;
+    let poner = |f: &std::fs::File, carpeta: bool, cambiados: &mut usize| {
+        let mut x = FsXattr::default();
+        if unsafe { ioctl(f.as_raw_fd(), FS_IOC_FSGETXATTR, &mut x as *mut FsXattr) } != 0 {
+            return;
+        }
+        let herencia = !carpeta || x.xflags & FS_XFLAG_PROJINHERIT != 0;
+        if x.projid != proy || !herencia {
+            if x.projid != proy {
+                *cambiados += 1;
+            }
+            x.projid = proy;
+            if carpeta {
+                x.xflags |= FS_XFLAG_PROJINHERIT;
+            }
+            unsafe { ioctl(f.as_raw_fd(), FS_IOC_FSSETXATTR, &x as *const FsXattr) };
+        }
+    };
+    poner(&dir, true, cambiados);
+    let base = PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd()));
+    let Ok(l) = std::fs::read_dir(&base) else { return };
+    for x in l.flatten() {
+        *vistos += 1;
+        if *vistos > MAX_ENTRADAS {
+            return;
+        }
+        let Ok(t) = x.file_type() else { continue };
+        if t.is_symlink() {
+            continue;
+        }
+        let r = base.join(x.file_name());
+        if t.is_dir() {
+            if let Some(f) = abrir_sin_enlace(&r, true) {
+                if nivel < MAX_NIVELES {
+                    marcar_nivel(f, proy, cambiados, vistos, nivel + 1);
+                }
+            }
+        } else if t.is_file() || t.is_fifo() {
+            if let Some(f) = abrir_sin_enlace(&r, false) {
+                poner(&f, false, cambiados);
+            }
+        }
+    }
+}
+
+fn cuota_mb() -> u64 {
+    conf()["cuota_mb"].as_u64().unwrap_or(CUOTA_MB)
+}
+
+/// Pone el límite del proyecto del agente (0 MB = sin límite).
+fn poner_limite(dev: &str, id: i64, mb: u64) -> Result<(), String> {
+    use cuotas_ffi::*;
+    let d = std::ffi::CString::new(dev).map_err(|e| e.to_string())?;
+    let mut q = DqBlk { bhardlimit: mb * 1024, bsoftlimit: mb * 1024, ihardlimit: if mb > 0 { CUOTA_ARCHIVOS } else { 0 }, isoftlimit: if mb > 0 { CUOTA_ARCHIVOS } else { 0 }, valid: QIF_LIMITS, ..Default::default() };
+    if unsafe { quotactl(Q_SETQUOTA, d.as_ptr(), proyecto_de(id) as i32, &mut q as *mut DqBlk as *mut std::ffi::c_void) } != 0 {
+        return Err(format!("No se pudo poner la cuota: {}", std::io::Error::last_os_error()));
+    }
+    Ok(())
+}
+
+/// (usado en bytes, límite en bytes, archivos) del agente.
+fn uso(dev: &str, id: i64) -> Option<(u64, u64, u64)> {
+    use cuotas_ffi::*;
+    let d = std::ffi::CString::new(dev).ok()?;
+    let mut q = DqBlk::default();
+    (unsafe { quotactl(Q_GETQUOTA, d.as_ptr(), proyecto_de(id) as i32, &mut q as *mut DqBlk as *mut std::ffi::c_void) } == 0).then_some((q.curspace, q.bhardlimit * 1024, q.curinodes))
+}
+
+/// Cuenta del agente: su proyecto y su límite (si las cuotas están en marcha). Devuelve cuántos archivos tenían otro.
+fn cuota_cuenta(id: i64, carpeta: &Path) -> Result<usize, String> {
+    if !cuotas_activas() {
+        return Ok(0);
+    }
+    let dev = dispositivo().ok_or("La bóveda no está montada")?;
+    let f = abrir_sin_enlace(carpeta, true).ok_or("No se pudo abrir la cuenta del agente")?;
+    let (mut c, mut v) = (0, 0);
+    marcar_proyecto(f, proyecto_de(id), &mut c, &mut v);
+    poner_limite(&dev, id, cuota_mb())?;
+    Ok(c)
+}
+
+fn cuentas_existentes() -> Vec<(i64, PathBuf)> {
+    let base = punto().join("agentes");
+    std::fs::read_dir(&base).into_iter().flatten().flatten().filter_map(|x| {
+        let id: i64 = x.file_name().to_str()?.parse().ok()?;
+        (id > 0 && x.file_type().ok()?.is_dir()).then(|| (id, x.path()))
+    }).collect()
+}
+
+/// Cada minuto (con `vigilar_espacio`): ningún archivo de una cuenta fuera de su proyecto y cada cuenta con su límite
+/// (una bóveda rehecha o migrada empieza sin ellos).
+fn repasar_cuotas() {
+    use std::collections::HashSet;
+    use std::os::unix::fs::MetadataExt;
+    static REPASADAS: Mutex<Option<(u64, HashSet<i64>)>> = Mutex::new(None);
+    if !cuotas_activas() {
+        return;
+    }
+    let (Some(dev), Ok(m)) = (dispositivo(), std::fs::metadata(punto())) else { return };
+    let mut g = REPASADAS.lock().unwrap_or_else(|e| e.into_inner());
+    // Otra bóveda (rehecha, migrada, vuelta a montar): lo de antes no cuenta.
+    if g.as_ref().map(|x| x.0) != Some(m.dev()) {
+        *g = Some((m.dev(), HashSet::new()));
+    }
+    let Some((_, vistas)) = g.as_mut() else { return };
+    let mb = cuota_mb();
+    for (id, d) in cuentas_existentes() {
+        let Some(f) = abrir_sin_enlace(&d, true) else { continue };
+        let (mut c, mut v) = (0, 0);
+        marcar_proyecto(f, proyecto_de(id), &mut c, &mut v);
+        // La primera vez puede haber archivos de antes de las cuotas: eso no es un intento.
+        if c > 0 && vistas.contains(&id) {
+            crate::guardia::anotar("cuota_burlada", true, &format!("El agente {id} cambió el proyecto de cuota de {c} archivo(s) de su cuenta en la bóveda para saltarse su límite: se le volvió a poner"), json!({ "agente": id, "archivos": c }), Some(format!("cuota_{id}")));
+        }
+        if uso(&dev, id).map(|x| x.1) != Some(mb * 1024 * 1024) {
+            let _ = poner_limite(&dev, id, mb);
+        }
+        vistas.insert(id);
+    }
+}
+
+/// Activa las cuotas en una bóveda de antes (sin las funciones de ext4): para los agentes, desmonta, añade `quota` y
+/// `project` a la imagen, la vuelve a montar con `prjquota` y pone la cuota a cada cuenta. Si la imagen no admite el
+/// cambio (inodos pequeños), una ext4 se rehace copiando todo; una LUKS pide rehacerla con el TPM.
+pub fn activar_cuotas(mb: Option<u64>, por: &str) -> Result<Value, String> {
+    if tipo() == Tipo::Carpeta {
+        return Err("Las cuotas por agente necesitan la bóveda en su propio sistema de archivos: activa antes el modo blindado o el TPM".into());
+    }
+    if est(|e| e.bloqueada.is_some() || e.ocupada) || !montada() {
+        return Err("La bóveda no está abierta o está ocupada con otro cambio".into());
+    }
+    if let Some(mb) = mb {
+        if mb > 100 {
+            return Err("La cuota máxima es de 100 MB por agente (la bóveda entera tiene 128 MB)".into());
+        }
+        let mut c = conf();
+        c["cuota_mb"] = json!(mb);
+        guardar_conf(&c);
+    }
+    let mut rehecha = false;
+    if !cuotas_activas() {
+        est(|e| e.ocupada = true);
+        crate::guardia::soltar_boveda();
+        let parados = soltar_cuentas();
+        let r = (|| -> Result<bool, String> {
+            let t = tipo();
+            let dev = if t == Tipo::Luks { format!("/dev/mapper/{MAPA}") } else { IMAGEN.to_string() };
+            let p = punto().to_string_lossy().to_string();
+            orden("umount", &[&p], None).map_err(|m| format!("No se pudo desmontar la bóveda: {m}"))?;
+            let mut r = orden("tune2fs", &["-O", "quota,project", &dev], None);
+            if r.is_err() {
+                let _ = orden("e2fsck", &["-fp", &dev], None);
+                r = orden("tune2fs", &["-O", "quota,project", &dev], None);
+            }
+            montar(t, None)?;
+            if let Err(m) = r {
+                if t != Tipo::Ext4 {
+                    return Err(format!("La imagen de la bóveda no admite cuotas ({m}). Desactiva y vuelve a activar el TPM para rehacerla con ellas"));
+                }
+                migrar_sin_agentes(Tipo::Ext4, None)?;
+                return Ok(true);
+            }
+            Ok(false)
+        })();
+        retomar_cuentas(&parados);
+        est(|e| e.ocupada = false);
+        crate::guardia::recargar_marcas();
+        rehecha = r?;
+        if !cuotas_activas() {
+            return Err("La bóveda se volvió a montar, pero sin las cuotas: el kernel no las admite".into());
+        }
+    }
+    let mut n = 0;
+    for (id, d) in cuentas_existentes() {
+        cuota_cuenta(id, &d)?;
+        n += 1;
+    }
+    let mb = cuota_mb();
+    crate::guardia::anotar("cuotas", false, &format!("{por} puso la cuota de la bóveda en {} por agente ({n} cuenta(s))", if mb == 0 { "sin límite".to_string() } else { format!("{mb} MB") }), json!({ "mb": mb, "rehecha": rehecha }), None);
+    Ok(json!({ "activas": true, "mb": mb, "cuentas": n, "rehecha": rehecha }))
+}
+
+fn estado_cuotas() -> Value {
+    if tipo() == Tipo::Carpeta {
+        return json!({ "disponible": false });
+    }
+    let activas = cuotas_activas();
+    let dev = dispositivo();
+    let agentes: Vec<Value> = if activas {
+        let d = dev.clone().unwrap_or_default();
+        cuentas_existentes().into_iter().filter_map(|(id, _)| uso(&d, id).map(|(u, l, a)| json!({ "agente": id, "usado": u, "limite": l, "archivos": a }))).collect()
+    } else {
+        vec![]
+    };
+    json!({ "disponible": true, "activas": activas, "mb": cuota_mb(), "agentes": agentes })
+}
+
 // ---------- TPM: activar, regenerar, desactivar, desbloquear ----------
 
 pub fn estado() -> Value {
@@ -597,6 +915,7 @@ pub fn estado() -> Value {
         "arranque_seguro": arranque_seguro(),
         // Con qué comprueba el TPM que es el mismo equipo y el mismo arranque (DISENO §6.2).
         "politica": if c["pin"] == true { "PCR 7 + PIN" } else { "PCR 7" },
+        "cuotas": estado_cuotas(),
     })
 }
 
@@ -1007,4 +1326,99 @@ pub fn descartar(por: &str) -> Result<Value, String> {
         migrar(Tipo::Ext4, None)?;
     }
     Ok(estado())
+}
+
+#[cfg(test)]
+mod pruebas {
+    use super::*;
+
+    fn proyecto_actual(r: &Path) -> u32 {
+        use std::os::unix::io::AsRawFd;
+        let f = std::fs::File::open(r).unwrap();
+        let mut x = cuotas_ffi::FsXattr::default();
+        assert_eq!(unsafe { cuotas_ffi::ioctl(f.as_raw_fd(), cuotas_ffi::FS_IOC_FSGETXATTR, &mut x as *mut cuotas_ffi::FsXattr) }, 0);
+        x.projid
+    }
+
+    fn poner_proyecto(r: &Path, p: u32) {
+        use std::os::unix::io::AsRawFd;
+        let f = std::fs::File::open(r).unwrap();
+        let mut x = cuotas_ffi::FsXattr::default();
+        unsafe { cuotas_ffi::ioctl(f.as_raw_fd(), cuotas_ffi::FS_IOC_FSGETXATTR, &mut x as *mut cuotas_ffi::FsXattr) };
+        x.projid = p;
+        assert_eq!(unsafe { cuotas_ffi::ioctl(f.as_raw_fd(), cuotas_ffi::FS_IOC_FSSETXATTR, &x as *const cuotas_ffi::FsXattr) }, 0);
+    }
+
+    /// Como root, con una imagen de verdad: `sudo <binario de pruebas> --ignored cuotas_en_imagen_real`.
+    #[test]
+    #[ignore]
+    fn cuotas_en_imagen_real() {
+        use std::os::unix::fs::chown;
+        let dir = PathBuf::from(format!("/tmp/crewdeck-cuotas-{}", std::process::id()));
+        let img = dir.join("b.img");
+        let m = dir.join("m");
+        std::fs::create_dir_all(&m).unwrap();
+        let (i, ms) = (img.to_str().unwrap(), m.to_str().unwrap());
+        orden("truncate", &["-s", "64M", i], None).unwrap();
+        // Una imagen de antes (sin cuotas): tune2fs se las pone, como hace `activar_cuotas`.
+        orden("mkfs.ext4", &["-q", "-F", "-I", "256", i], None).unwrap();
+        assert!(!admite_cuotas(i));
+        orden("tune2fs", &["-O", "quota,project", i], None).unwrap();
+        assert!(admite_cuotas(i));
+        orden("mount", &["-t", "ext4", "-o", &opciones_montaje(i, true), i, ms], None).unwrap();
+        let r = std::panic::catch_unwind(|| {
+            let dev = std::fs::read_to_string("/proc/self/mountinfo").unwrap().lines().find(|l| l.split_whitespace().nth(4) == Some(ms)).and_then(|l| l.split(" - ").nth(1)?.split_whitespace().nth(1).map(String::from)).unwrap();
+            assert!(std::fs::read_to_string("/proc/self/mountinfo").unwrap().lines().any(|l| l.split_whitespace().nth(4) == Some(ms) && l.contains("prjquota")));
+            let cuenta = m.join("agentes/7");
+            std::fs::create_dir_all(cuenta.join("sub")).unwrap();
+            std::fs::write(cuenta.join("a"), vec![1u8; 100_000]).unwrap();
+            std::fs::write(cuenta.join("sub/b"), b"hola").unwrap();
+            std::fs::write(m.join("fuera"), b"del nucleo").unwrap();
+            std::os::unix::fs::symlink(m.join("fuera"), cuenta.join("enlace")).unwrap();
+            std::os::unix::fs::symlink(&m, cuenta.join("raiz")).unwrap();
+            for p in [&cuenta, &cuenta.join("sub"), &cuenta.join("a"), &cuenta.join("sub/b")] {
+                chown(p, Some(1000), Some(1000)).unwrap();
+            }
+            let _ = std::fs::set_permissions(m.join("agentes"), std::fs::Permissions::from_mode(0o711));
+            let (mut c, mut v) = (0, 0);
+            marcar_proyecto(abrir_sin_enlace(&cuenta, true).unwrap(), proyecto_de(7), &mut c, &mut v);
+            assert_eq!(c, 4, "la cuenta, sub, a y sub/b");
+            assert_eq!(proyecto_actual(&cuenta.join("sub/b")), proyecto_de(7));
+            // Los enlaces no se siguen: lo de fuera de la cuenta sigue sin proyecto.
+            assert_eq!(proyecto_actual(&m.join("fuera")), 0);
+            assert_eq!(proyecto_actual(&m), 0);
+            // Lo nuevo hereda el proyecto.
+            std::fs::write(cuenta.join("sub/nuevo"), b"x").unwrap();
+            assert_eq!(proyecto_actual(&cuenta.join("sub/nuevo")), proyecto_de(7));
+            // Límite de 1 MB: el agente (otro usuario, sin privilegios) no puede pasar de ahí.
+            poner_limite(&dev, 7, 1).unwrap();
+            let (_, l, _) = uso(&dev, 7).unwrap();
+            assert_eq!(l, 1 << 20);
+            let o = std::process::Command::new("setpriv")
+                .args(["--reuid=1000", "--regid=1000", "--clear-groups", "dd", "if=/dev/zero", &format!("of={}", cuenta.join("grande").display()), "bs=64k", "count=40"])
+                .output()
+                .unwrap();
+            let err = String::from_utf8_lossy(&o.stderr);
+            assert!(!o.status.success() && err.contains("quota"), "dd tenía que fallar por la cuota: {err}");
+            let (u, _, _) = uso(&dev, 7).unwrap();
+            assert!(u <= (1 << 20) + 8192, "usado {u}");
+            // El agente cambia el proyecto de un archivo suyo para salirse: el repaso lo vuelve a poner y lo cuenta.
+            poner_proyecto(&cuenta.join("a"), 0);
+            let (mut c, mut v) = (0, 0);
+            marcar_proyecto(abrir_sin_enlace(&cuenta, true).unwrap(), proyecto_de(7), &mut c, &mut v);
+            assert_eq!(c, 1);
+            assert_eq!(proyecto_actual(&cuenta.join("a")), proyecto_de(7));
+            // Sin límite.
+            poner_limite(&dev, 7, 0).unwrap();
+            assert_eq!(uso(&dev, 7).unwrap().1, 0);
+            // Abrir una cuenta que es un enlace: no.
+            std::os::unix::fs::symlink(&cuenta, m.join("agentes/8")).unwrap();
+            assert!(abrir_sin_enlace(&m.join("agentes/8"), true).is_none());
+        });
+        let _ = orden("umount", &[ms], None);
+        let _ = std::fs::remove_dir_all(&dir);
+        if let Err(e) = r {
+            std::panic::resume_unwind(e);
+        }
+    }
 }

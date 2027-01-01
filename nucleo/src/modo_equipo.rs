@@ -114,7 +114,7 @@ pub fn main(args: &[String]) {
             let _ = std::fs::remove_file("/etc/systemd/system/crewdeck-equipo.service");
             let _ = std::process::Command::new("systemctl").arg("daemon-reload").status();
             let _ = std::fs::remove_dir_all("/etc/crewdeck-equipo");
-            if let Ok(yo) = std::env::current_exe() {
+            if let Ok(yo) = crate::ejecutable() {
                 let _ = std::fs::remove_file(yo);
             }
             println!("Agente de equipo de Crewdeck desinstalado.");

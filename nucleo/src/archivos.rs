@@ -62,7 +62,68 @@ fn fuentes(e: &Estado) -> Vec<(String, String, PathBuf, &'static str)> {
     for n in crate::nubes::nubes(e).into_iter().filter(|n| crate::nubes::montada(n.id)) {
         v.push((format!("nube:{}", n.id), n.nombre, PathBuf::from(crate::nubes::punto(n.id)), "nube"));
     }
+    // Otros discos montados fuera de Crewdeck (fstab, a mano) y la raíz del sistema: solo lectura (ver `solo_mirar`).
+    for p in otros_montajes(e) {
+        let n = Path::new(&p).file_name().map(|x| x.to_string_lossy().to_string()).unwrap_or_else(|| p.clone());
+        v.push((format!("montaje:{p}"), n, PathBuf::from(&p), "montaje"));
+    }
+    v.push(("sistema".to_string(), "Sistema (/)".to_string(), PathBuf::from("/"), "sistema"));
     v
+}
+
+/// Sistemas de archivos de disco o de red que se muestran como «Otros discos».
+const TIPOS_MONTAJE: &[&str] = &["ext4", "ext3", "ext2", "xfs", "btrfs", "f2fs", "zfs", "ntfs3", "ntfs", "fuseblk", "vfat", "exfat", "cifs", "smb3", "nfs", "nfs4", "autofs"];
+
+/// Puntos de montaje de discos que no montó Crewdeck (p. ej. por fstab): ni la raíz, ni /boot, ni los de Crewdeck,
+/// ni carpetas del sistema o de Docker.
+fn otros_montajes(e: &Estado) -> Vec<String> {
+    let base = format!("{}/", crate::ayudante::BASE_MONTAJES);
+    let mut v: Vec<String> = std::fs::read_to_string("/proc/mounts")
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| {
+            let c: Vec<&str> = l.split_whitespace().collect();
+            (c.len() > 2 && TIPOS_MONTAJE.contains(&c[2])).then(|| c[1].replace("\\040", " "))
+        })
+        .filter(|p| p != "/" && !p.starts_with(&base) && p.as_str() != crate::ayudante::BASE_MONTAJES && !vedada(e, Path::new(p)))
+        .filter(|p| !["/boot", "/snap", "/var/lib/docker", "/var/snap", "/tmp", "/home", "/var", "/usr", "/opt", "/srv/crewdeck"].iter().any(|x| p == x || p.starts_with(&format!("{x}/"))))
+        .collect();
+    v.sort();
+    v.dedup();
+    v
+}
+
+/// Fuentes de «solo mirar»: otros discos y la raíz. Se ven y se descargan, pero no se cambia nada desde aquí
+/// (el servicio tampoco podría: ProtectSystem=strict), y otros módulos (SMB, NFS, copias, respaldos) no las usan.
+fn solo_mirar(fuente: &str) -> bool {
+    fuente == "sistema" || fuente.starts_with("montaje:")
+}
+
+fn no_cambiar(fuente: &str) -> R<()> {
+    if solo_mirar(fuente) {
+        return Err(error(StatusCode::FORBIDDEN, "Esta fuente es solo para mirar: para cambiar archivos, monta el disco desde Discos"));
+    }
+    Ok(())
+}
+
+/// Lo que nunca se abre desde «Sistema» ni «Otros discos»: los datos y la configuración de Crewdeck (bóveda, base de
+/// datos, código del portero), los discos de Crewdeck (tienen su propia fuente) y los sistemas de archivos del núcleo.
+fn vedada(e: &Estado, p: &Path) -> bool {
+    vedadas(e).iter().any(|x| p.starts_with(x))
+}
+
+fn vedadas(e: &Estado) -> Vec<PathBuf> {
+    let datos = std::fs::canonicalize(&e.0.config.datos).unwrap_or_else(|_| e.0.config.datos.clone());
+    let mut v: Vec<PathBuf> = ["/proc", "/sys", "/dev", "/run", "/etc/crewdeck", "/var/lib/crewdeck", "/root", crate::ayudante::BASE_MONTAJES].iter().map(PathBuf::from).collect();
+    v.push(datos);
+    v
+}
+
+/// Auditoría 2027-01-01: una carpeta que **contiene** algo vedado (p. ej. `/var/lib` o `/`) tampoco se copia entera
+/// desde «Sistema» u «Otros discos»: la copia recursiva la haría el núcleo, que sí puede leer su base de datos y la
+/// bóveda (también con el modo blindado).
+fn contiene_vedada(e: &Estado, p: &Path) -> bool {
+    vedadas(e).iter().any(|x| x.starts_with(p))
 }
 
 /// Carpeta personal de un usuario (DISENO §5.15): privada, solo la ve su dueño (también entre administradores).
@@ -100,6 +161,9 @@ fn raiz(e: &Estado, u: Option<&Usuario>, fuente: &str) -> R<PathBuf> {
         if u.is_some_and(|u| u.rol != "administrador") {
             return Err(error(StatusCode::FORBIDDEN, "Solo tienes acceso a tu carpeta personal"));
         }
+        if u.is_none() && solo_mirar(fuente) {
+            return Err(error(StatusCode::FORBIDDEN, "Esa fuente es solo para mirar desde Archivos"));
+        }
         fuentes(e).into_iter().find(|f| f.0 == fuente).ok_or_else(|| error(StatusCode::NOT_FOUND, "Esa fuente no existe o no está montada"))?.2
     };
     std::fs::canonicalize(&r).map_err(|_| error(StatusCode::NOT_FOUND, "No se puede abrir esa fuente"))
@@ -134,7 +198,93 @@ fn resolver(e: &Estado, u: Option<&Usuario>, fuente: &str, ruta: &str) -> R<(Pat
     if !p.starts_with(&base) {
         return Err(error(StatusCode::FORBIDDEN, "Esa ruta sale de la fuente"));
     }
+    if solo_mirar(fuente) && vedada(e, &p) {
+        return Err(error(StatusCode::FORBIDDEN, "Esa carpeta no se abre desde aquí (datos de Crewdeck o del sistema)"));
+    }
     Ok((base, p))
+}
+
+/// Para el índice de búsqueda: la carpeta de datos de Crewdeck (se salta si está dentro de un disco o una carpeta).
+pub(crate) fn dir_datos_real(e: &Estado) -> PathBuf {
+    std::fs::canonicalize(&e.0.config.datos).unwrap_or_else(|_| e.0.config.datos.clone())
+}
+
+/// Para el índice de búsqueda: discos de Crewdeck y carpetas añadidas que existen (ni nubes, ni «otros discos», ni el sistema).
+pub(crate) fn fuentes_compartidas(e: &Estado) -> Vec<(String, String, PathBuf)> {
+    fuentes(e)
+        .into_iter()
+        .filter(|f| f.3 == "disco" || f.3 == "carpeta")
+        .filter_map(|f| std::fs::canonicalize(&f.2).ok().filter(|p| p.is_dir()).map(|p| (f.0, f.1, p)))
+        .collect()
+}
+
+/// Para el índice de búsqueda: (id de usuario, carpeta personal) de las que existen.
+pub(crate) fn carpetas_personales(e: &Estado) -> Vec<(i64, PathBuf)> {
+    let base = e.0.config.datos.join("personal");
+    let mut v: Vec<(i64, PathBuf)> = std::fs::read_dir(&base)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|x| x.file_name().to_str()?.parse::<i64>().ok().map(|id| (id, x.path())))
+        .filter(|(_, p)| p.symlink_metadata().map(|m| m.is_dir()).unwrap_or(false))
+        .collect();
+    v.sort();
+    v
+}
+
+/// Nombre visible de cada fuente (para las etiquetas).
+pub(crate) fn nombres_fuentes(e: &Estado) -> std::collections::HashMap<String, String> {
+    fuentes(e).into_iter().map(|f| (f.0, f.1)).collect()
+}
+
+/// Para otros módulos (estante): quién usa el explorador.
+pub(crate) fn quien_pub(e: &Estado, h: &HeaderMap) -> R<Usuario> {
+    quien(e, h)
+}
+
+/// Carpeta de destino donde quien pide puede escribir: (raíz de la fuente, carpeta real).
+pub(crate) fn carpeta_para_escribir(e: &Estado, u: &Usuario, fuente: &str, ruta: &str) -> R<(PathBuf, PathBuf)> {
+    no_cambiar(fuente)?;
+    let (base, dir) = resolver(e, Some(u), fuente, ruta)?;
+    if !dir.is_dir() {
+        return Err(error(StatusCode::BAD_REQUEST, "El destino no es una carpeta"));
+    }
+    if !escribible(&dir) {
+        return Err(error(StatusCode::FORBIDDEN, "Crewdeck no puede escribir en esa carpeta"));
+    }
+    Ok((base, dir))
+}
+
+/// Algo que copiar (o mover) desde una fuente: existe, es de quien pide y no es la raíz de la fuente. Se devuelve la
+/// ruta sin resolver el último enlace (un enlace se copia como enlace), con la carpeta que lo contiene ya resuelta.
+pub(crate) fn origen_para_copiar(e: &Estado, u: &Usuario, fuente: &str, ruta: &str, mover: bool) -> R<PathBuf> {
+    if mover {
+        no_cambiar(fuente)?;
+    }
+    let r = relativa(ruta)?;
+    let nombre = r.file_name().map(|x| x.to_string_lossy().to_string()).ok_or_else(|| error(StatusCode::BAD_REQUEST, "No se puede copiar una fuente entera"))?;
+    let padre = r.parent().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
+    let (_, p) = nuevo_en(e, Some(u), fuente, &padre, &nombre)?;
+    if p.symlink_metadata().is_err() {
+        return Err(error(StatusCode::NOT_FOUND, &format!("«{nombre}» ya no existe")));
+    }
+    if solo_mirar(fuente) && (vedada(e, &p) || contiene_vedada(e, &p)) {
+        return Err(error(StatusCode::FORBIDDEN, "Eso no se copia desde aquí (datos de Crewdeck o del sistema)"));
+    }
+    Ok(p)
+}
+
+/// Un archivo para la vista previa (p. ej. ver un comprimido por dentro): quien pide debe poder verlo, y nunca uno sensible.
+pub(crate) fn ruta_para_ver(e: &Estado, h: &HeaderMap, fuente: &str, ruta: &str) -> R<PathBuf> {
+    let u = quien(e, h)?;
+    let (_, p) = resolver(e, Some(&u), fuente, ruta)?;
+    if !p.is_file() {
+        return Err(error(StatusCode::BAD_REQUEST, "No es un archivo"));
+    }
+    if p.file_name().is_some_and(|n| sensible(&n.to_string_lossy())) {
+        return Err(error(StatusCode::FORBIDDEN, "Este archivo puede tener claves: no se muestra en la vista previa"));
+    }
+    Ok(p)
 }
 
 /// Ruta real de fuente + ruta (para otros módulos, p. ej. carpetas compartidas por SMB).
@@ -177,7 +327,7 @@ pub async fn lista_fuentes(State(e): State<Estado>, h: HeaderMap) -> R<Json<Valu
         .map(|(id, nombre, r, tipo)| {
             let existe = r.is_dir();
             let (total, libre) = espacio(&r);
-            json!({ "id": id, "nombre": nombre, "tipo": tipo, "ruta": r, "existe": existe, "escritura": existe && escribible(&r), "total": total, "libre": libre })
+            json!({ "id": id, "nombre": nombre, "tipo": tipo, "ruta": r, "existe": existe, "escritura": existe && !solo_mirar(&id) && escribible(&r), "total": total, "libre": libre })
         })
         .collect();
     Ok(Json(json!({ "fuentes": v })))
@@ -310,7 +460,7 @@ pub async fn lista(State(e): State<Estado>, h: HeaderMap, Query(q): Query<Donde>
         }));
     }
     v.sort_by(|a, b| (a["tipo"] != "carpeta").cmp(&(b["tipo"] != "carpeta")).then_with(|| a["nombre"].as_str().unwrap_or("").to_lowercase().cmp(&b["nombre"].as_str().unwrap_or("").to_lowercase())));
-    Ok(Json(json!({ "fuente": q.fuente, "ruta": rel(&base, &dir), "escritura": escribible(&dir), "elementos": v, "cortada": cortada })))
+    Ok(Json(json!({ "fuente": q.fuente, "ruta": rel(&base, &dir), "escritura": !solo_mirar(&q.fuente) && escribible(&dir), "elementos": v, "cortada": cortada })))
 }
 
 #[derive(Deserialize)]
@@ -371,6 +521,7 @@ pub async fn subir(State(e): State<Estado>, h: HeaderMap, Query(q): Query<Subir>
     use tokio::io::AsyncWriteExt;
     use tokio_stream::StreamExt;
     let u = quien(&e, &h)?;
+    no_cambiar(&q.fuente)?;
     let (base, destino) = nuevo_en(&e, Some(&u), &q.fuente, &q.ruta, &q.nombre)?;
     let dir = destino.parent().unwrap_or(&base).to_path_buf();
     // Con cuota, las subidas de una misma persona van de una en una: si no, varias a la vez pasarían la cuota cada una
@@ -427,6 +578,7 @@ pub struct NuevaCarpeta {
 
 pub async fn crear_carpeta(State(e): State<Estado>, h: HeaderMap, Json(p): Json<NuevaCarpeta>) -> R<(StatusCode, Json<Value>)> {
     let u = quien(&e, &h)?;
+    no_cambiar(&p.fuente)?;
     let (base, d) = nuevo_en(&e, Some(&u), &p.fuente, &p.ruta, p.nombre.trim())?;
     std::fs::create_dir(&d).map_err(|x| if x.kind() == std::io::ErrorKind::AlreadyExists { error(StatusCode::CONFLICT, "Ya existe") } else { error(StatusCode::FORBIDDEN, "No se puede crear aquí") })?;
     Ok((StatusCode::CREATED, Json(json!({ "ruta": rel(&base, &d) }))))
@@ -441,6 +593,7 @@ pub struct Renombrar {
 
 pub async fn renombrar(State(e): State<Estado>, h: HeaderMap, Json(p): Json<Renombrar>) -> R<Json<Value>> {
     let u = quien(&e, &h)?;
+    no_cambiar(&p.fuente)?;
     let base = raiz(&e, Some(&u), &p.fuente)?;
     let r = relativa(&p.ruta)?;
     let padre = r.parent().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
@@ -454,6 +607,7 @@ pub async fn renombrar(State(e): State<Estado>, h: HeaderMap, Json(p): Json<Reno
         return Err(error(StatusCode::CONFLICT, "Ya existe algo con ese nombre"));
     }
     std::fs::rename(&origen, &destino).map_err(|_| error(StatusCode::FORBIDDEN, "No se pudo renombrar"))?;
+    crate::etiquetas::mover_ruta(&e, u.id, &p.fuente, &rel(&base, &origen), &rel(&base, &destino));
     Ok(Json(json!({ "ruta": rel(&base, &destino) })))
 }
 
@@ -467,6 +621,7 @@ pub struct Mover {
 /// Mueve dentro de la misma fuente (renombrar entre carpetas). Entre fuentes distintas llegará después (copiar y borrar).
 pub async fn mover(State(e): State<Estado>, h: HeaderMap, Json(p): Json<Mover>) -> R<Json<Value>> {
     let u = quien(&e, &h)?;
+    no_cambiar(&p.fuente)?;
     let (base, dir) = resolver(&e, Some(&u), &p.fuente, &p.destino)?;
     if !dir.is_dir() {
         return Err(error(StatusCode::BAD_REQUEST, "El destino no es una carpeta"));
@@ -487,6 +642,7 @@ pub async fn mover(State(e): State<Estado>, h: HeaderMap, Json(p): Json<Mover>) 
                 return Err("ya existe en el destino".into());
             }
             std::fs::rename(&origen, &destino).map_err(|_| "no se pudo mover".to_string())?;
+            crate::etiquetas::mover_ruta(&e, u.id, &p.fuente, &rel(&base, &origen), &rel(&base, &destino));
             Ok(rel(&base, &destino))
         })();
         match res {
@@ -528,6 +684,7 @@ fn papelera_segura(base: &Path, papelera: &Path) -> Result<(), String> {
 /// Manda a la papelera de la fuente (`.papelera-crewdeck/AAAAMMDD-HHMMSS-mmm/…`), nunca borra de verdad.
 pub async fn borrar(State(e): State<Estado>, h: HeaderMap, Json(p): Json<Borrar>) -> R<Json<Value>> {
     let u = quien(&e, &h)?;
+    no_cambiar(&p.fuente)?;
     let base = raiz(&e, Some(&u), &p.fuente)?;
     let papelera = base.join(PAPELERA).join(crate::docker::marca_tiempo());
     let mut hechos = vec![];
