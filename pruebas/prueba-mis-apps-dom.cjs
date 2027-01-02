@@ -148,6 +148,13 @@ async function misApps() {
     ok(/allow-scripts/.test(f.getAttribute('sandbox')) && !/top-navigation/.test(f.getAttribute('sandbox')), 'aislada: no puede llevarse el panel a otra página');
     ok(texto(w, '#titulo') === 'Jellyfin' && enMenu(w, 'Jellyfin').getAttribute('aria-current') === 'page', 'título y menú la marcan');
     ok($(w, '.ma-nueva').target === '_blank' && /:8096/.test($(w, '.ma-nueva').href), 'Abrir en pestaña nueva va a su dirección');
+    // Al pulsarlo pide una entrada nueva al intermediario (la dirección directa puede escuchar solo en el equipo).
+    const abierta = { location: { replace(u) { this.u = u; } } };
+    const abrirAntes = w.open; w.open = () => abierta;
+    clic(w, '.ma-nueva');
+    await hasta(() => abierta.location.u, 'pestaña nueva: recibe una dirección');
+    ok(/_crewdeck\/entrar\?c=/.test(abierta.location.u) && abierta.opener === null, 'pestaña nueva: va por el intermediario con entrada propia y sin opener');
+    w.open = abrirAntes;
     clic(w, '[data-ma-recargar]');
     await hasta(() => hay(w, '.ma-lienzo iframe') && $(w, '.ma-lienzo iframe').src !== u1 && $$(w, '.ma-lienzo iframe').length === 1, 'Recargar pide un pase nuevo');
     ok(/Aislada/.test(texto(w, '.ma-origen')), 'en su propio puerto: «Aislada»');
@@ -178,7 +185,8 @@ async function misApps() {
     await hasta(() => hay(w, '.ma-form'), 'diálogo de añadir');
     ok($(w, '[name=contenedor]').tagName === 'SELECT' && !$$(w, '[name=contenedor] option').some((o) => /agente/.test(o.textContent)), 'elige contenedor de una lista, sin los protegidos');
     elegir(w, '[name=contenedor]', 'forgejo');
-    ok($$(w, '[name=puerto] option').map((o) => o.value).join() === '3300', 'solo los puertos que se ven en la red');
+    // Los «solo local» (127.0.0.1) también: se abren por el intermediario de Crewdeck (2027-01-01).
+    ok($$(w, '[name=puerto] option').map((o) => o.value).join() === '3300,2222' && /solo por Crewdeck/.test($$(w, '[name=puerto] option')[1].textContent) && !/solo por/.test($$(w, '[name=puerto] option')[0].textContent), 'puertos de la red y los solo locales, marcados');
     enviar(w, $(w, '.ma-form')); ok(/nombre/.test(texto(w, '.ma-form .error')), 'sin nombre avisa');
     marcar(w, '[name=tipo][value=local]');
     ok($(w, '[data-ma-de=contenedor]').hidden && !$(w, '[data-ma-de=url]').hidden, 'cada tipo muestra lo suyo');
@@ -243,6 +251,15 @@ async function sinDominio() {
     await hasta(() => menu(w).length === 5, 'menú');
     await ir(w, 'app/1');
     await hasta(() => /dominio/.test(texto(w, '.ma-lienzo')) && hay(w, '.ma-lienzo a[href="#/ajustes/fuera"]'), 'sin dominio de apps: lo explica y lleva a Ajustes');
+    const x = await arrancarFalsa(8908, ['--listo', '--accesos', '--apps-con-access']);
+    try {
+      const v = await abrir('http://localhost:8908'); await entrar(v, 'admin');
+      await hasta(() => menu(v).length === 5, 'menú (con Access)');
+      await ir(v, 'app/1');
+      await hasta(() => hay(v, '[data-ma-access]'), 'Access corta la entrada: lo explica', 9000);
+      ok(/^http:\/\/127\.0\.0\.1:8909\/_crewdeck\/volver\?a=1$/.test($(v, '[data-ma-access]').getAttribute('href')) && !$(v, '[data-ma-access]').target, 'y lleva a entrar a pantalla completa en el dominio de las apps, de vuelta a la app');
+      ok(!hay(v, '.ma-lienzo iframe'), 'sin la hoja rota');
+    } finally { x.kill(); }
     const t = await abrir('http://localhost:8907'); await entrar(t, 'admin');
     await espera(300);
     ok(!hay(t, '#nav-apps .nav') && !hay(t, '#nav-apps .grupo'), 'apagado (por defecto): el menú queda igual que antes');

@@ -270,12 +270,16 @@
       ['terminal', 'i-terminal', 'Terminal', 'Una terminal del servidor en el navegador.'],
     ]],
     ['Seguridad', [
-      ['historial', 'i-historial', 'Historial', 'Todo lo que se hizo en el servidor, quién y cuándo.'],
+      ['solicitudes', 'i-candado', 'Historial de solicitudes', 'Lo que tus agentes pidieron hacer: quién, cuándo, para qué y qué pasó.'],
       ['ajustes', 'i-ajustes', 'Ajustes', ''],
     ]],
   ];
   // Crewdeck Chat (encargo 52): la misma app en /chat, solo con el chat.
   const APP_CHAT = /^\/chat\/?$/.test(location.pathname);
+  // Instalada como app (PWA): ventana propia, sin barra del navegador (iPhone: navigator.standalone).
+  const INSTALADA = (() => { try { return matchMedia('(display-mode: standalone)').matches || navigator.standalone === true; } catch (e) { return false; } })();
+  // Crewdeck Chat en el teléfono o instalada: solo el chat, como un chat remoto (sin puertas al panel).
+  const CHAT_SOLO = APP_CHAT && (INSTALADA || (() => { try { return matchMedia('(max-width: 820px), (pointer: coarse)').matches; } catch (e) { return false; } })());
   const CJ = { importar: false };   // menú lateral de la app del chat
   const CHM = { menu: null, volver: null, abierto: 0, suprimir: false, t: 0, x: 0, y: 0 };   // menú de una sala (pulsación larga)
   const INICIO = APP_CHAT ? 'chat' : 'inicio';
@@ -283,7 +287,10 @@
   NAV.forEach(([g, l]) => l.forEach(([k, i, t, d]) => { RUTAS[k] = { k, i, t, d, g }; }));
   // Encargo 70: fuera del menú; se llega desde el buscador de arriba («… por significado»).
   RUTAS.buscar = { k: 'buscar', i: 'i-buscar', t: 'Buscar por significado', d: 'notas y archivos por lo que dicen, con la IA local', g: '' };
-  const MOVIL = ['inicio', 'chat', 'archivos'];
+  // El chat va en su propia app (Crewdeck Chat, instalable): en el menú de abajo del teléfono, las solicitudes.
+  RUTAS.historial = { k: 'historial', i: 'i-historial', t: 'Historial', d: 'Todo lo que se hizo en el servidor, quién y cuándo.', g: '' };   // enlaces de antes: la bitácora
+  RUTAS.solicitudes.corto = 'Solicitudes';   // en el menú de abajo no cabe el nombre entero
+  const MOVIL = ['inicio', 'archivos', 'solicitudes'];
   // Crewdeck Lite (el servidor es un teléfono): lo que no hay allí no se muestra.
   const PIDE = { nubes: 'nubes', memoria: 'agentes', repos: 'agentes', despliegues: 'agentes', tienda: 'docker', docker: 'docker', discos: 'discos', red: 'red', compartir: 'smb', vms: 'vms', agentes: 'agentes', chat: 'agentes' };
 
@@ -938,7 +945,7 @@
         <div class="cuerpo" id="contenido" tabindex="-1"></div>
       </main>
       <nav class="abajo" aria-label="Menú rápido">
-        ${MOVIL.filter((k) => rutaPermitida(k) && hayRuta(k)).map((k) => `<a href="#/${k}" data-ruta="${k}">${ic(RUTAS[k].i)}${esc(tr(RUTAS[k].t))}</a>`).join('')}
+        ${MOVIL.filter((k) => rutaPermitida(k) && hayRuta(k)).map((k) => `<a href="#/${k}" data-ruta="${k}">${ic(RUTAS[k].i)}${esc(tr(RUTAS[k].corto || RUTAS[k].t))}</a>`).join('')}
         <button type="button" id="btn-mas" aria-haspopup="true" aria-expanded="false">${ic('i-menu')}${tr('Más')}</button>
       </nav>
       <div id="av-pila" role="region" aria-label="Avisos emergentes" aria-live="polite"></div>
@@ -949,7 +956,7 @@
     $('#btn-mas').addEventListener('click', (ev) => abrirFlota('mas', ev.currentTarget));
     prepararBuscador(); prepararGlobo();
     if (MA.cargado) pintarMenuApps();
-    cargarAccesos(); cargarAvisos();
+    cargarAccesos(); cargarAvisos(); panelServicio().then(pwaSugerir);
     if (esAdmin()) { contarPendientes(); contarAvisosMo(); } else { clearTimeout(PEND.t); PEND.lista = []; clearTimeout(MO.tCont); }
     segVigilar();
   }
@@ -987,9 +994,9 @@
     cargarAvisos();
     if (esAdmin()) contarPendientes();
     chatApp();
-    chatServicio();
+    chatServicio().then(pwaSugerir);
   }
-  // Menú lateral de la app del chat (móvil, 31-dic): exportar, importar y el panel. Sin modo terminal: en el celular no se puede usar.
+  // Menú lateral de la app del chat (móvil, 31-dic): exportar e importar (el panel, solo en el escritorio: en el teléfono es un chat remoto). Sin modo terminal: en el celular no se puede usar.
   function abrirCajon() {
     const cj = $('#ch-cajon');
     cj.innerHTML = `<div class="ch-cajon-cab"><span class="marca marca-chat">${marcaSvg()}<b>Crewdeck Chat</b></span>
@@ -997,7 +1004,7 @@
       <h2 class="ch-cajon-t">Chats</h2>
       <a class="ch-cajon-op" href="/api/salas/exportar" download>${ic('i-exportar')}Exportar todos</a>
       <button type="button" class="ch-cajon-op" data-cj="importar">${ic('i-descargar')}Importar</button>
-      ${CA.d && CA.d.panel ? `<a class="ch-cajon-op" href="${esc(hrefSeguro(CA.d.panel))}">${ic('i-inicio')}Abrir el panel${CA.d.por_chat ? '<small>En casa o con la VPN</small>' : ''}</a>` : ''}
+      ${CA.d && CA.d.panel && !CHAT_SOLO ? `<a class="ch-cajon-op" href="${esc(hrefSeguro(CA.d.panel))}">${ic('i-inicio')}Abrir el panel${CA.d.por_chat ? '<small>En casa o con la VPN</small>' : ''}</a>` : ''}
       <p class="nota chica ch-cajon-nota">En una sala, sin destinatario responde el primero; con <b>@Nombre</b> despiertas a quien quieras.</p>`;
     cj.hidden = false; $('#ch-cajon-capa').hidden = false;
     $('#btn-cajon').setAttribute('aria-expanded', 'true');
@@ -1026,12 +1033,17 @@
   async function chatApp() {
     try { CA.d = await api('GET', '/api/chat/app'); } catch (e) { if (e.estado === 401) return sesionCaducada(); CA.d = null; }
     const a = $('#abrir-panel');
-    if (a && CA.d && CA.d.panel) { a.href = CA.d.panel; a.hidden = false; if (CA.d.por_chat) a.title = 'Solo abre en casa o con la VPN'; }
+    if (a && CA.d && CA.d.panel && !CHAT_SOLO) { a.href = CA.d.panel; a.hidden = false; if (CA.d.por_chat) a.title = 'Solo abre en casa o con la VPN'; }
   }
   // El service worker de la app: lee los chats sin conexión y muestra los avisos del sistema (en Android, solo así).
   function chatServicio() {
-    if (!('serviceWorker' in navigator) || !window.isSecureContext) return;
-    navigator.serviceWorker.register('/chat-sw.js', { scope: '/chat' }).catch(() => {});
+    if (!('serviceWorker' in navigator) || !window.isSecureContext) return Promise.resolve();
+    return navigator.serviceWorker.register('/chat-sw.js', { scope: '/chat' }).catch(() => {});
+  }
+  // El panel instalable (PWA): solo si el servidor enlazó su manifest (activada y por el dominio del panel).
+  function panelServicio() {
+    if (APP_CHAT || !('serviceWorker' in navigator) || !window.isSecureContext || !document.querySelector('link[rel=manifest][href="/crewdeck.webmanifest"]')) return Promise.resolve();
+    return navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {});
   }
   function chatPortada(titulo, texto, enlace) {
     raiz.innerHTML = `<div class="portada"><div class="portada-rejilla solo"><div class="tarjeta paso-tarjeta">
@@ -1097,7 +1109,7 @@
   function pintarAprobPend() {
     avRevisarPend();
     const n = PEND.lista.length, t = n === 1 ? '1 aprobación pendiente' : `${n} aprobaciones pendientes`;
-    for (const a of $$('a[data-ruta="chat"]')) {
+    for (const a of $$('a[data-ruta="chat"], a[data-ruta="solicitudes"]')) {
       let b = $('.nav-pend', a);
       if (!n) { if (b) b.remove(); a.removeAttribute('aria-description'); continue; }
       if (!b) { b = document.createElement('span'); b.className = 'nav-pend'; a.appendChild(b); }
@@ -1107,6 +1119,7 @@
     }
     const caja = $('#ini-aprob');
     if (!caja) return;
+    if ($('.im')) { imPend(caja); imHero(); return; }
     caja.innerHTML = n ? `<div class="tarjeta ini-act ini-aprob" role="status">${ic('i-terminal')}<div>
       <b>${n === 1 ? 'Un agente espera tu aprobación' : `${n} peticiones esperan tu aprobación`}</b>
       <ul>${PEND.lista.slice(0, 6).map((a) => `<li><a class="enlace" href="#/chat/${esc(a.sala)}">${esc((a.agente && a.agente.nombre) || 'Agente')} en ${esc((a.equipo && a.equipo.nombre) || 'equipo')}</a><small>${esc(a.motivo || '')}${(a.peligros || []).length ? ' · peligroso' : ''}</small></li>`).join('')}</ul></div></div>` : '';
@@ -1205,7 +1218,7 @@
     }
     ponerTitulo(a.nombre, '');
     maMarcar();
-    const nueva = (clase, t) => (maWeb(a.url) ? `<a class="${clase}" href="${esc(a.url)}" target="_blank" rel="noopener noreferrer">${ic('i-exportar')}<span>${t}</span></a>` : '');
+    const nueva = (clase, t) => (maWeb(a.url) ? `<a class="${clase}" href="${esc(a.url)}" target="_blank" rel="noopener noreferrer" data-ma-nueva>${ic('i-exportar')}<span>${t}</span></a>` : '');
     $('.ma-ventana', c).innerHTML = `<div class="ma-barra" role="toolbar" aria-label="Ventana de ${esc(a.nombre)}">
         <button type="button" class="boton chico fantasma" data-ma-volver>${ic('i-atras')}<span>Volver</span></button>
         <b>${maIcono(a)}<span>${esc(a.nombre)}</span></b>
@@ -1214,6 +1227,21 @@
         ${nueva('boton chico fantasma ma-nueva', 'Abrir en pestaña nueva')}</div>
       <div class="ma-lienzo"></div>`;
     const lienzo = $('.ma-lienzo', c), botonNueva = nueva('boton primario', 'Abrir en pestaña nueva');
+    // «Abrir en pestaña nueva» también por el intermediario, con una entrada nueva (la dirección directa de un
+    // contenedor suele escuchar solo en el propio equipo). Si la app no va por él, se usa su dirección tal cual.
+    const nuevaPestana = async (ev) => {
+      const l = ev.target.closest('[data-ma-nueva]');
+      if (!l || a.tipo === 'externo' || ev.button !== 0 || ev.ctrlKey || ev.metaKey || ev.shiftKey) return;
+      ev.preventDefault();
+      const w = window.open('', '_blank');
+      if (!w) return;
+      w.opener = null;
+      let destino = a.url;
+      try { const r = await api('POST', `/api/accesos/${a.id}/abrir`); if (maWeb(r.url)) destino = new URL(r.url, location.href).href; } catch (e) { if (e.estado === 401) { w.close(); return sesionCaducada(); } }
+      w.location.replace(destino);
+    };
+    lienzo.addEventListener('click', nuevaPestana);
+    $('.ma-barra', c).addEventListener('click', nuevaPestana);
     let carga = 0;
     const fallo = (t, x, b) => { carga++; lienzo.innerHTML = tarjeta(t, x, b); };
     const noCabe = () => fallo(`${esc(a.nombre)} no se deja abrir dentro del panel`, 'La propia app lo impide por seguridad. Ábrela en una pestaña nueva; desde ahora su enlace del menú ya lo hace así.', botonNueva);
@@ -1259,12 +1287,24 @@
         lienzo.appendChild(f);
         if (a.incrustable === null) comprobar(n);
         else setTimeout(() => { if (!lista && sigue() && n === carga) comprobar(n); }, 8000);
+        // Por el dominio, si Cloudflare Access está delante de «Mis apps», su página de entrar no se deja mostrar dentro de
+        // la ventana: la entrada nunca llega a Crewdeck. Se pasa una vez a pantalla completa y Access vuelve aquí.
+        if (!r.aislada && r.entrada) setTimeout(() => accessDeApps(n, r), 5000);
       } catch (e) {
         if (!sigue() || n !== carga) return;
         if (e.estado === 401) return sesionCaducada();
         if (e.estado === 409) return fallo('Falta un paso para abrirla desde fuera', e.message, `${esAdmin() ? `<a class="boton primario" href="#/ajustes/fuera">${ic('i-ajustes')}Ir a Acceso desde fuera</a>` : ''}`);
         fallo('No se puede abrir dentro del panel', e.message, botonNueva);
       }
+    }
+    async function accessDeApps(n, r) {
+      if (!sigue() || n !== carga) return;
+      let e;
+      try { e = await api('GET', `/api/accesos/entrada/${encodeURIComponent(r.entrada)}`); } catch (x) { return; }
+      if (e.usada || !sigue() || n !== carga) return;
+      const pasar = `${new URL(r.url).origin}/_crewdeck/volver?a=${encodeURIComponent(a.id)}`;
+      fallo('Falta entrar en el dominio de «Mis apps»', 'Cloudflare Access protege también el dominio de tus apps y su página para entrar no se deja mostrar dentro de Crewdeck. Entra una vez a pantalla completa: al terminar vuelves aquí y la app se abre sola. Dura lo que dure la sesión de Access.',
+        `<a class="boton primario" href="${esc(pasar)}" data-ma-access>${ic('i-candado')}Entrar en el dominio de «Mis apps»</a>`);
     }
     $('[data-ma-volver]', c).addEventListener('click', () => { location.hash = MA.previa; });
     $('[data-ma-recargar]', c).addEventListener('click', abrir);
@@ -1385,7 +1425,7 @@
       const x = $('[data-ma="nueva"]'); if (x) x.focus();
     });
   }
-  const maOpPuertos = (ps, sel) => ps.map((p) => `<option value="${p.publico}"${Number(sel) === p.publico ? ' selected' : ''}>${p.publico}${p.interno ? ` (dentro: ${esc(p.interno)})` : ''}</option>`).join('');
+  const maOpPuertos = (ps, sel) => ps.map((p) => `<option value="${p.publico}"${Number(sel) === p.publico ? ' selected' : ''}>${p.publico}${p.interno ? ` (dentro: ${esc(p.interno)})` : ''}${p.local ? ` · ${tr('solo por Crewdeck')}` : ''}</option>`).join('');
   async function maDialogo(a, boton) {
     const admin = esAdmin() && puede('docker'), tipo = a ? a.tipo : admin ? 'contenedor' : 'local';
     let cts = null;
@@ -1456,13 +1496,15 @@
   }
 
   // «Fijar en el menú» desde Docker y la tienda
-  function dkFijables(ct) {   // puertos TCP publicados en la red (no los que son solo del propio equipo)
+  // Puertos TCP publicados. También los que son solo del propio equipo (127.0.0.1): fijar es cosa de administradores y
+  // esas apps se abren por el intermediario de Crewdeck, que llega a ellas desde el equipo (2027-01-01).
+  function dkFijables(ct) {
     const vistos = new Map();
     if (!ct || ct.protegido) return [];
     for (const p of ct.puertos || []) {
       const n = Number(p.publico), interno = String(p.interno ?? '');
-      if (!n || vistos.has(n) || /\/(udp|sctp)$/.test(interno) || p.ip === '127.0.0.1' || p.ip === '::1') continue;
-      vistos.set(n, { publico: n, interno: interno.replace(/\/tcp$/, '') });
+      if (!n || vistos.has(n) || /\/(udp|sctp)$/.test(interno) || p.ip === '::1') continue;
+      vistos.set(n, { publico: n, interno: interno.replace(/\/tcp$/, ''), local: p.ip === '127.0.0.1' });
     }
     return [...vistos.values()];
   }
@@ -1680,7 +1722,7 @@
   }
   const avHaySistema = () => window.isSecureContext && 'Notification' in window;
   function avSistema(d) {
-    if (!AV.cfg || !AV.cfg.sistema || !document.hidden || !avHaySistema() || Notification.permission !== 'granted') return;
+    if (!AV.cfg || !AV.cfg.sistema || !document.hidden || !avHaySistema() || Notification.permission !== 'granted' || pushActivo()) return;
     const op = { body: `${d.sala_nombre || 'Sala'}: ${d.texto || ''}`, tag: `crewdeck-${d.sala}-${d.mensaje || d.tipo}`, data: { url: `/chat#/chat/${d.sala}` } };
     if (APP_CHAT && navigator.serviceWorker && navigator.serviceWorker.controller) { navigator.serviceWorker.ready.then((r) => r.showNotification(avTitulo(d), op)).catch(() => {}); return; }
     try {
@@ -1696,8 +1738,75 @@
     if (p !== 'granted') return aviso('Sin permiso del navegador no se pueden mostrar avisos.', true);
     try {
       AV.cfg = await api('PUT', '/api/yo/avisos', { ...(AV.cfg || {}), activo: true, sistema: true });
+      await pushSuscribir().catch(() => false);
       aviso('Listo: te avisará en este dispositivo de lo que pidan y respondan tus agentes.');
     } catch (e) { if (e.estado === 401) return sesionCaducada(); aviso(e.message, true); }
+  }
+
+  // ---- Web Push (ene-2027): avisos con la app cerrada (en iPhone, solo con la app instalada) ----
+  const PU = { sugerida: false };
+  async function pushRegistro() {
+    if (!avHaySistema() || !('serviceWorker' in navigator) || !('PushManager' in window)) return null;
+    const r = await navigator.serviceWorker.getRegistration(APP_CHAT ? '/chat' : '/').catch(() => null);
+    return r && r.pushManager ? r : null;
+  }
+  const pushClave = (b) => { const s = atob(b.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (b.length % 4)) % 4)); return Uint8Array.from(s, (c) => c.charCodeAt(0)); };
+  // Suscribe este dispositivo (o renueva la suscripción en el servidor). Sin permiso concedido no hace nada.
+  async function pushSuscribir() {
+    const r = await pushRegistro();
+    if (!r || Notification.permission !== 'granted') return false;
+    let sub = await r.pushManager.getSubscription();
+    if (!sub) {
+      const { clave } = await api('GET', '/api/push/clave');
+      sub = await r.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: pushClave(clave) });
+    }
+    const j = sub.toJSON();
+    await api('POST', '/api/push/suscripcion', { endpoint: j.endpoint, p256dh: j.keys.p256dh, auth: j.keys.auth, app: APP_CHAT ? 'chat' : 'panel' });
+    try { localStorage.setItem('cd-push', '1'); } catch (e) { /* sin almacenamiento */ }
+    return true;
+  }
+  async function pushQuitar() {
+    try { localStorage.removeItem('cd-push'); } catch (e) { /* sin almacenamiento */ }
+    const r = await pushRegistro(), sub = r && await r.pushManager.getSubscription();
+    if (!sub) return;
+    await api('DELETE', '/api/push/suscripcion', { endpoint: sub.endpoint }).catch(() => {});
+    await sub.unsubscribe().catch(() => {});
+  }
+  const pushActivo = () => { try { return localStorage.getItem('cd-push') === '1'; } catch (e) { return false; } };
+  // Pide permiso (tiene que ser tras un toque: iPhone no deja de otra forma), suscribe y enciende los avisos.
+  async function pushActivar() {
+    if (Notification.permission !== 'granted' && await Notification.requestPermission() !== 'granted') { aviso('Sin permiso del teléfono no pueden llegar las notificaciones. Puedes darlo en los ajustes de la app.', true); return false; }
+    try {
+      AV.cfg = await api('PUT', '/api/yo/avisos', { activo: true, sistema: true });
+      if (!await pushSuscribir()) { aviso('Este navegador no admite notificaciones con la app cerrada.', true); return false; }
+      aviso('Listo: te llegarán las notificaciones aunque la app esté cerrada.');
+      return true;
+    } catch (e) { if (e.estado === 401) { sesionCaducada(); return false; } aviso('No se pudieron activar: ' + e.message, true); return false; }
+  }
+  // Con la app instalada: si ya dio permiso, renueva la suscripción en silencio; si no lo ha decidido, se lo sugiere.
+  async function pwaSugerir() {
+    if (!INSTALADA || PU.sugerida || !S.yo) return;
+    const r = await pushRegistro();
+    if (!r) return;
+    if (Notification.permission === 'granted') { if (pushActivo() || await r.pushManager.getSubscription()) pushSuscribir().catch(() => {}); return; }
+    if (Notification.permission !== 'default') return;
+    let hasta = 0; try { hasta = Number(localStorage.getItem('cd-push-luego')) || 0; } catch (e) { /* sin almacenamiento */ }
+    if (Date.now() < hasta) return;
+    PU.sugerida = true;
+    const el = document.createElement('div');
+    el.className = APP_CHAT ? 'pwa-sugerir' : 'pwa-sugerir sobre-menu'; el.setAttribute('role', 'dialog'); el.setAttribute('aria-labelledby', 'pwa-sug-t');
+    el.innerHTML = `<span class="pwa-sugerir-ic">${ic('i-campana')}</span><div><b id="pwa-sug-t">Activa las notificaciones</b><p>Así te llegan las aprobaciones y las respuestas de tus agentes aunque la app esté cerrada.</p>
+      <div class="acciones"><button type="button" class="boton chico fantasma" data-pwa="luego">Ahora no</button><button type="button" class="boton chico primario" data-pwa="si">${ic('i-campana')}Activar</button></div></div>`;
+    document.body.appendChild(el);
+    el.addEventListener('click', async (ev) => {
+      const b = ev.target.closest('[data-pwa]');
+      if (!b) return;
+      if (b.dataset.pwa === 'luego') { try { localStorage.setItem('cd-push-luego', String(Date.now() + 7 * 864e5)); } catch (e) { /* sin almacenamiento */ } el.remove(); return; }
+      $$('button', el).forEach((x) => { x.disabled = true; });
+      await pushActivar();
+      el.remove();
+    });
+    $('[data-pwa=si]', el).focus({ preventScroll: true });
   }
 
   // Ajustes > Avisos
@@ -1713,11 +1822,17 @@
         : 'Te avisa también con la pestaña en segundo plano. El navegador te pedirá permiso.';
     caja.innerHTML = maInterruptor('data-av-aj="activo"', c.activo, 'Avisos emergentes', 'Aparecen en una esquina del panel. No se muestran los de la sala que tengas abierta.')
       + `<fieldset class="av-tipos"${c.activo ? '' : ' disabled'}><legend>Avisarme de</legend>${(c.disponibles || Object.keys(AV_TIPOS)).filter((t) => AV_TIPOS[t]).map((t) => `<label class="ma-casilla"><input type="checkbox" data-av-aj="tipo" value="${t}"${c.tipos.includes(t) ? ' checked' : ''}><span>${AV_TIPOS[t][1]} <small>${AV_TIPOS[t][2]}</small></span></label>`).join('')}</fieldset>`
-      + maInterruptor('data-av-aj="sistema"', c.sistema && puede, 'Notificaciones del sistema', porque, !puede || !c.activo);
+      + maInterruptor('data-av-aj="sistema"', c.sistema && puede, 'Notificaciones del sistema', porque, !puede || !c.activo)
+      + (c.sistema && pushActivo() ? `<p class="nota av-push">${ic('i-hecho')}<span>Llegan también con la app cerrada.</span> <button type="button" class="enlace" data-av-probar>Enviar una de prueba</button></p>` : '');
   }
   function montarAvisos() {
     const sec = $('#aj-avisos').closest('section');
-    sec.addEventListener('click', (ev) => { if (ev.target.closest('[data-av-otra]')) cargarAvisos().then(avPintarAjustes); });
+    sec.addEventListener('click', async (ev) => {
+      if (ev.target.closest('[data-av-otra]')) cargarAvisos().then(avPintarAjustes);
+      if (ev.target.closest('[data-av-probar]')) {
+        try { const r = await api('POST', '/api/push/probar'); aviso(r.enviadas ? 'Enviada: debería llegarte en unos segundos.' : 'No se pudo enviar a tus dispositivos.', !r.enviadas); } catch (e) { if (e.estado === 401) return sesionCaducada(); aviso(e.message, true); }
+      }
+    });
     sec.addEventListener('change', async (ev) => {
       const x = ev.target, q = x.dataset.avAj, d = {};
       if (!q) return;
@@ -1728,6 +1843,7 @@
         else {
           const r = await api('PUT', '/api/yo/avisos', d);
           AV.cfg = { ...AV.cfg, ...r };
+          if (q === 'sistema') await (x.checked ? pushSuscribir() : pushQuitar()).catch(() => {});
           if (q === 'activo') evConectar();
         }
       } catch (e) {
@@ -1978,13 +2094,39 @@
       ${d.dominio_chat ? fila(d.dominio_chat, 'Crewdeck Chat: solo el chat', ch) : ''}
       ${d.dominio ? fila(d.dominio, 'El panel', pa) : `<div class="tg-fila"><div><b>Panel sin publicar</b><small>Solo se abre en casa o por la VPN. Desde fuera, usa Crewdeck Chat.</small></div><span class="chip bien">${ic('i-escudo')}En casa</span></div>`}
       ${d.dominio ? (d.dominio_apps ? fila(d.dominio_apps, '«Mis apps»', ap) : `<div class="tg-fila"><div><b>«Mis apps» sin dominio</b><small>Desde fuera, tus apps no se abren dentro del panel. Pulsa «Cambiar» para ponerle uno.</small></div></div>`) : ''}
+      ${afPwa()}
       <p class="nota af-pie">${d.conectado ? `${n === 1 ? '1 conexión' : `${n} conexiones`} con Cloudflare` : 'Sin conexiones con Cloudflare'}${d.version ? ` · cloudflared ${esc(d.version)}` : ''}${vistos.length && d.access.comprobado ? ` · Comprobado ${hace(d.access.comprobado)}` : ''}</p>
       ${todo ? `<p class="dc-nota bien">${ic('i-hecho')}<span>Cloudflare Access está delante: solo llegan los correos que permitiste.</span></p>` : `<details class="af-como"${abiertos.length || !vistos.length ? ' open' : ''}><summary>Protégelo con Cloudflare Access (recomendado)</summary><p class="nota">Solo llegarán a la pantalla de inicio de sesión los correos que elijas. Al terminar, pulsa «Comprobar».</p>${afComoAccess}</details>`}
       <details class="af-como"><summary>Direcciones para los «Public hostname»</summary><p class="nota">En Cloudflare, cada dominio del túnel va con tipo HTTP a una de estas.</p>${afRutas(d)}</details>
       <div class="acciones"><button type="button" class="boton primario" data-af="comprobar">${ic('i-escudo')}Comprobar</button>${d.conectado ? '' : `<button type="button" class="boton" data-af="otra">${ic('i-reiniciar')}Actualizar</button>`}<button type="button" class="boton" data-af="cambiar">Cambiar</button><button type="button" class="boton peligro" data-af="apagar">Apagar</button></div>`;
   }
   const afFoco = (q) => { const x = $(q); if (x) x.focus(); };
+  // Crewdeck como app instalable (PWA): pide los tres dominios (panel, chat y «Mis apps»).
+  function afPwa() {
+    const p = AF.pwa;
+    if (!p || !esAdmin()) return '';
+    const NOM = { panel: 'el del panel', chat: 'el de Crewdeck Chat', apps: 'el de «Mis apps»' }, falta = p.faltan || [], dm = p.dominios || {};
+    const lista = falta.map((x) => NOM[x]), y = lista.length > 1 ? `${lista.slice(0, -1).join(', ')} y ${lista[lista.length - 1]}` : lista[0];
+    const txt = falta.length ? `Hace falta tener puestos los tres dominios: el del panel, el de Crewdeck Chat y el de «Mis apps». Falta ${y}: ponlo con «Cambiar».`
+      : p.activa ? 'Activada. En el teléfono abre el dominio del panel (o el del chat) y añádelo a la pantalla de inicio.'
+        : 'Alternativa a la app de Android, y la forma de tenerlo en iPhone: se instala desde el navegador, con notificaciones aunque esté cerrada.';
+    return `<div class="af-pwa">${maInterruptor('data-af-pwa', p.activa, 'Instalar como app (PWA)', txt, !!falta.length)}
+      ${p.activa ? `<details class="af-como"><summary>Cómo instalarla</summary><ul class="af-pwa-pasos">
+        <li><b>Crewdeck</b> (el panel): <span class="mono">https://${esc(dm.panel)}</span></li><li><b>Crewdeck Chat</b> (solo el chat): <span class="mono">https://${esc(dm.chat)}/chat</span></li>
+        <li><b>iPhone y iPad</b> (Safari): botón Compartir → «Añadir a pantalla de inicio». Necesita iOS 16.4 o posterior para las notificaciones.</li>
+        <li><b>Android</b> (Chrome): menú de los tres puntos → «Instalar app».</li><li>Al abrirla por primera vez te sugerirá activar las notificaciones.</li></ul>
+        <p class="nota">Si Cloudflare Access está delante, la app instalada te pide entrar una vez con tu correo.</p></details>` : ''}</div>`;
+  }
+  async function afPwaCambiar(x) {
+    x.disabled = true;
+    try { AF.pwa = await api('PUT', '/api/pwa', { activa: x.checked }); aviso(x.checked ? 'Crewdeck ya se puede instalar como app desde su dominio.' : 'Crewdeck ya no se ofrece como app instalable.'); } catch (e) {
+      if (e.estado === 401) return sesionCaducada();
+      x.checked = !x.checked; aviso(e.message, true);
+    }
+    afPintar(); afFoco('#af-cuerpo [data-af-pwa]');
+  }
   async function afCargar() {
+    AF.pwa = esAdmin() ? await api('GET', '/api/pwa').catch(() => null) : null;
     try { AF.d = await api('GET', '/api/tunel'); } catch (e) {
       if (e.estado === 401) return sesionCaducada();
       AF.d = null; AF.err = e.message;
@@ -2071,6 +2213,7 @@
   function montarFuera() {
     const sec = $('#aj-fuera').closest('section');
     sec.addEventListener('click', (ev) => { const b = ev.target.closest('[data-af]'); if (b) AF_ACC[b.dataset.af](b); });
+    sec.addEventListener('change', (ev) => { if (ev.target.matches('[data-af-pwa]')) afPwaCambiar(ev.target); });
     sec.addEventListener('submit', (ev) => { ev.preventDefault(); if (ev.target.id === 'f-fuera-auto') afAutomatico(ev.target); else afEncender(ev.target, () => {}); });
     return afCargar();
   }
@@ -2120,7 +2263,7 @@
       el.setAttribute('aria-label', 'Tu cuenta');
       el.innerHTML = `<h4>${esc(S.yo.usuario)} <span class="chip">${esc(nombreRol(S.yo.rol))}</span></h4>
         <div class="grupo" style="padding:6px 8px 6px">Tema</div>${selectorTemas(true)}<hr>
-        ${APP_CHAT ? (CA.d && CA.d.panel ? `<a class="fila" href="${esc(hrefSeguro(CA.d.panel))}">${ic('i-inicio')}Abrir el panel${CA.d.por_chat ? '<small> · en casa o con la VPN</small>' : ''}</a>` : '') : `<a class="fila" href="#/ajustes">${ic('i-ajustes')}Ajustes</a>`}${salir}`;
+        ${APP_CHAT ? (CA.d && CA.d.panel && !CHAT_SOLO ? `<a class="fila" href="${esc(hrefSeguro(CA.d.panel))}">${ic('i-inicio')}Abrir el panel${CA.d.por_chat ? '<small> · en casa o con la VPN</small>' : ''}</a>` : '') : `<a class="fila" href="#/ajustes">${ic('i-ajustes')}Ajustes</a>`}${salir}`;
       (APP_CHAT ? $('#btn-yo').parentElement : $('#app')).appendChild(el);
     } else {
       el.setAttribute('aria-label', 'Más secciones');
@@ -2151,6 +2294,7 @@
 
   async function cerrarSesion() {
     cerrarFlota();
+    await pushQuitar().catch(() => {});   // el próximo que entre en este dispositivo no recibe los avisos de esta cuenta
     try { await api('DELETE', '/api/sesion'); } catch (e) { /* aunque falle, salimos */ }
     if (APP_CHAT && window.caches) caches.delete('crewdeck-chat-datos').catch(() => {});
     S.yo = null;
@@ -2431,6 +2575,8 @@
       paginaTerminal(c, foco);
     } else if (k === 'vms') {
       paginaVms(c);
+    } else if (k === 'solicitudes') {
+      paginaSolicitudes(c);
     } else if (k === 'historial') {
       paginaNotas(c, true);   // «Historial» del menú: la bitácora (lo que pasó, quién y cuándo)
     }
@@ -2452,6 +2598,7 @@
 
   // ---------- Inicio ----------
   function paginaInicio(c) {
+    if (inicioMovil()) return paginaInicioMovil(c);
     c.innerHTML = `<h2 class="oculto">Estado del servidor</h2>
       ${esAdmin() ? '<div id="ini-aprob"></div><div id="ini-tienda-act"></div><div id="ini-router"></div>' : ''}<div class="rejilla r-inicio" id="tarjetas-sistema">${tarjetasSistema()}</div>
       ${esAdmin() && hayRuta('tienda') ? `<div class="etq"><h2 style="font:inherit;margin:0">Apps</h2><small id="ini-apps-n"></small>
@@ -2461,6 +2608,264 @@
     if (esAdmin()) { if (hayRuta('tienda')) { cargarActualizacionesInicio(); cargarAppsInicio(); } pintarAprobPend(); contarPendientes(); cargarRouterInicio(); }
     S.tSistema = setInterval(() => { if (!document.hidden) cargarSistema(); }, 5000);
   }
+  // ---------- Inicio en el teléfono (pedido del 1-ene, como el panel anterior de casa) ----------
+  // Solo administradores y pantallas estrechas: estado de un vistazo, solicitudes, este servidor, agentes, equipos y Mis apps.
+  const IM = { mon: null, resp: undefined, vuelta: 0 };
+  const inicioMovil = () => esAdmin() && (() => { try { return matchMedia('(max-width: 760px)').matches; } catch (e) { return false; } })();
+  function paginaInicioMovil(c) {
+    c.innerHTML = `<h2 class="oculto">Estado del servidor</h2><div class="im">
+      <section class="im-hero" id="im-hero" aria-live="polite"></section>
+      <div id="ini-aprob"></div><div id="ini-tienda-act"></div><div id="ini-router"></div>
+      <h3 class="im-etq">Este servidor</h3><div id="im-serv"><p class="esqueleto">Leyendo el estado del servidor…</p></div>
+      <div id="im-ag-caja"></div><div id="im-eq-caja"></div><div id="im-apps-caja"></div></div>`;
+    IM.vuelta = 0;
+    $('.im', c).addEventListener('click', (ev) => { const b = ev.target.closest('[data-im-encender]'); if (b) imEncender(b); });
+    imPintar(); cargarSistema(); imCargar();
+    pintarAprobPend(); contarPendientes(); cargarRouterInicio();
+    if (hayRuta('tienda')) cargarActualizacionesInicio();
+    if (!MA.cargado) (MA.promesa || cargarAccesos()).then(() => { if ($('.im')) imApps(); });
+    S.tSistema = setInterval(() => {
+      if (document.hidden) return;
+      cargarSistema();
+      if (++IM.vuelta % 6 === 0) imCargar();   // equipos y respaldo, cada 30 s
+    }, 5000);
+  }
+  async function imCargar() {
+    const [m, r] = await Promise.all([
+      api('GET', '/api/monitoreo').catch(() => null),
+      api('GET', '/api/respaldos/historial?limite=1').catch(() => null),
+    ]);
+    if (m) IM.mon = m;
+    if (r) IM.resp = (r.historial || [])[0] || null;
+    if ($('.im') && rutaActual() === 'inicio') imPintar();
+  }
+  function imPintar() { imHero(); imServidor(); imAgentes(); imEquipos(); imApps(); }
+  const imHora = (ts) => {
+    const d = new Date(ts * 1000), hoy = new Date();
+    return d.toDateString() === hoy.toDateString() ? d.toLocaleTimeString(LOC, { hour: '2-digit', minute: '2-digit' }) : d.toLocaleDateString(LOC, { day: 'numeric', month: 'short' });
+  };
+  function imHero() {
+    const h = $('#im-hero');
+    if (!h) return;
+    const avisos = IM.mon ? Number(IM.mon.avisos_abiertos) || 0 : null;
+    const eqs = IM.mon ? IM.mon.equipos || [] : [];
+    const on = eqs.filter((x) => x.responde).length, ags = Array.isArray(S.agInicio) ? S.agInicio.length : 0;
+    const pend = PEND.lista.length, r = IM.resp;
+    const mal = avisos > 0 || (r && r.ok === false);
+    const titulo = avisos > 0 ? (avisos === 1 ? 'Hay 1 aviso' : `Hay ${avisos} avisos`) : pend ? (pend === 1 ? 'Una solicitud espera' : `${pend} solicitudes esperan`) : avisos === null ? 'Cargando…' : 'Todo en orden';
+    const sub = [eqs.length ? `${on} de ${eqs.length} ${eqs.length === 1 ? 'equipo' : 'equipos'}` : '', ags ? `${ags} ${ags === 1 ? 'agente' : 'agentes'}` : ''].filter(Boolean).join(' · ');
+    const resp = r === undefined ? '…' : !r ? '—' : imHora(r.termino || r.empezo);
+    h.className = `im-hero${mal ? ' mal' : pend ? ' pend' : ''}`;
+    h.innerHTML = `<div class="im-hero-cab"><span class="im-hero-ico">${ic(mal ? 'i-aviso' : pend ? 'i-candado' : 'i-hecho')}</span>
+        <div><b>${esc(titulo)}</b>${sub ? `<small>${esc(sub)}</small>` : ''}</div></div>
+      <div class="im-cifras">
+        <a href="#/monitoreo"><small>Avisos</small><b>${avisos === null ? '…' : esc(avisos)}</b></a>
+        <a href="#/respaldos"><small>Respaldo</small><b class="${r && r.ok === false ? 'mal' : ''}" title="${r ? esc(r.ok === false ? 'El último respaldo falló' : 'Último respaldo') : ''}">${esc(resp)}</b></a>
+        <a href="#/solicitudes"><small>Solicitudes</small><b class="${pend ? 'acento' : ''}">${esc(pend)}</b></a></div>`;
+  }
+  function imPend(caja) {
+    const l = PEND.lista;
+    caja.innerHTML = l.slice(0, 3).map((a) => `<a class="im-pend" href="#/solicitudes">
+        <span class="im-pend-ico">${ic('i-candado')}</span>
+        <span class="im-pend-txt"><b>${esc((a.agente && a.agente.nombre) || 'Un agente')} pide permiso en ${esc((a.equipo && a.equipo.nombre) || 'un equipo')}</b>
+          <small>${esc(a.motivo || 'Sin motivo')}${a.creada ? ` · ${esc(hace(a.creada))}` : ''}</small></span>
+        <span class="im-pend-btn">Revisar</span></a>`).join('') + (l.length > 3 ? `<a class="enlace im-mas" href="#/solicitudes">y ${l.length - 3} más</a>` : '');
+  }
+  const imBarra = (t, v, txt) => {
+    const ok = typeof v === 'number' && isFinite(v), p = ok ? Math.max(0, Math.min(100, Math.round(v))) : 0;
+    return `<div class="im-medida"><div><span>${t}</span><b>${ok ? esc(txt || p + ' %') : '—'}</b></div>
+      <span class="im-barra" role="img" aria-label="${t}: ${ok ? esc(txt || p + ' por ciento') : 'sin datos'}"><span class="${p >= 85 ? 'mal' : p >= 65 ? 'aviso' : ''}" style="width:${p}%"></span></span></div>`;
+  };
+  function imServidor() {
+    const caja = $('#im-serv'), s = S.sistema;
+    if (!caja || !s) { if (caja && S.errSistema) caja.innerHTML = `<p class="dc-nota aviso">${ic('i-aviso')}<span>${esc(S.errSistema)}</span></p>`; return; }
+    const cpu = s.cpu || {}, ram = s.ram || {}, enc = duracion(s.tiempo_encendido);
+    const t = typeof s.temperatura === 'number' ? s.temperatura : null;
+    const discos = (Array.isArray(s.discos) ? s.discos : []).filter((d) => pct(d.usado, d.tamano) !== null).sort((a, b) => (b.tamano || 0) - (a.tamano || 0));
+    const d = discos[0], dp = d ? pct(d.usado, d.tamano) : null;
+    caja.innerHTML = `<section class="im-tarjeta im-serv" aria-label="${esc(s.equipo || 'Servidor')}">
+      <div class="im-fila"><span class="im-ico">${ic('i-inicio')}</span><div class="im-crece"><b class="im-nombre">${esc(s.equipo || 'Servidor')}</b>
+        <small>${S.errSistema ? 'Sin actualizar' : `En línea${enc ? ' · ' + esc(enc) : ''}`}</small></div><span class="im-punto ${S.errSistema ? 'aviso' : 'bien'}" aria-hidden="true"></span></div>
+      <div class="im-medidas">${imBarra('CPU', cpu.uso)}${imBarra('RAM', pct(ram.usada, ram.total))}${imBarra('Temp.', t, t === null ? '' : `${Math.round(t)}°`)}</div>
+      <div class="im-chips">${d ? `<span class="chip ${dp >= 90 ? 'mal' : ''}">${ic('i-disco')}Disco ${esc(dp)} %</span>` : ''}
+        ${ram.total ? `<span class="chip">${esc(bytes(ram.total))} de RAM</span>` : ''}
+        <a class="enlace der" href="#/monitoreo">Más detalles</a></div></section>`;
+  }
+  const IM_AG = { claude: 'var(--claude)', codex: 'var(--codex)', gemini: 'var(--gemini)', antigravity: 'var(--gemini)', muse: 'var(--muse)', deepseek: 'var(--deepseek)', 'claude-local': 'var(--local)' };
+  function imAgentes() {
+    const caja = $('#im-ag-caja'), l = Array.isArray(S.agInicio) ? S.agInicio : [];
+    if (!caja) return;
+    if (!l.length) { caja.innerHTML = ''; return; }
+    const estado = (a) => (a.pausa && a.pausa.accion !== 'avisar' ? ['En pausa', 'mal'] : a.respondiendo ? ['Trabajando', 'acento'] : a.estado === 'funcionando' ? ['Libre', ''] : ['Apagado', 'apagado']);
+    caja.innerHTML = `<h3 class="im-etq">Agentes <a class="enlace der" href="#/agentes">Ver todos</a></h3><div class="im-ag">${l.slice(0, 6).map((a) => {
+      const [t, c] = estado(a);
+      return `<a class="im-tarjeta im-ag-i" href="#/agentes"><span class="im-letra" style="background:${IM_AG[a.tipo] || 'var(--local)'}" aria-hidden="true">${esc(String(a.nombre || '?').trim().charAt(0).toUpperCase())}</span>
+        <span class="im-crece"><b>${esc(a.nombre)}</b><small class="${c}">${t}</small></span></a>`;
+    }).join('')}</div>`;
+  }
+  function imEquipos() {
+    const caja = $('#im-eq-caja');
+    if (!caja) return;
+    const l = IM.mon ? (IM.mon.equipos || []).filter((x) => !x.este_servidor) : [];
+    if (!l.length) { caja.innerHTML = ''; return; }
+    caja.innerHTML = `<h3 class="im-etq">Equipos <a class="enlace der" href="#/equipos">Ver todos</a></h3><div class="im-eqs">${l.map((q) => {
+      const ramP = q.ram ? pct(q.ram.usada, q.ram.total) : null, enc = duracion(q.encendido);
+      const caliente = (q.temp || 0) >= 70 || (ramP || 0) >= 90;
+      if (!q.responde) {
+        return `<section class="im-tarjeta im-eq"><div class="im-fila"><div class="im-crece"><b class="im-nombre">${esc(q.nombre)}</b><small>${q.responde === null ? 'Aún sin medir' : 'Apagado o sin conexión'}</small></div><span class="im-punto ${q.responde === null ? '' : 'mal'}" aria-hidden="true"></span></div>
+          ${q.responde === false ? `<button type="button" class="boton chico" data-im-encender="${esc(q.id)}">${ic('i-encender')}Encender</button>` : ''}</section>`;
+      }
+      return `<section class="im-tarjeta im-eq${caliente ? ' aviso' : ''}"><div class="im-fila"><div class="im-crece"><b class="im-nombre">${esc(q.nombre)}</b><small>En línea${enc ? ' · ' + esc(enc) : ''}</small></div><span class="im-punto ${caliente ? 'aviso' : 'bien'}" aria-hidden="true"></span></div>
+        <div class="im-datos"><span>CPU <b>${q.cpu == null ? '—' : esc(Math.round(q.cpu)) + ' %'}</b></span><span>RAM <b>${ramP == null ? '—' : esc(ramP) + ' %'}</b></span><span>Temp. <b>${q.temp == null ? '—' : esc(Math.round(q.temp)) + '°'}</b></span></div></section>`;
+    }).join('')}</div>`;
+  }
+  function imApps() {
+    const caja = $('#im-apps-caja');
+    if (!caja) return;
+    const l = MA.activo ? MA.lista : [];
+    if (!l.length) { caja.innerHTML = ''; return; }
+    caja.innerHTML = `<h3 class="im-etq">Mis apps</h3><div class="im-apps">${l.slice(0, 12).map((a) => `<a class="im-app" ${maAtributos(a)}>${maIcono(a)}<span>${esc(a.nombre)}</span></a>`).join('')}</div>`;
+  }
+  async function imEncender(b) {
+    b.disabled = true;
+    try {
+      await api('POST', `/api/equipos/${encodeURIComponent(b.dataset.imEncender)}/energia`, { accion: 'encender' });
+      aviso('Orden de encendido enviada. Tarda un par de minutos en aparecer en línea.');
+    } catch (e) {
+      b.disabled = false;
+      if (e.estado === 401) return sesionCaducada();
+      aviso(e.message, true);
+    }
+  }
+
+  // ---------- Historial de solicitudes (pedido del 1-ene, como «Solicitudes de Claude» del panel anterior) ----------
+  // Las aprobaciones (quién pidió, para qué, quién decidió) unidas a lo que se ejecutó en el equipo (resultado de cada orden).
+  const SOL = { caja: null, items: [], filtro: 'todas', agente: '', texto: '', salas: new Map(), pet: 0, abiertos: new Set() };
+  const SOL_EST = { pendiente: ['Pendiente', 'acento'], ejecutando: ['Ejecutando', 'acento'], ejecutada: ['Ejecutada', 'bien'], fallida: ['Fallida', 'mal'], rechazada: ['Rechazada', ''], caducada: ['Sin respuesta', 'aviso'], prohibida: ['Prohibida', 'mal'] };
+  const SOL_FILTROS = [['todas', 'Todas'], ['pendiente', 'Pendientes'], ['ejecutada', 'Ejecutadas'], ['fallida', 'Fallidas'], ['rechazada', 'Rechazadas']];
+  async function paginaSolicitudes(c) {
+    ponerTitulo('Historial de solicitudes', 'Lo que tus agentes pidieron hacer: quién, cuándo, para qué y qué pasó.');
+    SOL.items = [];
+    c.innerHTML = `<div class="sol-pagina"><div class="sol-cifras" id="sol-cifras"></div>
+      <form class="sol-filtros" role="search" aria-label="Filtrar las solicitudes">
+        <label class="sol-buscar">${ic('i-buscar')}<span class="oculto">Buscar</span><input type="search" name="texto" placeholder="Buscar motivo u orden" autocomplete="off"></label>
+        <label><span class="oculto">Agente</span><select name="agente"><option value="">Todos los agentes</option></select></label></form>
+      <div class="sol-chips" role="group" aria-label="Filtrar por estado"></div>
+      <div class="sol-lista" aria-live="polite"><p class="esqueleto">Cargando las solicitudes…</p></div></div>`;
+    const f = $('.sol-filtros', c), pg = $('.sol-pagina', c);
+    SOL.caja = pg;   // el contenedor de la página (el de #contenido sigue conectado al cambiar de página)
+    f.addEventListener('submit', (ev) => ev.preventDefault());
+    f.addEventListener('input', () => { SOL.texto = f.elements.texto.value.trim().toLowerCase(); SOL.agente = f.elements.agente.value; solPintar(); });
+    pg.addEventListener('click', (ev) => {
+      const ap = ev.target.closest('[data-ap]');
+      if (ap) return clicAprob(ap);
+      const ch = ev.target.closest('[data-sol-f]');
+      if (ch) { SOL.filtro = ch.dataset.solF; solPintar(); return; }
+    });
+    pg.addEventListener('submit', (ev) => { const fa = ev.target.closest('form[data-ap-form]'); if (fa) { ev.preventDefault(); enviarAprob(fa); } });
+    pg.addEventListener('toggle', (ev) => { const d = ev.target.closest && ev.target.closest('details[data-sol-id]'); if (d) SOL.abiertos[d.open ? 'add' : 'delete'](d.dataset.solId); }, true);
+    solCargar();
+  }
+  async function solCargar() {
+    const c = SOL.caja, n = ++SOL.pet;
+    if (!c || !c.isConnected) return;
+    let ap, hs, salas;
+    try {
+      [ap, hs, salas] = await Promise.all([
+        api('GET', '/api/aprobaciones'),
+        api('GET', '/api/equipos/historial?limite=300').catch((e) => { if (e.estado === 401) throw e; return { historial: [] }; }),
+        api('GET', '/api/salas').catch(() => []),
+      ]);
+    } catch (e) {
+      if (n !== SOL.pet || !c.isConnected) return;
+      if (e.estado === 401) return sesionCaducada();
+      $('.sol-lista', c).innerHTML = `<p class="dc-nota aviso">${ic('i-aviso')}<span>${esc(e.message)}</span></p>`;
+      return;
+    }
+    if (n !== SOL.pet || !c.isConnected) return;
+    SOL.salas = new Map((Array.isArray(salas) ? salas : (salas && salas.salas) || []).map((x) => [x.id, x.nombre]));
+    const porAprob = new Map(), sueltas = [];
+    for (const h of (hs && hs.historial) || []) { if (h.aprobacion != null) { if (!porAprob.has(h.aprobacion)) porAprob.set(h.aprobacion, h); } else sueltas.push(h); }
+    const items = ((ap && ap.aprobaciones) || []).map((a) => {
+      const h = porAprob.get(a.id);
+      let est = a.estado;
+      if (est === 'aprobada' || est === 'aprobada_15') est = a.codigo == null ? 'ejecutando' : Number(a.codigo) === 0 ? 'ejecutada' : 'fallida';
+      return { clave: 'a' + a.id, num: a.id, a, h, estado: est, ts: a.creada, agente: a.agente || {}, equipo: a.equipo || {}, motivo: a.motivo, comandos: a.comandos, sala: a.sala };
+    });
+    // Lo que se ejecutó sin preguntar (reglas, ventana de 15 min) o se prohibió: también es una solicitud del agente.
+    for (const h of sueltas) {
+      const est = h.como === 'prohibido' ? 'prohibida' : h.codigo == null ? 'ejecutada' : Number(h.codigo) === 0 ? 'ejecutada' : 'fallida';
+      items.push({ clave: 'h' + h.id, num: null, h, estado: est, ts: h.momento, agente: h.agente || {}, equipo: h.equipo || {}, motivo: h.motivo, comandos: h.comandos, sala: null, sinPreguntar: true });
+    }
+    items.sort((x, y) => (y.ts || 0) - (x.ts || 0));
+    SOL.items = items;
+    const sel = $('.sol-filtros select', c), ags = [...new Map(items.filter((x) => x.agente.nombre).map((x) => [String(x.agente.id ?? x.agente.nombre), x.agente.nombre])).entries()];
+    const antes = sel.value;
+    sel.innerHTML = '<option value="">Todos los agentes</option>' + ags.map(([id, nom]) => `<option value="${esc(id)}">${esc(nom)}</option>`).join('');
+    sel.value = ags.some(([id]) => id === antes) ? antes : '';
+    SOL.agente = sel.value;
+    solPintar();
+  }
+  const solGrupo = (est) => (est === 'caducada' || est === 'prohibida' ? 'rechazada' : est === 'ejecutando' ? 'ejecutada' : est);
+  function solPintar() {
+    const c = SOL.caja;
+    if (!c || !c.isConnected) return;
+    const hoy = new Date().toDateString(), todos = SOL.items;
+    const pend = todos.filter((x) => x.estado === 'pendiente').length;
+    const deHoy = todos.filter((x) => x.ts && new Date(x.ts * 1000).toDateString() === hoy).length;
+    const rech = todos.filter((x) => solGrupo(x.estado) === 'rechazada').length;
+    $('#sol-cifras', c).innerHTML = `<div class="${pend ? 'acento' : ''}"><small>Pendientes</small><b>${pend}</b></div><div><small>Hoy</small><b>${deHoy}</b></div><div><small>Rechazadas</small><b>${rech}</b></div>`;
+    const base = todos.filter((x) => (!SOL.agente || String(x.agente.id ?? x.agente.nombre) === SOL.agente)
+      && (!SOL.texto || `${x.motivo || ''} ${(x.comandos || []).join(' ')} ${x.equipo.nombre || ''}`.toLowerCase().includes(SOL.texto)));
+    $('.sol-chips', c).innerHTML = SOL_FILTROS.map(([k, t]) => {
+      const nn = base.filter((x) => k === 'todas' || solGrupo(x.estado) === k).length;
+      return `<button type="button" class="sol-chip${SOL.filtro === k ? ' activo' : ''}" data-sol-f="${k}" aria-pressed="${SOL.filtro === k}">${t} · ${nn}</button>`;
+    }).join('');
+    const l = base.filter((x) => SOL.filtro === 'todas' || solGrupo(x.estado) === SOL.filtro);
+    const lista = $('.sol-lista', c), foco = lista.contains(document.activeElement);
+    if (!l.length) {
+      lista.innerHTML = `<div class="tarjeta"><div class="vacia"><span class="ico-v">${ic('i-candado')}</span><b>${todos.length ? 'Nada con esos filtros' : 'Aún no hay solicitudes'}</b>
+        <p>${todos.length ? 'Prueba con otro estado, agente o texto.' : 'Cuando un agente pida hacer algo en tus equipos, aquí verás quién lo pidió, cuándo, para qué y qué pasó.'}</p></div></div>`;
+      return;
+    }
+    const pendientes = l.filter((x) => x.estado === 'pendiente'), resto = l.filter((x) => x.estado !== 'pendiente');
+    // Las pendientes, con la misma tarjeta que el chat (PIN, confirmación de lo peligroso, 15 min).
+    lista.innerHTML = (pendientes.length ? `<h3 class="sol-etq">Esperan tu respuesta</h3>${pendientes.map((x) => `<article class="sol sol-pend">${solMeta(x)}${htmlAprobacion(x.a)}</article>`).join('')}` : '')
+      + (resto.length && pendientes.length ? '<h3 class="sol-etq">Antes</h3>' : '') + resto.map(solTarjeta).join('')
+      + (todos.length >= 200 ? '<p class="nota sol-pie">Se muestran las últimas 200 solicitudes.</p>' : '');
+    if (foco && !lista.contains(document.activeElement)) { lista.setAttribute('tabindex', '-1'); lista.focus({ preventScroll: true }); }
+  }
+  function solMeta(x) {
+    const sala = x.sala != null ? SOL.salas.get(x.sala) : '';
+    return `<div class="sol-cab"><b>${x.num != null ? `#${esc(x.num)} · ` : ''}${esc(x.equipo.nombre || 'Equipo')}</b>${solChip(x.estado)}</div>
+      <dl class="sol-dl"><dt>Pidió</dt><dd><b>${esc(x.agente.nombre || 'Un agente')}</b>${x.sala != null ? ` · <a class="enlace" href="#/chat/${esc(x.sala)}">${sala ? 'sala ' + esc(sala) : 'ver en el chat'}</a>` : ''}</dd>
+        <dt>Cuándo</dt><dd><span title="${esc(fecha(x.ts))}">${esc(fecha(x.ts))}</span>${x.ts ? ` · ${esc(hace(x.ts))}` : ''}</dd>
+        ${x.estado === 'pendiente' ? '' : `<dt>Decidió</dt><dd>${solDecidio(x)}</dd>`}</dl>`;
+  }
+  const solChip = (est) => { const [t, cl] = SOL_EST[est] || [est, '']; return `<span class="sol-est ${cl}">${esc(t)}</span>`; };
+  function solDecidio(x) {
+    if (x.sinPreguntar) return esc((HS_COMO[x.h.como] || [x.h.como || 'Sin preguntar'])[0]) + (x.h.como === 'permitido' ? ' por sus reglas, sin preguntar' : '');
+    const a = x.a;
+    if (a.estado === 'caducada') return 'Nadie respondió a tiempo';
+    const como = a.estado === 'aprobada_15' ? 'aprobada 15 min' : a.estado === 'rechazada' ? 'rechazada' : a.pide_pin ? 'aprobada con PIN' : 'aprobada';
+    return `${a.decidido_por ? `<b>${esc(a.decidido_por)}</b> · ` : ''}${como}${Number(a.decidido_en) ? ` · ${esc(imHora(Number(a.decidido_en)))}` : ''}`;
+  }
+  function solTarjeta(x) {
+    const cmds = Array.isArray(x.comandos) ? x.comandos : [], a = x.a, h = x.h;
+    const pel = a && Array.isArray(a.peligros) && a.peligros.length ? a.peligros : [];
+    const rs = h && Array.isArray(h.resultados) ? h.resultados : null;
+    const malos = rs ? rs.filter((r) => r.codigo !== 0).length : 0;
+    const resumen = rs ? `${malos ? `${malos} con error` : 'todo bien'}${h.duracion_ms != null ? ` · ${num.format(h.duracion_ms / 1000)} s` : ''}` : '';
+    const det = rs ? rs.map((r) => `<div class="hs-cmd"><div class="hs-cl"><code class="mono">$ ${esc(r.comando)}</code><small class="${r.codigo === 0 ? 'hs-ok' : 'hs-mal'}">código ${esc(r.codigo)}</small></div><pre class="hs-sal">${esc(r.salida || '(sin salida)')}</pre></div>`).join('')
+      + (cmds.length > rs.length ? `<p class="nota">No se ejecutó (falló la anterior): ${cmds.slice(rs.length).map((c) => `<code class="mono">${esc(c)}</code>`).join(', ')}</p>` : '') : '';
+    return `<article class="sol est-${esc(x.estado)}">${solMeta(x)}
+      <p class="sol-mot"><b>Para qué:</b> ${esc(x.motivo || 'Sin motivo')}</p>
+      <pre class="sol-cmds" aria-label="Órdenes">${cmds.map((c) => '$ ' + esc(c)).join('\n')}</pre>
+      ${pel.length ? `<p class="sol-pel">${ic('i-aviso')}<span>${esc(pel.join(', '))}</span></p>` : ''}
+      ${a && a.comentario ? `<p class="sol-com">«${esc(a.comentario)}»</p>` : ''}
+      ${rs ? `<details class="sol-res" data-sol-id="${esc(x.clave)}"${SOL.abiertos.has(x.clave) ? ' open' : ''}><summary>Resultado (${rs.length}) · <span class="${malos ? 'hs-mal' : 'hs-ok'}">${esc(resumen)}</span></summary><div class="hs-det">${det}</div></details>` : x.estado === 'ejecutando' ? '<p class="nota">Ejecutándose…</p>' : ''}</article>`;
+  }
+
   // «Mi router» (encargo 60): si la puerta de enlace tiene página web y aún no está en Mis apps, se ofrece una vez.
   async function cargarRouterInicio() {
     let r;
@@ -2547,6 +2952,7 @@
     }
     const t = $('#tarjetas-sistema');
     if (t && rutaActual() === 'inicio') t.innerHTML = tarjetasSistema();
+    if ($('.im') && rutaActual() === 'inicio') imPintar();
   }
 
   function anillo(v, t, col, tam = 76) {
@@ -4853,6 +5259,7 @@
       else if (q === 'cambiar') { pintarRespaldoGit(true); $('input[name=url]', g).focus(); }
       else if (q === 'cancelar') { pintarRespaldoGit(false); $('[data-rs="cambiar"]', g).focus(); }
       else if (q === 'quitar') quitarRespaldoGit(b);
+      else if (q === 'forgejo') usarForgejoRespaldo(b);
     });
     $('#rs-abrir').addEventListener('click', (ev) => {
       const caja = $('#rs-restaurar');
@@ -4908,15 +5315,23 @@
     $('#rs-git-chip').innerHTML = g.configurado ? `<span class="chip bien">Cada ${h} ${h === 1 ? 'hora' : 'horas'}</span>` : '<span class="chip">Sin configurar</span>';
     const nota = `<div class="rs-alerta suave">${ic('i-escudo')}<span>${esc(g.nota || 'Este respaldo nunca incluye contraseñas, tokens ni cuentas: al restaurarlo habrá que volver a ponerlos.')}</span></div>`;
     if (!g.configurado || editar) {
-      caja.innerHTML = `${g.configurado ? '' : '<p class="desc">Sube una copia de Crewdeck a un repositorio privado de Forgejo o GitHub cada cierto tiempo. Solo se sube lo que cambió.</p>'}${nota}
+      caja.innerHTML = `${g.configurado ? '' : '<p class="desc">Sube una copia de Crewdeck a un repositorio privado de Forgejo o GitHub cada cierto tiempo. Solo se sube lo que cambió. Puedes tener dos copias (por ejemplo, tu Forgejo y GitHub) y restaurar desde cualquiera.</p>'}${nota}
         <form id="f-rs-git" class="aj-form" novalidate>
           <div class="error" role="alert" hidden></div>
           <label class="campo">Dirección del repositorio<input class="input" name="url" type="url" inputmode="url" autocomplete="off" spellcheck="false" required placeholder="https://forgejo.ejemplo/tu-usuario/respaldo-crewdeck" value="${esc(g.url || '')}"><small>Mejor un repositorio privado y vacío, solo para esto.</small></label>
+          ${g.forgejo ? `<button type="button" class="boton chico rs-fj" data-rs="forgejo" data-cual="1">${ic('i-rama')}Usar el Forgejo de este Crewdeck</button>` : ''}
           <div class="rs-dos"><label class="campo">Rama<input class="input" name="rama" autocomplete="off" spellcheck="false" value="${esc(g.rama || 'main')}"></label>
             <label class="campo">Cada cuántas horas<input class="input" name="cada_horas" type="number" inputmode="numeric" min="1" max="168" step="1" value="${h}"></label></div>
           <label class="campo">Usuario de git<input class="input" name="usuario" autocomplete="off" autocapitalize="none" spellcheck="false"${g.configurado ? ' placeholder="Se conserva el que ya está"' : ''}></label>
           <label class="campo">Token<input class="input" name="token" type="password" autocomplete="off"${g.tiene_token ? ' placeholder="Se conserva el que ya está"' : ''}><small>Con permiso de escritura en ese repositorio. Se guarda cifrado y nunca va en el respaldo.</small></label>
           <div class="rs-casillas"><label class="rp-ag"><input type="checkbox" name="chats"${g.chats === false ? '' : ' checked'}><span>Incluir chats</span></label></div>
+          <fieldset class="rs-segunda"><legend>Segunda copia <small>(opcional)</small></legend>
+            <p class="nota chica">Recibe lo mismo en cada respaldo. Si la primera está en este servidor (su Forgejo), pon aquí una de fuera, como GitHub: así sigue a salvo aunque el servidor falle.</p>
+            <label class="campo">Dirección del segundo repositorio<input class="input" name="url2" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://github.com/tu-usuario/respaldo-crewdeck" value="${esc(g.url2 || '')}"><small>Déjala vacía para no tener segunda copia.</small></label>
+            ${g.forgejo ? `<button type="button" class="boton chico rs-fj" data-rs="forgejo" data-cual="2">${ic('i-rama')}Usar el Forgejo de este Crewdeck</button>` : ''}
+            <div class="rs-dos"><label class="campo">Usuario de git<input class="input" name="usuario2" autocomplete="off" autocapitalize="none" spellcheck="false"${g.tiene_token2 ? ' placeholder="Se conserva el que ya está"' : ''}></label>
+              <label class="campo">Token<input class="input" name="token2" type="password" autocomplete="off"${g.tiene_token2 ? ' placeholder="Se conserva el que ya está"' : ''}></label></div>
+          </fieldset>
           <div class="acciones"><button class="boton primario" type="submit">Guardar y probar</button>${g.configurado ? '<button type="button" class="boton fantasma" data-rs="cancelar">Cancelar</button>' : ''}</div>
         </form>`;
       return;
@@ -4928,7 +5343,8 @@
     } else if (u) {
       ult = `<div class="rs-res mal">${ic('i-aviso')}<span>Falló: ${esc(u.mensaje || 'error desconocido')}<small title="${esc(fecha(u.momento))}"> · ${esc(hace(u.momento))}</small></span></div>`;
     }
-    caja.innerHTML = `${nota}<dl class="datos"><dt>Repositorio</dt><dd>${esc(g.url)}</dd><dt>Rama</dt><dd>${esc(g.rama || 'main')}</dd>
+    if (u && u.segunda) ult += u.segunda.ok ? `<div class="rs-res bien">${ic('i-hecho')}<span>Segunda copia al día</span></div>` : `<div class="rs-res mal">${ic('i-aviso')}<span>Segunda copia: ${esc(u.segunda.mensaje || 'falló')}</span></div>`;
+    caja.innerHTML = `${nota}<dl class="datos"><dt>Repositorio</dt><dd>${esc(g.url)}</dd><dt>Segunda copia</dt><dd>${g.url2 ? esc(g.url2) : 'Ninguna'}</dd><dt>Rama</dt><dd>${esc(g.rama || 'main')}</dd>
         <dt>Frecuencia</dt><dd>Cada ${h} ${h === 1 ? 'hora' : 'horas'}</dd><dt>Chats</dt><dd>${g.chats ? 'Incluidos' : 'No se incluyen'}</dd></dl>
       <h4 class="rs-sub">Último resultado</h4><div id="rs-git-ult">${ult}</div>
       <div class="acciones"><button type="button" class="boton primario" data-rs="ahora">${ic('i-respaldo')}Respaldar ahora</button>
@@ -4940,9 +5356,15 @@
     if (!/^https?:\/\/\S+$/i.test(url)) return errorEn(f, 'Escribe la dirección del repositorio (https://…).');
     if (!Number.isInteger(cada) || cada < 1 || cada > 168) return errorEn(f, 'La frecuencia va de 1 a 168 horas (una semana).');
     if (!token && !S.rsGit.tiene_token) return errorEn(f, 'Falta el token para escribir en el repositorio.');
-    const cuerpo = { url, rama, cada_horas: cada, chats: f.elements.chats.checked };
+    const url2 = v('url2'), usuario2 = v('usuario2'), token2 = f.elements.token2.value.trim();
+    if (url2 && !/^https?:\/\/\S+$/i.test(url2)) return errorEn(f, 'Escribe la dirección del segundo repositorio (https://…) o déjala vacía.');
+    if (url2 && url2 === url) return errorEn(f, 'La segunda copia tiene que ser otro repositorio.');
+    if (url2 && !token2 && !S.rsGit.tiene_token2) return errorEn(f, 'Falta el token de la segunda copia.');
+    const cuerpo = { url, rama, cada_horas: cada, chats: f.elements.chats.checked, url2 };
     if (usuario) cuerpo.usuario = usuario;
     if (token) cuerpo.token = token;
+    if (url2 && usuario2) cuerpo.usuario2 = usuario2;
+    if (url2 && token2) cuerpo.token2 = token2;
     errorEn(f, '');
     ocupado(f, true, 'Probando el acceso…');
     try {
@@ -4968,6 +5390,24 @@
     const nb = $('#rs-git [data-rs="ahora"]');
     if (nb) nb.focus();
     aviso(S.rsGit.ultimo.ok ? (S.rsGit.ultimo.sin_cambios ? 'No había cambios que subir.' : 'Respaldo subido.') : 'El respaldo falló.', !S.rsGit.ultimo.ok);
+  }
+  // «Usar el Forgejo de este Crewdeck»: el núcleo crea (o reutiliza) el repositorio privado crewdeck-respaldo y
+  // deja su token en esa copia; aquí solo se rellena la dirección y se guarda con «Guardar y probar».
+  async function usarForgejoRespaldo(b) {
+    const f = b.closest('form'), cual = b.dataset.cual === '2' ? 2 : 1;
+    b.disabled = true;
+    try {
+      const r = await api('POST', '/api/respaldo/git/forgejo', { cual });
+      const campo = f.elements[cual === 2 ? 'url2' : 'url'];
+      campo.value = r.url;
+      if (cual === 2) { S.rsGit.tiene_token2 = true; f.elements.token2.placeholder = 'Lo puso Crewdeck'; } else { S.rsGit.tiene_token = true; f.elements.token.placeholder = 'Lo puso Crewdeck'; }
+      aviso('Repositorio crewdeck-respaldo listo en tu Forgejo. Pulsa «Guardar y probar».');
+      campo.focus();
+    } catch (e) {
+      if (e.estado === 401) return sesionCaducada();
+      errorEn(f, e.message);
+    }
+    b.disabled = false;
   }
   async function quitarRespaldoGit(b) {
     if (!confirm('¿Quitar el respaldo automático? El repositorio y lo que ya se subió no se borran: solo deja de subirse.')) return;
@@ -5852,7 +6292,7 @@
     sin_conexion: ['p-mal', 'mal', 'Sin conexión'],
   };
   // Un icono propio por motor (trazos sencillos nuestros, no los logotipos de cada marca).
-  const IC_AGENTE = { claude: ['claude', 'bg-claude', 'c-claude'], ollama: ['local', 'bg-local', ''], gemini: ['gemini', 'bg-gemini', 'c-gemini'], codex: ['codex', 'bg-codex', 'c-codex'], antigravity: ['antigravity', 'bg-agy', 'c-agy'], opencode: ['opencode', 'bg-opencode', 'c-opencode'], eco: ['eco', '', ''] };
+  const IC_AGENTE = { claude: ['claude', 'bg-claude', 'c-claude'], ollama: ['local', 'bg-local', ''], gemini: ['gemini', 'bg-gemini', 'c-gemini'], codex: ['codex', 'bg-codex', 'c-codex'], antigravity: ['antigravity', 'bg-agy', 'c-agy'], opencode: ['opencode', 'bg-opencode', 'c-opencode'], muse: ['muse', 'bg-muse', 'c-muse'], deepseek: ['deepseek', 'bg-deepseek', 'c-deepseek'], 'claude-local': ['local', 'bg-local', ''], eco: ['eco', '', ''] };
   // Icono propio elegido en la ficha (25-dic): uno de los 20 dibujos `av-*` con su color; si no, el del motor.
   const AV_ICONOS = { robot: 'Robot', cohete: 'Cohete', buho: 'Búho', zorro: 'Zorro', gato: 'Gato', rayo: 'Rayo', hoja: 'Hoja', estrella: 'Estrella', corazon: 'Corazón', llama: 'Llama', ola: 'Ola', montana: 'Montaña', planeta: 'Planeta', cerebro: 'Cerebro', codigo: 'Código', escudo: 'Escudo', libro: 'Libro', pincel: 'Pincel', brujula: 'Brújula', taza: 'Taza' };
   const AV_COLORES = { naranja: 'Naranja', azul: 'Azul', verde: 'Verde', morado: 'Morado', rosa: 'Rosa', amarillo: 'Amarillo', turquesa: 'Turquesa', gris: 'Gris' };
@@ -5956,10 +6396,13 @@
   function notaTipo() {
     const t = (S.ag.tipos || []).find((x) => x.tipo === $('#ag-tipo').value);
     $('#ag-tipo-nota').textContent = !t ? '' : t.vincular
-      ? (t.tipo === 'gemini' ? 'Con tu cuenta de Google o una clave de Google AI Studio (tiene uso gratis). '
+      ? (t.tipo === 'gemini' ? 'Para Gemini Code Assist de empresa (Standard o Enterprise) o una clave de pago de la API de Gemini. Desde junio de 2026 Google ya no deja usarlo con cuentas personales, el nivel gratis ni Google AI Pro / Ultra: para eso, elige Antigravity. '
         : t.tipo === 'codex' ? 'Con tu cuenta de ChatGPT o una clave de API de OpenAI. '
         : t.tipo === 'opencode' ? 'Con la IA local de Crewdeck (sin coste) o con una clave de Anthropic, OpenAI, Google u OpenRouter y el modelo que elijas. '
-        : t.tipo === 'antigravity' ? 'Con una clave de Google AI Studio (tiene uso gratis) o con tu suscripción de Antigravity. ' : '')
+        : t.tipo === 'antigravity' ? 'Con una clave de Google AI Studio (tiene uso gratis) o con tu suscripción de Antigravity. '
+        : t.tipo === 'deepseek' ? 'Claude Code trabajando con los modelos de DeepSeek: con una clave de platform.deepseek.com (el uso se cobra a esa cuenta, no a la de Claude). '
+        : t.tipo === 'claude-local' ? 'Claude Code trabajando con un modelo de tu IA local (Ajustes → IA local): sin clave y sin coste por uso. Necesita un modelo que sepa usar herramientas y Ollama 0.14 o posterior. '
+        : t.tipo === 'muse' ? 'Con tu cuenta de Meta o una clave de la Meta Model API. Crewdeck le apaga el modo contribuidor (Meta no entrena con su trabajo). ' : '')
         + 'Necesita una cuenta: la vinculas cuando esté funcionando. La primera vez tarda unos minutos en prepararse.'
       : 'No usa ninguna cuenta: repite lo que le preguntes. Sirve para probar Crewdeck sin gastar.';
   }
@@ -6103,16 +6546,17 @@
   }
   // Iniciar sesión sin terminal: Crewdeck pide el enlace a Claude dentro del contenedor y aquí se pega el código.
   // 63: Gemini CLI y Codex también se vinculan con su cuenta (o con una clave de API, más abajo).
-  const SERVICIO = { claude: 'Claude', gemini: 'Google', codex: 'ChatGPT', antigravity: 'Google' };
+  const SERVICIO = { claude: 'Claude', gemini: 'Google', codex: 'ChatGPT', antigravity: 'Google', muse: 'Meta', deepseek: 'DeepSeek' };
   const servicioDe = (a) => SERVICIO[a.tipo] || 'Claude';
-  const accInicio = (a) => `<p>${a.tipo === 'gemini' ? 'Inicia sesión con la cuenta de Google que usará este agente.' : a.tipo === 'antigravity'
+  const accInicio = (a) => `<p>${a.tipo === 'gemini' ? 'Inicia sesión con la cuenta de Google de tu organización que tiene Gemini Code Assist (Standard o Enterprise). Con una cuenta personal ya no funciona: para eso, crea un agente de Antigravity.' : a.tipo === 'antigravity'
       ? `Inicia sesión con la cuenta de Google que tiene tu suscripción de Antigravity.</p><div class="dc-nota aviso">${ic('i-aviso')}<span>Google aún no ha aclarado si permite usar la suscripción desde programas como Crewdeck (con una clave de API sí está permitido). Si lo prohíbe, podría limitar tu cuenta. Úsala bajo tu responsabilidad.</span></div><p class="oculto">` : a.tipo === 'codex' ? 'Inicia sesión con la cuenta de ChatGPT que usará este agente. Antes, activa una vez «inicio de sesión con código de dispositivo» en ChatGPT → Ajustes → Seguridad.' : 'Inicia sesión con la cuenta de Claude que usará este agente. Necesita una suscripción de Claude.'}</p>
     <div class="acciones"><button type="button" class="boton chico fantasma" data-acc="cancelar">Cancelar</button><button type="submit" class="boton chico primario">Iniciar sesión con ${servicioDe(a)}</button></div>`;
-  // Codex: el código se escribe en la página de OpenAI; aquí solo se espera a que termine.
-  const accDispositivo = (enlace, codigo) => `<ol class="ag-pasos"><li><a class="boton chico" href="${esc(enlace)}" target="_blank" rel="noopener noreferrer">Abrir OpenAI</a> e inicia sesión con tu cuenta de ChatGPT.</li>
-      <li>Escribe este código allí: <b class="mono ag-cod-disp">${esc(codigo)}</b></li></ol>
-    <p class="nota" role="status">${ic('i-reloj')} Esperando a que termines en la página de OpenAI… (vale 15 minutos)</p>
-    <div class="acciones"><button type="button" class="boton chico fantasma" data-acc="cancelar">Cancelar</button></div>`;
+  // Codex y Muse: el código se escribe (o se confirma) en la página del servicio; aquí solo se espera a que termine.
+  const DISPOSITIVO = { codex: ['OpenAI', 'tu cuenta de ChatGPT', 'Escribe este código allí'], muse: ['Meta', 'tu cuenta de Meta', 'Comprueba que allí sale este código'] };
+  const accDispositivo = (enlace, codigo, tipo) => { const [web, cuenta, paso] = DISPOSITIVO[tipo] || DISPOSITIVO.codex; return `<ol class="ag-pasos"><li><a class="boton chico" href="${esc(enlace)}" target="_blank" rel="noopener noreferrer">Abrir ${web}</a> e inicia sesión con ${cuenta}.</li>
+      <li>${paso}: <b class="mono ag-cod-disp">${esc(codigo)}</b></li></ol>
+    <p class="nota" role="status">${ic('i-reloj')} Esperando a que termines en la página de ${web}… (vale 15 minutos)</p>
+    <div class="acciones"><button type="button" class="boton chico fantasma" data-acc="cancelar">Cancelar</button></div>`; };
   const accCodigo = (enlace, a) => `<ol class="ag-pasos"><li><a class="boton chico" href="${esc(enlace)}" target="_blank" rel="noopener noreferrer">Abrir ${servicioDe(a)}</a> y autoriza el acceso con esa cuenta.</li><li>Copia el código que te da y pégalo aquí.</li></ol>
     <label class="campo">Código de ${servicioDe(a)}<input class="input mono" name="codigo" type="text" autocomplete="off" spellcheck="false" autocapitalize="off" maxlength="1000" required><small>Vale una sola vez, durante 15 minutos.</small></label>
     <div class="acciones"><button type="button" class="boton chico fantasma" data-acc="cancelar">Cancelar</button><button type="submit" class="boton chico primario">Vincular</button></div>`;
@@ -6126,7 +6570,7 @@
         const { enlace, codigo, pegar_codigo: pegar } = await api('POST', `/api/agentes/${a.id}/acceso`);
         if (!f.isConnected) return api('DELETE', `/api/agentes/${a.id}/acceso`).catch(() => {});
         if (!/^https:\/\//.test(enlace)) throw new Error(`${servicioDe(a)} no dio un enlace válido.`);
-        if (pegar === false && codigo) { z.innerHTML = accDispositivo(enlace, codigo); $('a', z).focus(); return esperarDispositivo(a, f); }
+        if (pegar === false && codigo) { z.innerHTML = accDispositivo(enlace, codigo, a.tipo); $('a', z).focus(); return esperarDispositivo(a, f); }
         z.innerHTML = accCodigo(enlace, a);
         $('a', z).focus();
         return;
@@ -6187,7 +6631,7 @@
         <div class="error" role="alert" hidden></div>
         <label class="campo">Proveedor<select class="input" name="proveedor">${pv.map((x) => `<option value="${esc(x.id)}">${esc(x.nombre)}</option>`).join('')}</select></label>
         <label class="campo ag-oc-local" hidden>Modelo de tu IA local<select class="input mono" name="ia_modelo"></select><small>Tiene que saber usar herramientas (por ejemplo qwen2.5-coder o llama3.1); los muy pequeños se pierden.</small></label>
-        <label class="campo ag-oc-clave">Modelo<input class="input mono" name="modelo" required spellcheck="false" autocapitalize="off" value="${esc(p0.ejemplo || '')}"><small>El nombre del modelo en ese proveedor.</small></label>
+        <label class="campo ag-oc-clave">Modelo<select class="input mono" data-oc-sel></select><input class="input mono" name="modelo" required spellcheck="false" autocapitalize="off" autocomplete="off" value="${esc(p0.ejemplo || '')}" placeholder="Nombre del modelo en ese proveedor" hidden><small>Los habituales de ese proveedor; con «Otro…» escribes el que quieras.</small></label>
         <p class="nota chica ag-oc-donde"></p>
         <label class="campo ag-oc-clave">Clave de API<input class="input mono" name="token" type="password" autocomplete="off" spellcheck="false" autocapitalize="off" required></label>
         <p class="nota ag-oc-clave">La clave se guarda solo dentro del contenedor de este agente y Crewdeck no la vuelve a mostrar.</p>
@@ -6202,9 +6646,17 @@
         const x = pv.find((y) => y.id === sel.value) || {};
         $('.ag-oc-donde', f).innerHTML = x.donde_clave ? `Sácala en <a href="${esc(hrefSeguro(x.donde_clave))}" target="_blank" rel="noopener noreferrer">${esc(x.donde_clave.replace(/^https:\/\//, ''))}</a>. El uso se cobra a esa cuenta. Crewdeck la prueba antes de guardarla.` : '';
         $('[name=token]', f).placeholder = `${x.prefijo || ''}…`;
-        if (!inicio) $('[name=modelo]', f).value = x.ejemplo || '';
+        const ms = [...new Set([x.ejemplo, ...(x.modelos || [])].filter(Boolean))];
+        const osel = $('[data-oc-sel]', f), inp = $('[name=modelo]', f);
+        osel.innerHTML = ms.map((m) => `<option value="${esc(m)}">${esc(m)}</option>`).join('') + '<option value="__otro">Otro…</option>';
+        osel.value = ms[0] || '__otro'; inp.value = ms[0] || ''; inp.hidden = !!ms.length;
       };
       sel.addEventListener('change', () => alCambiar(false));
+      $('[data-oc-sel]', f).addEventListener('change', (ev) => {
+        const inp = $('[name=modelo]', f), otro = ev.target.value === '__otro';
+        inp.hidden = !otro; inp.value = otro ? '' : ev.target.value;
+        if (otro) inp.focus();
+      });
       alCambiar(true);
       pintarAgentes();
       sel.focus();
@@ -6217,12 +6669,38 @@
         sel.value = 'ia_local';
         alCambiar(true);
       }).catch(() => {});
+    } else if (tipo === 'vincular' && a.tipo === 'deepseek') {
+      // 2027-01-02: Claude Code con DeepSeek: solo la clave (el modelo se elige en la ficha o en la sala).
+      p.innerHTML = `<form class="ag-sub" data-form="vincular" novalidate autocomplete="off"><h4>Clave de DeepSeek para ${nom}</h4>
+        <div class="error" role="alert" hidden></div>
+        <p class="nota chica">Sácala en <a href="https://platform.deepseek.com/api_keys" target="_blank" rel="noopener noreferrer">platform.deepseek.com/api_keys</a>. El uso se cobra a esa cuenta. Crewdeck la prueba antes de guardarla.</p>
+        <label class="campo">Clave de API<input class="input mono" name="token" type="password" autocomplete="off" spellcheck="false" autocapitalize="off" required placeholder="sk-…"></label>
+        <p class="nota">La clave se guarda solo dentro del contenedor de este agente y Crewdeck no la vuelve a mostrar. Modelo y esfuerzo: en su ficha.</p>
+        <div class="acciones"><button type="button" class="boton chico fantasma" data-acc="cancelar">Cancelar</button><button type="submit" class="boton chico primario">Vincular con la clave</button></div></form>`;
+      pintarAgentes();
+      $('[name=token]', p).focus();
+    } else if (tipo === 'vincular' && a.tipo === 'claude-local') {
+      // 2027-01-02: Claude Code con un modelo de la IA local de Crewdeck (sin clave).
+      p.innerHTML = `<form class="ag-sub" data-form="vincular" novalidate autocomplete="off"><h4>Con qué modelo trabaja ${nom}</h4>
+        <div class="error" role="alert" hidden></div>
+        <label class="campo">Modelo de tu IA local<select class="input mono" name="ia_modelo"><option value="">Cargando modelos…</option></select><small>Tiene que saber usar herramientas (por ejemplo qwen2.5-coder o qwen3); los muy pequeños se pierden. Crewdeck le da 64k de contexto, que es lo que pide Claude Code: con poca memoria irá lento.</small></label>
+        <div class="acciones"><button type="button" class="boton chico fantasma" data-acc="cancelar">Cancelar</button><button type="submit" class="boton chico primario" disabled>Vincular con la IA local</button></div></form>`;
+      pintarAgentes();
+      const f = $('form', p);
+      api('GET', '/api/ia-local').then((d) => {
+        if (!f.isConnected) return;
+        const ops = (d.servidores || []).filter((s) => s.estado === 'lista').flatMap((s) => (s.modelos || []).map((m) => ({ v: `${s.id}|${m.nombre}`, t: `${m.nombre} · ${s.nombre}` })));
+        const sel = $('[name=ia_modelo]', f);
+        sel.innerHTML = ops.length ? ops.map((o) => `<option value="${esc(o.v)}">${esc(o.t)}</option>`).join('') : '<option value="">No hay modelos: instala la IA local en Ajustes → IA local</option>';
+        $('button[type=submit]', f).disabled = !ops.length;
+        sel.focus();
+      }).catch((e) => { if (f.isConnected) errorEn(f, e.message); });
     } else if (tipo === 'vincular') {
       p.innerHTML = `<div class="ag-sub"><h4>Vincular la cuenta de ${nom}</h4>
         <form data-form="acceso" novalidate autocomplete="off"><div class="error" role="alert" hidden></div><div data-z="acceso">${accInicio(a)}</div></form>
         ${tipoDe(a).donde_clave ? `<div class="ag-clave"><h5>O con una clave de API</h5>
           <form data-form="vincular" novalidate autocomplete="off"><div class="error" role="alert" hidden></div>
-            <p class="nota chica">Sácala en <a href="${esc(tipoDe(a).donde_clave)}" target="_blank" rel="noopener noreferrer">${esc(tipoDe(a).donde_clave.replace(/^https:\/\//, ''))}</a>. ${a.tipo === 'gemini' || a.tipo === 'antigravity' ? 'Google AI Studio tiene uso gratis con límites.' : 'El uso se cobra a esa cuenta.'} Crewdeck la prueba antes de guardarla.</p>
+            <p class="nota chica">Sácala en <a href="${esc(tipoDe(a).donde_clave)}" target="_blank" rel="noopener noreferrer">${esc(tipoDe(a).donde_clave.replace(/^https:\/\//, ''))}</a>. ${a.tipo === 'gemini' ? 'Tiene que ser de un proyecto con facturación: Gemini CLI ya no funciona con el nivel gratis.' : a.tipo === 'antigravity' ? 'Google AI Studio tiene uso gratis con límites.' : 'El uso se cobra a esa cuenta.'} Crewdeck la prueba antes de guardarla.</p>
             <label class="campo">Clave de API<input class="input mono" name="token" type="password" autocomplete="off" spellcheck="false" autocapitalize="off" required placeholder="${a.tipo === 'gemini' || a.tipo === 'antigravity' ? 'AIza…' : 'sk-…'}"></label>
             <div class="acciones"><button type="submit" class="boton chico">Vincular con la clave</button></div></form></div>`
         : `<details class="ag-token"><summary>Ya tengo un token</summary>
@@ -6331,11 +6809,12 @@
     if (f.dataset.form === 'acceso') return enviarAcceso(a, f);
     if (f.dataset.form === 'vincular') {
       const campo = $('input[name=token]', f);
-      const token = campo.value.trim(), oc = a.tipo === 'opencode';
-      if (oc && $('[name=proveedor]', f).value === 'ia_local') {
+      const token = campo ? campo.value.trim() : '', oc = a.tipo === 'opencode';
+      if ((oc && $('[name=proveedor]', f).value === 'ia_local') || a.tipo === 'claude-local') {
+        if (!$('[name=ia_modelo]', f).value) return errorEn(f, 'Elige un modelo de tu IA local.');
         const [servidor, ...m] = $('[name=ia_modelo]', f).value.split('|');
         errorEn(f, '');
-        ocupado(f, true, 'Probando la IA local…');
+        ocupado(f, true, oc ? 'Probando la IA local…' : 'Preparando el modelo…');
         try {
           const r = await api('POST', `/api/agentes/${a.id}/vincular`, { proveedor: 'ia_local', servidor: Number(servidor), modelo: m.join('|') });
           cerrarPanel(a.id);
@@ -6488,10 +6967,41 @@
     }).join('');
   }
   // Modelo y esfuerzo del agente (pedido del proyecto, 25-dic). `op`: {modelos, esfuerzos} del tipo; `donde`: ficha o consumo.
-  const ESFUERZO_NOMBRE = { none: 'Sin razonar', minimal: 'Mínimo', low: 'Bajo', medium: 'Medio', high: 'Alto', xhigh: 'Muy alto', max: 'Máximo' };
+  const ESFUERZO_NOMBRE = { none: 'Sin razonar', minimal: 'Mínimo', low: 'Bajo', medium: 'Medio', high: 'Alto', xhigh: 'Muy alto', max: 'Máximo', ultra: 'Ultra' };
   // Con las listas reales del contenedor (GET /api/agentes/{id}/opciones: Claude, sus alias; Antigravity, `agy models` y
   // `agy agents`, como su chat UI) se elige de una lista; si no hay, se escribe con sugerencias.
   const LISTAS_REALES = ['claude', 'antigravity'];
+  // Antigravity lleva el esfuerzo en el nombre del modelo («gemini-helium-high» = Gemini Helium, esfuerzo alto), como
+  // enseña su chat: aquí se elige el modelo y luego su esfuerzo, y se guarda el nombre completo (sin --effort aparte).
+  const ORDEN_ESF = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+  function gruposAgy(lista) {
+    const g = new Map();
+    for (const m of lista) {
+      const x = /^(.+)-(none|minimal|low|medium|high|xhigh|max)$/.exec(m.id || '');
+      const base = x ? x[1] : m.id, esf = x ? x[2] : '';
+      const nombre = String(m.nombre || m.id).replace(/\s*\((none|minimal|low|medium|high|xhigh|max)\)\s*$/i, '').trim() || base;
+      if (!g.has(base)) g.set(base, { base, nombre, esfuerzos: [] });
+      if (esf) g.get(base).esfuerzos.push(esf);
+    }
+    for (const x of g.values()) x.esfuerzos.sort((a, b) => ORDEN_ESF.indexOf(a) - ORDEN_ESF.indexOf(b));
+    return [...g.values()];
+  }
+  const esfPorDefecto = (es) => (es.includes('high') ? 'high' : es[es.length - 1] || '');
+  function opcionesEsfAgy(grupo, actual) {
+    if (!grupo) return '<option value="">El de la cuenta</option>';
+    if (!grupo.esfuerzos.length) return '<option value="">El del modelo</option>';
+    const sel = grupo.esfuerzos.includes(actual) ? actual : esfPorDefecto(grupo.esfuerzos);
+    return grupo.esfuerzos.map((x) => `<option value="${esc(x)}"${x === sel ? ' selected' : ''}>${esc(ESFUERZO_NOMBRE[x] || x)}</option>`).join('');
+  }
+  document.addEventListener('change', (ev) => {
+    const t = ev.target;
+    if (!t.matches || !t.matches('select[data-agy-base]')) return;
+    const f = t.form, es = f && f.querySelector('select[data-agy-esf]');
+    if (!es) return;
+    const grupos = JSON.parse(f.dataset.agyGrupos || '[]');
+    es.innerHTML = opcionesEsfAgy(grupos.find((x) => x.base === t.value), es.value);
+    es.disabled = !t.value;
+  });
   function formEleccion(a, op, donde) {
     const el = a.eleccion || {}, mods = (op && op.modelos) || [], esf = (op && op.esfuerzos) || [], ctxs = (op && op.contextos) || [];
     const conModelo = !!(op && Array.isArray(op.modelos));
@@ -6504,11 +7014,22 @@
       ? `<label class="campo">Modelo<select class="input" name="modelo">${opt('', 'El de la cuenta', !el.modelo)}${lista.map((m) => opt(m.id, m.nombre || m.id, el.modelo === m.id)).join('')}${el.modelo && !lista.some((m) => m.id === el.modelo) ? opt(el.modelo, `${el.modelo} (ya no está en la lista)`, true) : ''}</select></label>`
       : `<label class="campo">Modelo<input class="input mono" name="modelo" list="${id}-l" value="${esc(el.modelo || '')}" placeholder="${cargando ? 'Cargando modelos…' : 'El de la cuenta'}" autocomplete="off" spellcheck="false" autocapitalize="none" maxlength="100">
         <datalist id="${id}-l">${mods.map((m) => `<option value="${esc(m)}"></option>`).join('')}</datalist></label>`;
+    // Antigravity con su lista real: modelo + esfuerzo de ese modelo (ver gruposAgy).
+    const grupos = a.tipo === 'antigravity' && lista ? gruposAgy(lista) : null;
+    let campoAgy = '', attrAgy = '';
+    if (grupos) {
+      const x = /^(.+)-(none|minimal|low|medium|high|xhigh|max)$/.exec(el.modelo || '');
+      const baseSel = el.modelo ? (grupos.some((g) => g.base === el.modelo) ? el.modelo : x ? x[1] : el.modelo) : '';
+      const gSel = grupos.find((g) => g.base === baseSel);
+      campoAgy = `<label class="campo">Modelo<select class="input" name="agy_base" data-agy-base>${opt('', 'El de la cuenta', !baseSel)}${grupos.map((g) => opt(g.base, g.nombre, g.base === baseSel)).join('')}${baseSel && !gSel ? opt(baseSel, `${el.modelo} (ya no está en la lista)`, true) : ''}</select></label>
+        <label class="campo">Esfuerzo<select class="input" name="agy_esf" data-agy-esf${baseSel ? '' : ' disabled'}>${opcionesEsfAgy(gSel, x ? x[2] : (el.esfuerzo || ''))}</select></label>`;
+      attrAgy = ` data-agy-grupos="${esc(JSON.stringify(grupos))}"`;
+    }
     const campoAgente = agentes ? `<label class="campo">Agente<select class="input" name="agente">${opt('', 'Antigravity (predeterminado)', !el.agente)}${agentes.map((x) => opt(x.id, x.nombre || x.id, el.agente === x.id)).join('')}${el.agente && !agentes.some((x) => x.id === el.agente) ? opt(el.agente, el.agente, true) : ''}</select></label>` : '';
-    return `<form class="ag-sub el-form${chico ? ' el-chico' : ''}" data-form="eleccion" data-agente="${esc(a.id)}" data-donde="${esc(donde)}" novalidate>
+    return `<form class="ag-sub el-form${chico ? ' el-chico' : ''}" data-form="eleccion" data-agente="${esc(a.id)}" data-donde="${esc(donde)}"${attrAgy} novalidate>
       <div class="error" role="alert" hidden></div>
-      <div class="el-campos">${conModelo ? campoModelo : ''}${campoAgente}
-      ${esf.length ? `<label class="campo">Esfuerzo<select class="input" name="esfuerzo"><option value="">El de la cuenta</option>${esf.map((x) => `<option value="${esc(x)}"${el.esfuerzo === x ? ' selected' : ''}>${esc(ESFUERZO_NOMBRE[x] || x)}</option>`).join('')}</select></label>` : ''}
+      <div class="el-campos">${grupos ? campoAgy : conModelo ? campoModelo : ''}${campoAgente}
+      ${esf.length && !grupos ? `<label class="campo">Esfuerzo<select class="input" name="esfuerzo"><option value="">El de la cuenta</option>${esf.map((x) => `<option value="${esc(x)}"${el.esfuerzo === x ? ' selected' : ''}>${esc(ESFUERZO_NOMBRE[x] || x)}</option>`).join('')}</select></label>` : ''}
       ${ctxs.length ? campoContexto(a, el.contexto || '', ctxs) : ''}</div>
       ${chico ? '' : !conModelo ? `<p class="nota chica">${esc(notaContexto(a))} Vale desde su siguiente turno.</p>` : `<p class="nota chica">${ctxs.length ? `${esc(notaContexto(a))} ` : ''}${lista ? 'Los modelos son los que tiene disponibles su cuenta ahora mismo.' : `Vacío = lo que use la cuenta por defecto.${mods.length ? ` Sugerencias: ${mods.map((m) => `<code>${esc(m)}</code>`).join(', ')} (puedes escribir otro nombre).` : ' Escribe el nombre del modelo tal como lo da su CLI.'}`}${agentes && !agentes.length ? ' Antigravity no tiene agentes propios todavía: usa el predeterminado.' : ''}${esf.length ? ' Más esfuerzo: respuestas más pensadas, pero más lentas y gastan más uso.' : ''} Vale desde su siguiente turno.</p>`}
       <div class="acciones"><button type="submit" class="boton chico primario">${ic('i-hecho')}Guardar</button></div></form>`;
@@ -6546,14 +7067,19 @@
   }
   async function guardarEleccion(id, f, alGuardar) {
     const d = Object.fromEntries(new FormData(f));
-    const modelo = String(d.modelo || '').trim(), esfuerzo = String(d.esfuerzo || ''), agente = String(d.agente || ''), contexto = String(d.contexto || '');
+    let modelo = String(d.modelo || '').trim(), esfuerzo = String(d.esfuerzo || '');
+    if (f.dataset.agyGrupos) {     // Antigravity: el nombre completo «modelo-esfuerzo», sin esfuerzo aparte
+      const base = String(d.agy_base || ''), e = String(d.agy_esf || '');
+      modelo = base && e ? `${base}-${e}` : base; esfuerzo = '';
+    }
+    const agente = String(d.agente || ''), contexto = String(d.contexto || '');
     if (modelo && !/^[A-Za-z0-9._:@\/-]{1,100}$/.test(modelo)) return errorEn(f, 'Ese nombre de modelo no es válido: solo letras, números y . _ : / @ -');
     errorEn(f, ''); ocupado(f, true, 'Guardando…');
     try {
       const r = await api('PUT', `/api/agentes/${id}/eleccion`, { modelo, esfuerzo, agente, contexto });
       ocupado(f, false);
       if (alGuardar) alGuardar(r);
-      aviso(f.querySelector('[name=modelo]') ? `Guardado: ${r.modelo || 'modelo de la cuenta'}${r.agente ? ` · agente ${r.agente}` : ''} · ${r.esfuerzo ? ESFUERZO_NOMBRE[r.esfuerzo] || r.esfuerzo : 'esfuerzo de la cuenta'}${r.contexto ? ` · contexto de ${ctxNombre(r.contexto)}` : ''}. Vale desde su siguiente turno.`
+      aviso(f.querySelector('[name=modelo]') || f.dataset.agyGrupos ? `Guardado: ${r.modelo || 'modelo de la cuenta'}${r.agente ? ` · agente ${r.agente}` : ''}${f.dataset.agyGrupos ? '' : ` · ${r.esfuerzo ? ESFUERZO_NOMBRE[r.esfuerzo] || r.esfuerzo : 'esfuerzo de la cuenta'}`}${r.contexto ? ` · contexto de ${ctxNombre(r.contexto)}` : ''}. Vale desde su siguiente turno.`
         : `Guardado: contexto ${r.contexto ? `de ${ctxNombre(r.contexto)}` : 'normal'}. Vale desde su siguiente turno.`);
     } catch (e) {
       ocupado(f, false);
@@ -8342,7 +8868,7 @@
     l.innerHTML = orden.map(tarjetaSala).join('');
   }
   // «Modo terminal» (como en el panel de casa): el CLI de cada agente en su contenedor, arriba de las salas.
-  const TIPOS_TERMINAL = { claude: 'Claude Code', gemini: 'Gemini CLI', codex: 'Codex', antigravity: 'Antigravity', opencode: 'OpenCode' };
+  const TIPOS_TERMINAL = { claude: 'Claude Code', gemini: 'Gemini CLI', codex: 'Codex', antigravity: 'Antigravity', opencode: 'OpenCode', muse: 'Muse Code', deepseek: 'DeepSeek Claude Code', 'claude-local': 'IA local Claude Code' };
   function pintarTerminalesCh() {
     const caja = $('#ch-terminales');
     if (!caja) return;
@@ -9594,6 +10120,7 @@
     try {
       const a = await conPin((x) => api('POST', `/api/aprobaciones/${id}`, { ...cuerpo, ...x }));
       apEnMensajes(a);
+      if (SOL.caja && SOL.caja.isConnected) solCargar();
       aviso(cuerpo.decision === 'rechazar' ? 'Petición rechazada.' : cuerpo.decision === 'aprobar_15'
         ? (tiposTxt(a.quince_tipos || a.tipos) ? `Aprobado. Durante 15 min no se volverá a preguntar por lo de tipo ${tiposTxt(a.quince_tipos || a.tipos)} en ${(a.equipo && a.equipo.nombre) || 'este equipo'}.`
           : `Aprobado. Durante 15 min no se volverá a preguntar por ${(a.equipo && a.equipo.nombre) || 'este equipo'}.`) : 'Aprobado: Crewdeck lo está ejecutando.');
@@ -9681,7 +10208,7 @@
   const CM_VENTANA = { five_hour: 'Ventana de 5 h', seven_day: 'Semanal', seven_day_opus: 'Semanal (Opus)', seven_day_sonnet: 'Semanal (Sonnet)' };
   function tarjetaConsumo(a) {
     const c = a.consumo || {}, u = a.uso || {}, t = a.topes || {}, ul = c.ultimo || {};
-    const sub = c.modelo ? `${c.modelo}${c.version ? ` · ${a.tipo === 'claude' ? 'Claude Code ' : ''}${c.version}` : ''}` : (a.tipo === 'eco' ? 'Agente de prueba' : '');
+    const sub = c.modelo ? `${c.modelo}${c.version ? ` · ${['claude', 'deepseek', 'claude-local'].includes(a.tipo) ? 'Claude Code ' : ''}${c.version}` : ''}` : (a.tipo === 'eco' ? 'Agente de prueba' : '');
     const filas = [];
     const v = c.ventanas && typeof c.ventanas === 'object' ? c.ventanas : {};
     for (const k of Object.keys(v)) {
@@ -10560,13 +11087,21 @@
 
   // ---------- Archivos (fase 2, S4b): explorador de las fuentes del servidor ----------
   const AR = { caja: null, fuentes: [], f: null, ruta: '/', r: null, sel: new Set(), ultimo: -1, vista: '', orden: 'nombre', desc: false, ocultos: false,
-    filtro: '', atras: [], adelante: [], subida: null, cola: [], visor: null, pulsado: null };
+    filtro: '', atras: [], adelante: [], subida: null, cola: [], visor: null, pulsado: null, oc: { activo: false, hasta: 0, escritura: null }, ocT: 0 };
   const AR_VER = /^(image\/(?!svg)|video\/|audio\/|application\/pdf$|text\/|application\/json$)/;
   const arMovil = () => !!(window.matchMedia && matchMedia('(max-width:760px)').matches);
   const arQ = (o) => Object.entries(o).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&');
   const arUnir = (ruta, nombre) => (ruta === '/' ? '' : ruta) + '/' + nombre;
   const arFuente = () => AR.fuentes.find((x) => x.id === AR.f) || null;
   const arUrl = (ruta, ver) => `/api/archivos/descargar?${arQ({ fuente: AR.f, ruta })}${ver ? '&ver=1' : ''}`;
+  // Miniaturas de fotos (2027-01-01): las genera el núcleo y las guarda en caché; la fecha del archivo va en la URL
+  // para que el navegador pida otra si la foto cambia. Si falla, se queda el icono (ver el «error» de abajo).
+  const arMiniable = (e) => /\.(jpe?g|png|webp|gif|bmp)$/i.test(e.nombre || '');
+  const arMiniUrl = (e) => `/api/archivos/miniatura?${arQ({ fuente: AR.f, ruta: arUnir(AR.ruta, e.nombre) })}&v=${encodeURIComponent(e.modificado || '')}`;
+  document.addEventListener('error', (ev) => {
+    const t = ev.target;
+    if (t && t.tagName === 'IMG' && t.closest && t.closest('.mini.con-foto')) { t.closest('.mini.con-foto').classList.remove('con-foto'); t.remove(); }
+  }, true);
   const AR_CARP = '<svg class="carp-svg" viewBox="0 0 74 60" aria-hidden="true"><path d="M4 10a6 6 0 0 1 6-6h17l6 7h31a6 6 0 0 1 6 6v33a6 6 0 0 1-6 6H10a6 6 0 0 1-6-6z" fill="currentColor" opacity=".35"/><path d="M4 20a6 6 0 0 1 6-6h54a6 6 0 0 1 6 6v30a6 6 0 0 1-6 6H10a6 6 0 0 1-6-6z" fill="currentColor"/></svg>';
 
   function arClase(e) {
@@ -11120,6 +11655,7 @@
       const r = await api('GET', '/api/archivos/fuentes');
       if (!k.isConnected) return;
       AR.fuentes = r.fuentes || [];
+      if (esAdmin()) api('GET', '/api/archivos/ocultos').then(arOcSet, () => {});
       if (elegir) {
         const f = arFuente() || AR.fuentes.find((x) => x.existe && x.tipo !== 'personal') || AR.fuentes.find((x) => x.existe) || AR.fuentes[0];
         if (f && f.id !== AR.f) { AR.f = f.id; AR.ruta = '/'; AR.atras = []; AR.adelante = []; }
@@ -11146,15 +11682,15 @@
         const cap = !f.existe ? 'no existe' : f.tipo === 'montaje' || f.tipo === 'sistema' ? 'solo mirar' : !f.escritura ? 'solo lectura' : f.libre != null ? `${bytes(f.libre)} libres` : '';
         return `<button type="button" class="fuente${f.id === AR.f ? ' on' : ''}${f.existe ? '' : ' apagado'}" data-ar-fuente="${esc(f.id)}"${f.id === AR.f ? ' aria-current="true"' : ''} title="${esc(f.ruta)}">
           ${ic(arIcono(f))}<span class="fn">${esc(f.nombre)}</span><span class="cap">${esc(cap)}</span></button>
-          ${f.existe && uso != null && (f.tipo === 'disco' || f.tipo === 'montaje') ? `<div class="fuente-barra" aria-hidden="true"><div class="barra"><i class="${uso > 90 ? 'ma' : uso > 80 ? 'av' : ''}" style="width:${uso}%"></i></div></div>` : ''}`;
+          ${f.existe && uso != null && (f.tipo === 'disco' || f.tipo === 'red' || f.tipo === 'montaje') ? `<div class="fuente-barra" aria-hidden="true"><div class="barra"><i class="${uso > 90 ? 'ma' : uso > 80 ? 'av' : ''}" style="width:${uso}%"></i></div></div>` : ''}`;
       }).join('');
     };
-    $('.fuentes', AR.caja).innerHTML = grupo('personal', 'Tuyo') + grupo('disco', 'Discos') + grupo('carpeta', 'Carpetas') + grupo('nube', 'Nubes')
+    $('.fuentes', AR.caja).innerHTML = grupo('personal', 'Tuyo') + grupo('disco', 'Discos') + grupo('red', 'Carpetas de red') + grupo('carpeta', 'Carpetas') + grupo('nube', 'Nubes')
       + grupo('montaje', 'Otros discos') + grupo('sistema', 'Sistema')
       + (esAdmin() && hayRuta('nubes') ? `<a class="fuente fuente-mas" href="#/nubes">${ic('i-mas')}<span class="fn">Conectar una nube</span></a>` : '')
       + arEtiquetasLado();
   }
-  const arIcono = (f) => (f && f.tipo === 'personal' ? 'i-usuario' : f && (f.tipo === 'disco' || f.tipo === 'montaje') ? 'i-disco' : f && f.tipo === 'sistema' ? 'i-monitor' : f && f.tipo === 'nube' ? 'i-nube' : 'i-carpeta');
+  const arIcono = (f) => (f && f.tipo === 'personal' ? 'i-usuario' : f && (f.tipo === 'disco' || f.tipo === 'montaje') ? 'i-disco' : f && f.tipo === 'sistema' ? 'i-monitor' : f && (f.tipo === 'nube' || f.tipo === 'red') ? 'i-nube' : 'i-carpeta');
   function arVacio(i, t, p, extra = '') {
     $('#ar-cuerpo', AR.caja).innerHTML = `<div class="vacia"><span class="ico-v">${ic(i)}</span><b>${esc(t)}</b>${p ? `<p>${esc(p)}</p>` : ''}${extra}</div>`;
   }
@@ -11175,6 +11711,7 @@
       if (!k.isConnected || AR.f + AR.ruta !== pedida) return;
       AR.r = r;
       AR.ruta = r.ruta || AR.ruta;
+      if (!r.ver_ocultos && AR.oc.activo) arOcSet({ activo: false });
       arPintarRuta(); arEstadoHerr(); arPintarLista();
       if (foco) { const x = $(foco, k); if (x) x.focus(); }
       arCargarEtiquetas(pedida);
@@ -11226,14 +11763,19 @@
     else if (!AR.r.escritura) notas.push(`<p class="dc-nota">${ic('i-candado')}<span>${f && f.tipo === 'carpeta' ? 'Solo lectura: Crewdeck no puede escribir en esta carpeta. Para subir o mover, usa un disco montado desde Discos.' : 'Solo lectura: Crewdeck no tiene permiso para escribir aquí.'}</span></p>`);
     if (f && f.tipo === 'personal' && AR.r.ruta === '/') notas.push(`<p class="dc-nota">${ic('i-candado')}<span>Tu carpeta personal: solo tú la ves${esAdmin() ? ', también entre administradores' : ''}.</span></p>`);
     if (AR.r.cortada) notas.push(`<p class="dc-nota aviso">${ic('i-aviso')}<span>Esta carpeta tiene muchísimos elementos: solo se muestran los primeros ${num.format(AR.r.elementos.length)}.</span></p>`);
-    const ocultos = AR.r.elementos.filter((e) => e.oculto).length;
+    const ocultos = AR.r.ocultos_sin_ver || 0;
+    if (AR.ocultos) {
+      const e = AR.oc.escritura, hora = new Date(AR.oc.hasta).toLocaleTimeString(LOC, { hour: 'numeric', minute: '2-digit' });
+      const fu = e && (AR.fuentes.find((x) => x.id === e.fuente) || {}).nombre;
+      notas.push(`<div class="dc-nota aviso ar-oc-nota">${ic('i-ojo')}<span>${e ? tr('Ves los archivos ocultos y puedes cambiarlos en {1}. Cuidado: suelen ser la configuración de programas.', { 1: `<b>${esc(fu || e.fuente)} ${esc(e.ruta)}</b>` }) : esc(tr('Ves los archivos ocultos (solo lectura).'))} ${esc(tr('Se vuelven a esconder a las {1}', { 1: hora.replace(/\.$/, '') }))}.</span><button type="button" class="boton chico" data-ar="ocultos-fuera">Esconder ya</button></div>`);
+    }
     const q = AR.filtro.trim();
     if (q.length >= 2) notas.push(`<button type="button" class="ar-global-b" data-ar="global">${ic('i-buscar')}<span>${esc(tr('Buscar «{1}» en todos los discos', { 1: q }))}</span><kbd>Enter</kbd></button>`);
     if (!AR.vis.length) {
-      const vacia = !AR.r.elementos.length;
+      const vacia = !AR.r.elementos.length && !ocultos;
       cuerpo.innerHTML = notas.join('') + `<div class="vacia"><span class="ico-v">${ic(AR.filtro ? 'i-buscar' : 'i-carpeta')}</span>
         <b>${AR.filtro ? 'Nada coincide con la búsqueda' : vacia ? 'Carpeta vacía' : 'Solo hay elementos ocultos'}</b>
-        <p>${AR.filtro ? 'Prueba con otra palabra.' : vacia ? (AR.r.escritura ? 'Arrastra archivos aquí o usa Subir.' : '') : `Hay ${ocultos} oculto${ocultos === 1 ? '' : 's'}. Actívalos en Ordenar.`}</p></div>`;
+        <p>${AR.filtro ? 'Prueba con otra palabra.' : vacia ? (AR.r.escritura ? 'Arrastra archivos aquí o usa Subir.' : '') : (esAdmin() ? tr(ocultos === 1 ? 'Hay 1 oculto. Para verlos: Ordenar → Mostrar ocultos.' : 'Hay {1} ocultos. Para verlos: Ordenar → Mostrar ocultos.', { 1: ocultos }) : '')}</p></div>`;
       return;
     }
     if (AR.vista === 'fotos') { cuerpo.innerHTML = notas.join('') + arFotosHtml(); return arPintarSel(); }
@@ -11265,7 +11807,7 @@
     return `<div class="ar-fotos">${html}</div>`;
   }
   function arFoto(e, i) {
-    const sel = AR.sel.has(e.nombre), vid = arClase(e) === 'vid', url = arUrl(arUnir(AR.ruta, e.nombre), true);
+    const sel = AR.sel.has(e.nombre), vid = arClase(e) === 'vid', url = arMiniable(e) ? arMiniUrl(e) : arUrl(arUnir(AR.ruta, e.nombre), true);
     return `<div class="cuadro ar-f${sel ? ' sel' : ''}${vid ? ' ar-f-vid' : ''}" role="listitem" data-i="${i}">
       <input type="checkbox" class="ar-check" aria-label="Seleccionar ${esc(e.nombre)}"${sel ? ' checked' : ''}>
       <button type="button" class="ar-abrir" data-ar-abrir="${i}" title="${esc(e.nombre)} · ${esc(bytes(e.tam))}${e.modificado ? ' · ' + esc(fecha(e.modificado)) : ''}">
@@ -11276,7 +11818,8 @@
   }
   function arElemento(e, i) {
     const cl = arClase(e), sel = AR.sel.has(e.nombre), ext = arExt(e.nombre);
-    const mini = cl === 'carp' ? `<span class="mini carp">${AR_CARP}</span>` : `<span class="mini m-${cl}">${ic(AR_ICONO[cl])}${ext && AR.vista !== 'lista' ? `<span class="tipo">${esc(ext)}</span>` : ''}</span>`;
+    const foto = cl === 'img' && arMiniable(e) ? `<img src="${esc(arMiniUrl(e))}" alt="" loading="lazy" decoding="async">` : '';
+    const mini = cl === 'carp' ? `<span class="mini carp">${AR_CARP}</span>` : `<span class="mini m-${cl}${foto ? ' con-foto' : ''}">${ic(AR_ICONO[cl])}${foto}${ext && AR.vista !== 'lista' ? `<span class="tipo">${esc(ext)}</span>` : ''}</span>`;
     const det = arDetalle(e);
     const tit = e.enlace ? `${e.nombre} → ${e.enlace}` : e.nombre;
     return `<div class="cuadro${sel ? ' sel' : ''}${arAbrible(e) ? '' : ' apagado'}" role="listitem" data-i="${i}">
@@ -11368,11 +11911,13 @@
     if (b.dataset.arAcc) return arAccion(b.dataset.arAcc, menu ? AR.menuDe : null);
     if (b.dataset.arOrden) {
       const o = b.dataset.arOrden;
-      if (o === 'ocultos') AR.ocultos = !AR.ocultos; else if (o === AR.orden) AR.desc = !AR.desc; else { AR.orden = o; AR.desc = o !== 'nombre'; }
+      if (o === 'ocultos') { arCerrarMenu(); return AR.ocultos ? arOcultosQuitar() : arOcultosDlg($('[data-ar=orden]', AR.caja)); }
+      if (o === AR.orden) AR.desc = !AR.desc; else { AR.orden = o; AR.desc = o !== 'nombre'; }
       arCerrarMenu(); arPintarLista(); return $('[data-ar=orden]', AR.caja).focus();
     }
     const a = b.dataset.ar;
     if (a === 'deshacer' || a === 'rehacer') return arDeshacer(a === 'rehacer');
+    if (a === 'ocultos-fuera') return arOcultosQuitar();
     if (a === 'estante') return arEstante();
     if (a === 'global') return arBuscarTodo(AR.filtro.trim());
     if (a === 'comparar') { arCerrarMenu(); return arCompararElegir(); }
@@ -11434,6 +11979,7 @@
       w ? it('mover', 'i-mover', 'Mover a…') : '',
       it('estante', 'i-estante', tr('Al estante')),
       it('etiquetas', 'i-etiqueta', tr('Etiquetas…')),
+      uno && e.tipo === 'carpeta' && arCompartible() ? it('compartir-red', 'i-red', tr('Compartir en la red…')) : '',
       w ? '<hr>' + it('papelera', 'i-basura', 'Mover a la papelera', 'class="peligro"') : '',
     ].join('');
     arMostrarMenu(`<div class="menu-ctx" role="menu" aria-label="${uno ? esc(e.nombre) : `${l.length} elementos`}">${items}</div>`, x, y, volver);
@@ -11444,9 +11990,63 @@
     const op = (o, t) => `<button type="button" role="menuitemradio" aria-checked="${AR.orden === o}" data-ar-orden="${o}">${ic(AR.orden === o ? 'i-hecho' : 'i-orden', AR.orden === o ? '' : 'invis')}${t}${AR.orden === o ? `<span class="cap">${AR.desc ? 'descendente' : 'ascendente'}</span>` : ''}</button>`;
     const r = b.getBoundingClientRect();
     arMostrarMenu(`<div class="menu-ctx" role="menu" aria-label="Ordenar">${op('nombre', 'Nombre')}${op('modificado', 'Fecha')}${op('tam', 'Tamaño')}<hr>
-      <button type="button" role="menuitemcheckbox" aria-checked="${AR.ocultos}" data-ar-orden="ocultos">${ic('i-hecho', AR.ocultos ? '' : 'invis')}Mostrar ocultos</button><hr>
+      ${esAdmin() ? `<button type="button" role="menuitemcheckbox" aria-checked="${AR.ocultos}" data-ar-orden="ocultos">${ic(AR.ocultos ? 'i-hecho' : 'i-candado')}${AR.ocultos ? 'Esconder ocultos' : 'Mostrar ocultos…'}</button><hr>` : ''}
       <button type="button" role="menuitem" data-ar="comparar">${ic('i-capas')}${tr('Comparar con otra carpeta…')}</button></div>`, r.right, r.bottom, b);
     b.setAttribute('aria-expanded', 'true');
+  }
+  // Archivos ocultos (2027-01-01): el núcleo no los lista sin permiso. «Mostrar ocultos…» pide la contraseña (la
+  // ventana de identidad de api()) y dura 10 minutos; «ver y cambiar» vale solo en la carpeta donde se pide y exige
+  // escribir su nombre. Nunca se ven .env, .ssh ni parecidos.
+  function arOcSet(r) {
+    const activo = !!(r && r.activo);
+    AR.oc = { activo, hasta: activo ? Date.now() + (r.quedan || 0) * 1000 : 0, escritura: activo ? r.escritura || null : null };
+    clearTimeout(AR.ocT);
+    const antes = AR.ocultos;
+    AR.ocultos = activo;
+    if (activo) AR.ocT = setTimeout(() => { if (AR.caja && AR.caja.isConnected) { arOcSet({ activo: false }); aviso('Los archivos ocultos se volvieron a esconder.'); } }, (r.quedan || 0) * 1000 + 500);
+    if (antes !== activo && AR.caja && AR.caja.isConnected && AR.r) arIr(AR.ruta, false);
+  }
+  function arOcNombre() {
+    const partes = (AR.ruta || '/').split('/').filter(Boolean);
+    const f = arFuente();
+    return partes.length ? partes[partes.length - 1] : (f ? f.nombre : '');
+  }
+  function arOcultosDlg(volver) {
+    const f = arFuente(), n = arOcNombre();
+    const puede = !!(f && AR.r && AR.r.escritura && f.tipo !== 'montaje' && f.tipo !== 'sistema');
+    const capa = rpDialogo('Mostrar archivos ocultos', `<form class="ar-oc-form" novalidate>
+      <p class="desc">Son los que empiezan por un punto: casi siempre configuración de programas. Se muestran 10 minutos y después se vuelven a esconder solos.</p>
+      <fieldset class="ar-oc-modos"><legend class="oculto">Qué quieres hacer</legend>
+        <label class="ar-oc-op"><input type="radio" name="modo" value="lectura" checked><span><b>Solo verlos</b><small>Ver, abrir y descargar. No se puede cambiar nada oculto.</small></span></label>
+        <label class="ar-oc-op${puede ? '' : ' apagada'}"><input type="radio" name="modo" value="escritura"${puede ? '' : ' disabled'}><span><b>${esc(tr('Verlos y cambiarlos en «{1}»', { 1: n }))}</b><small>${puede ? 'Solo en esta carpeta y lo que tiene dentro. Un cambio aquí puede dejar de funcionar un programa.' : 'Aquí no: esta carpeta es de solo lectura.'}</small></span></label>
+      </fieldset>
+      <label class="campo" data-oc="conf" hidden>Para confirmar, escribe el nombre de la carpeta: <b>${esc(n)}</b><input class="input" name="confirmacion" autocomplete="off" spellcheck="false" autocapitalize="off"></label>
+      <p class="nota chica ar-oc-nunca">${ic('i-candado')}<span>Nunca se muestran <code>.env</code>, <code>.ssh</code> ni otras carpetas con claves. Después te pedirá tu contraseña y quedará anotado en la bitácora.</span></p>
+      <div class="error" role="alert" hidden></div>
+      <div class="acciones"><button type="button" class="boton fantasma" data-bk-dlg="cerrar">Cancelar</button><button type="submit" class="boton primario">${ic('i-ojo')}Continuar</button></div></form>`, volver);
+    const fm = $('form', capa), conf = $('[data-oc=conf]', fm);
+    fm.addEventListener('change', () => { conf.hidden = fm.elements.modo.value !== 'escritura'; if (!conf.hidden) fm.elements.confirmacion.focus(); });
+    fm.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const modo = fm.elements.modo.value, c = fm.elements.confirmacion.value.trim();
+      if (modo === 'escritura' && c !== n) return errorEn(fm, tr('Escribe el nombre de la carpeta tal cual: «{1}».', { 1: n }));
+      const b = $('button[type=submit]', fm); b.disabled = true;
+      try {
+        const r = await api('POST', '/api/archivos/ocultos', { modo, fuente: AR.f, ruta: AR.ruta, confirmacion: c });
+        rpCerrarDlg(false);
+        arOcSet(r);
+        aviso(modo === 'escritura' ? 'Puedes ver y cambiar los ocultos de esta carpeta durante 10 minutos.' : 'Archivos ocultos visibles durante 10 minutos.');
+        const o = $('[data-ar=orden]', AR.caja); if (o) o.focus();
+      } catch (e) {
+        if (e.estado === 401) return sesionCaducada();
+        b.disabled = false;
+        if (fm.isConnected) errorEn(fm, e.message);
+      }
+    });
+    $('input[name=modo]', fm).focus();
+  }
+  async function arOcultosQuitar() {
+    try { arOcSet(await api('DELETE', '/api/archivos/ocultos')); aviso('Archivos ocultos escondidos otra vez.'); } catch (e) { aviso(e.message, true); }
   }
   function arMostrarMenu(html, x, y, volver) {
     arCerrarMenu();
@@ -11505,6 +12105,16 @@
     if (acc === 'etiquetas') return arEtiquetar(l, volver);
     if (acc === 'mover') return arMover(l, volver);
     if (acc === 'papelera') return arPapelera(l);
+    if (acc === 'compartir-red') return arCompartirRed(l[0]);
+  }
+  // «Compartir en la red…» (pedido del proyecto, 2027-01-01): abre Carpetas y SMB con esta carpeta ya elegida
+  // (o su compartido, si ya lo tiene). Solo carpetas de discos montados por el panel y solo administradores,
+  // igual que la página: el núcleo vuelve a comprobarlo todo al guardar.
+  function arCompartible() { const f = arFuente(); return esAdmin() && !!f && f.tipo === 'disco'; }
+  function arCompartirRed(e) {
+    if (!e || e.tipo !== 'carpeta' || !arCompartible()) return;
+    SM.pre = { fuente: AR.f, ruta: arUnir(AR.ruta, e.nombre), uso: 'normal' };
+    location.hash = '#/compartir';
   }
 
   // ---- Diálogos (nueva carpeta, renombrar, mover, vista previa) ----
@@ -14647,7 +15257,9 @@
     smCargar().then(() => {
       if (!SM.pre || !SM.caja) return;
       const p = SM.pre; SM.pre = null;
-      smEditar(null, p);
+      // Desde Archivos: si esa carpeta ya se comparte, se edita su compartido en vez de crear otro
+      const ya = p.ruta && ((SM.r && SM.r.compartidas) || []).find((x) => x.fuente === p.fuente && x.ruta === p.ruta);
+      smEditar(ya || null, ya ? null : p);
     });
   }
   function smCargar(foco) {
@@ -14931,7 +15543,7 @@
     if (!n) return `${cab}<p class="esqueleto">Cargando…</p>`;
     if (n.error) return `${cab}<p class="nota">${esc(n.error)}</p>`;
     if (n.ayudante === false) return `${cab}<p class="nota">Sin el ayudante del sistema no se pueden conectar carpetas de red.</p>`;
-    const desc = '<p class="desc">Conecta una carpeta compartida de otro equipo de tu red (un NAS, una PC con Windows o un Linux con NFS). Queda en <code>/mnt/crewdeck/&lt;nombre&gt;</code>: la ves en Archivos → Otros discos y se la puedes dar a tus agentes. La contraseña se guarda cifrada con la llave de la bóveda.</p>';
+    const desc = '<p class="desc">Conecta una carpeta compartida de otro equipo de tu red (un NAS, una PC con Windows o un Linux con NFS). Queda en <code>/mnt/crewdeck/&lt;nombre&gt;</code>: la ves en Archivos → Carpetas de red y se la puedes dar a tus agentes. La contraseña se guarda cifrada con la llave de la bóveda.</p>';
     if (!n.cliente_smb && !n.cliente_nfs) return `${cab}${desc}<p class="nota">Falta el cliente de carpetas de red (cifs-utils y nfs-common).</p>${instBoton('red')}`;
     const l = n.carpetas || [];
     const fila = (x) => {
@@ -17923,7 +18535,7 @@
     const r = id == null ? null : d.recetas.find((x) => x.id === id);
     if (id != null && !r) { history.replaceState(null, '', `#/respaldos/receta/${id}`); return rpPaginaReceta(c, id); }
     const P = d.posibles, dest = r ? r.destino : { tipo: 'disco' }, fijo = !!(r && r.ultimo_ok), ret = r ? r.retencion : { diarios: 7, semanales: 4, mensuales: 12 };
-    const puesto = (t, v) => !!r && r.origenes.some((o) => o.tipo === t && (t === 'crewdeck' || String(o.valor) === String(v)));
+    const puesto = (t, v) => !!r && r.origenes.some((o) => o.tipo === t && (t === 'crewdeck' || t === 'forgejo' || String(o.valor) === String(v)));
     const op = (t, v, n, s) => `<label class="dc-fs-op"><input type="checkbox" name="origen" data-tipo="${t}" data-texto="${esc(n)}" value="${esc(v)}"${puesto(t, v) ? ' checked' : ''}><span><b>${esc(n)}</b>${s ? `<small>${esc(s)}</small>` : ''}</span></label>`;
     const idos = r ? r.origenes.map((o, i) => [o, r.origenes_texto[i]]).filter(([o]) => (o.tipo === 'carpeta' && !P.carpetas.some((x) => x.id === o.valor)) || (o.tipo === 'disco' && !P.discos.includes(o.valor)) || (o.tipo === 'volumen' && !P.volumenes.includes(o.valor))) : [];
     const grupo = (t, i, ops, vacio) => `<fieldset class="bk-grupo"><legend>${ic(i)}${t}</legend>${ops ? `<div class="bk-ops">${ops}</div>` : `<p class="nota" style="margin:0">${vacio}</p>`}</fieldset>`;
@@ -17934,7 +18546,7 @@
       <form class="tarjeta bk-asis" novalidate autocomplete="off"><div class="error" role="alert" hidden></div>
       <section data-paso="0"><h2 tabindex="-1">¿Qué quieres guardar?</h2>
         ${idos.length ? grupo('Ya no están', 'i-aviso', idos.map(([o, t]) => op(o.tipo, o.valor, t, 'No la encuentro: quítala o la receta no se podrá guardar.')).join('')) : ''}
-        ${grupo('Crewdeck', 'i-casa', op('crewdeck', '1', 'Datos de Crewdeck', 'Cuentas, ajustes, salas y memoria. Recomendado.'))}
+        ${grupo('Crewdeck', 'i-casa', op('crewdeck', '1', 'Datos de Crewdeck', 'Cuentas, ajustes, salas y memoria. Recomendado.') + (P.forgejo ? op('forgejo', '1', 'Forgejo de Crewdeck', 'Repositorios, incidencias y ajustes. Forgejo se pausa mientras se copia (casi siempre unos segundos).') : ''))}
         ${grupo('Carpetas', 'i-carpeta', P.carpetas.map((x) => op('carpeta', x.id, x.nombre, x.ruta)).join(''), 'No hay carpetas compartidas. Se crean en «Carpetas y SMB».')}
         ${grupo('Volúmenes de Docker', 'i-volumen', P.volumenes.map((x) => op('volumen', x, x, '')).join(''), 'No hay volúmenes de Docker.')}
         ${grupo('Discos completos', 'i-disco', P.discos.map((x) => op('disco', x, x, `/mnt/crewdeck/${x}`)).join(''), 'No hay discos montados por Crewdeck.')}</section>
@@ -18018,7 +18630,7 @@
     }
     const datos = () => ({
       nombre: E.nombre.value.trim(),
-      origenes: marcados().map((x) => (x.dataset.tipo === 'crewdeck' ? { tipo: 'crewdeck' } : { tipo: x.dataset.tipo, valor: x.dataset.tipo === 'carpeta' ? Number(x.value) : x.value })),
+      origenes: marcados().map((x) => (x.dataset.tipo === 'crewdeck' || x.dataset.tipo === 'forgejo' ? { tipo: x.dataset.tipo } : { tipo: x.dataset.tipo, valor: x.dataset.tipo === 'carpeta' ? Number(x.value) : x.value })),
       destino: fijo ? r.destino : destino(), cada_horas: Number(E.cada_horas.value), hora: Number(E.hora.value),
       retencion: { diarios: Number(E.diarios.value), semanales: Number(E.semanales.value), mensuales: Number(E.mensuales.value) },
       prueba_dias: Number(E.prueba_dias.value), activa: E.activa.checked,
@@ -18634,7 +19246,7 @@
   }
   async function mvImportar(volver) {
     let fuentes = [];
-    try { fuentes = ((await api('GET', '/api/archivos/fuentes')).fuentes || []).filter((x) => x.tipo === 'disco' && x.existe !== false); } catch (e) {
+    try { fuentes = ((await api('GET', '/api/archivos/fuentes')).fuentes || []).filter((x) => (x.tipo === 'disco' || x.tipo === 'red') && x.existe !== false); } catch (e) {
       if (e.estado === 401) return sesionCaducada();
       return aviso(e.message, true);
     }

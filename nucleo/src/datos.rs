@@ -83,6 +83,7 @@ impl Datos {
                agente INTEGER NOT NULL REFERENCES agentes(id) ON DELETE CASCADE, PRIMARY KEY (repo, agente));",
         )?;
         crate::chat::crear_tablas(&con)?;
+        crate::pwa::crear_tablas(&con)?;
         crate::equipos::crear_tablas(&con)?;
         crate::equipo_agente::crear_tablas(&con)?;
         crate::peticiones::crear_tablas(&con)?;

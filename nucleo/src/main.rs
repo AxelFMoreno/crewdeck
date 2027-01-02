@@ -21,6 +21,7 @@ mod monitor;
 mod android;
 mod android_apps;
 mod avisos;
+mod pwa;
 mod emparejar;
 mod archivos;
 mod comprimidos;
@@ -98,6 +99,8 @@ mod ia_local;
 mod ia_equipo;
 mod sshd;
 mod nubes;
+mod ocultos;
+mod miniaturas;
 mod discos;
 mod dlna;
 mod docker;
@@ -327,6 +330,7 @@ fn servir(c: Config) {
     rt.block_on(async move {
         let estado = api::Estado::nuevo(c.clone(), bd);
         api::al_arrancar(estado.clone());
+        miniaturas::limpieza(estado.clone());
         intermediario::arrancar(estado.clone(), ip);
         // Ninguna otra página puede meter el panel en un marco (clickjacking); dentro del propio panel sí.
         let est_chat = estado.clone();
@@ -335,7 +339,8 @@ fn servir(c: Config) {
         let app = api::rutas(estado)
             .fallback(move |uri: axum::http::Uri, h: axum::http::HeaderMap| {
                 let d = est_web.0.datos.ajuste("tunel_dominio_apps").filter(|d| !d.is_empty());
-                web::servir(uri, h, d)
+                let pwa = pwa::instalable_aqui(&est_web, &h);
+                web::servir(uri, h, d, pwa)
             })
             .layer(axum::middleware::map_response(|mut r: axum::response::Response| async move {
                 r.headers_mut().entry(axum::http::header::X_FRAME_OPTIONS).or_insert(axum::http::HeaderValue::from_static("SAMEORIGIN"));

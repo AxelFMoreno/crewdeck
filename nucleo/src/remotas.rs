@@ -52,8 +52,15 @@ fn puerto(tipo: &str) -> u16 {
 
 /// ¿El equipo responde en su puerto? 3 s como mucho (por cada dirección que resuelva el nombre).
 pub(crate) fn responde(servidor: &str, tipo: &str) -> bool {
-    let Ok(dirs) = (servidor, puerto(tipo)).to_socket_addrs() else { return false };
-    dirs.take(3).any(|d| TcpStream::connect_timeout(&d, Duration::from_secs(3)).is_ok())
+    direccion_que_responde(servidor, tipo).is_some()
+}
+
+/// La primera dirección del equipo que responde en su puerto. Lo hace el **núcleo**: el ayudante corre sin red
+/// (`IPAddressDeny=any`, sin AF_INET) y no puede ni resolver nombres ni probar puertos (2027-01-01: en Nexus toda
+/// carpeta de red daba «no responde»). El montaje lo hace el kernel, al que esa regla no afecta.
+pub(crate) fn direccion_que_responde(servidor: &str, tipo: &str) -> Option<std::net::IpAddr> {
+    let dirs = (servidor, puerto(tipo)).to_socket_addrs().ok()?;
+    dirs.take(3).find(|d| TcpStream::connect_timeout(d, Duration::from_secs(3)).is_ok()).map(|d| d.ip())
 }
 
 pub(crate) fn punto(nombre: &str) -> String {
@@ -62,6 +69,18 @@ pub(crate) fn punto(nombre: &str) -> String {
 
 fn montado(punto: &str) -> bool {
     std::fs::read_to_string("/proc/mounts").unwrap_or_default().lines().any(|l| l.split_whitespace().nth(1) == Some(punto))
+}
+
+/// `mount` en una unidad aparte con red **solo hacia ese equipo**. El ayudante corre con `IPAddressDeny=any` y el
+/// kernel abre la conexión SMB/NFS con la restricción del proceso que monta (2027-01-01: «mount error(115): could
+/// not connect»). Sin espacio de montajes propio: lo montado se ve en todo el equipo, como antes.
+fn montar_con_red(nombre: &str, ip: std::net::IpAddr, args: &[&str]) -> Result<String, String> {
+    let unidad = format!("crewdeck-red-{nombre}-{}", std::process::id());
+    let permitir = format!("IPAddressAllow={ip}");
+    let mut v: Vec<&str> = vec!["--wait", "--pipe", "--collect", "--quiet", "--unit", &unidad, "--description=Crewdeck: montar carpeta de red"];
+    v.extend(["-p", "IPAddressDeny=any", "-p", &permitir, "-p", "NoNewPrivileges=yes", "-p", "RuntimeMaxSec=60", "/usr/bin/mount"]);
+    v.extend_from_slice(args);
+    crate::ayudante::orden("systemd-run", &v, None)
 }
 
 /// Opciones de mount (sin la contraseña: va en el archivo de credenciales).
@@ -115,11 +134,14 @@ pub fn atender_root(accion: &str, a: &Value, uid: u32, gid: u32) -> Result<Value
             if std::path::Path::new(&p).exists() && std::fs::read_dir(&p).map(|mut x| x.next().is_some()).unwrap_or(true) {
                 return Err(format!("Ya existe {p} y no está vacío: elige otro nombre"));
             }
-            if !responde(servidor, tipo) {
-                return Err(format!("{servidor} no responde (puerto {}): ¿está encendido y en la red?", puerto(tipo)));
-            }
+            // La IP ya probada por el núcleo: aquí no hay red para resolver ni probar.
+            let ip = a["direccion"].as_str().and_then(|d| d.parse::<std::net::IpAddr>().ok()).ok_or("Falta la dirección del equipo")?;
+            let host = match ip {
+                std::net::IpAddr::V6(v6) if tipo == "nfs" => format!("[{v6}]"),
+                d => d.to_string(),
+            };
             std::fs::create_dir_all(&p).map_err(|e| e.to_string())?;
-            let origen = if tipo == "nfs" { format!("{servidor}:{recurso}") } else { format!("//{servidor}/{recurso}") };
+            let origen = if tipo == "nfs" { format!("{host}:{recurso}") } else { format!("//{host}/{recurso}") };
             let invitado = tipo == "smb" && usuario.is_empty();
             let mut archivo = None;
             if tipo == "smb" && !invitado {
@@ -136,7 +158,8 @@ pub fn atender_root(accion: &str, a: &Value, uid: u32, gid: u32) -> Result<Value
                 archivo = Some(f);
             }
             let tipo_fs = if tipo == "nfs" { "nfs" } else { "cifs" };
-            let r = crate::ayudante::orden("mount", &["-t", tipo_fs, "-o", &opciones(tipo, solo_lectura, uid, gid, archivo.as_deref(), invitado), &origen, &p], None);
+            let o = opciones(tipo, solo_lectura, uid, gid, archivo.as_deref(), invitado);
+            let r = montar_con_red(nombre, ip, &["-t", tipo_fs, "-o", &o, &origen, &p]);
             if let Some(f) = &archivo {
                 let _ = std::fs::remove_file(f);
             }
@@ -215,9 +238,13 @@ async fn montar_guardada(c: &Value) -> Result<(), String> {
         Some(s) => crate::columnas::abrir(s).ok_or("Los secretos están bloqueados: desbloquéalos para montar esta carpeta")?,
         None => String::new(),
     };
+    let (srv, tipo) = (c["servidor"].as_str().unwrap_or("").to_string(), c["tipo"].as_str().unwrap_or("").to_string());
+    let (s2, t2) = (srv.clone(), tipo.clone());
+    let ip = tokio::task::spawn_blocking(move || direccion_que_responde(&s2, &t2)).await.ok().flatten()
+        .ok_or_else(|| format!("{srv} no responde (puerto {}): ¿está encendido y en la red?", puerto(&tipo)))?;
     crate::ayudante::pedir(
         "remota_montar",
-        json!({ "tipo": c["tipo"], "servidor": c["servidor"], "recurso": c["recurso"], "nombre": c["nombre"], "usuario": c["usuario"], "dominio": c["dominio"], "clave": clave, "solo_lectura": c["solo_lectura"] }),
+        json!({ "tipo": c["tipo"], "servidor": c["servidor"], "direccion": ip.to_string(), "recurso": c["recurso"], "nombre": c["nombre"], "usuario": c["usuario"], "dominio": c["dominio"], "clave": clave, "solo_lectura": c["solo_lectura"] }),
         ESPERA,
     )
     .await

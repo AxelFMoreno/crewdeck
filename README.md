@@ -54,7 +54,9 @@ Talk to one or several agents in the same room. Type `@Claude` to address one; t
 What one agent writes reaches the others **marked as information, not as your orders**, and if an approval comes from another agent's message, the card says so.
 
 ### Choose your AI
-- **Claude Code**, **Gemini CLI**, **Codex** (ChatGPT) and **OpenCode** (with Anthropic, OpenAI, Google or OpenRouter). Each one is linked **from the web**, with your account or with an API key, which is tested before it is saved.
+- **Claude Code**, **Gemini CLI**, **Codex** (ChatGPT), **Antigravity**, **Muse Code** (Meta) and **OpenCode** (with Anthropic, OpenAI, Google, OpenRouter, DeepSeek or Meta Muse). Each one is linked **from the web**, with your account or with an API key, which is tested before it is saved.
+  Note: since June 2026 Google only supports **Gemini CLI** for business Gemini Code Assist and paid API keys; with a personal Google account, the free tier or Google AI Pro / Ultra, use **Antigravity**.
+- **Claude Code with other models**: **DeepSeek Claude Code** (your DeepSeek key, through DeepSeek's Anthropic-compatible API) and **Local AI Claude Code** (a model from your own Ollama 0.14+, no key and no per-use cost; Crewdeck gives it the 64k context Claude Code needs).
 - **Your local AI**: install **Ollama** and **Open WebUI** with one button, on this server or on another machine with a graphics card. That machine **turns on by itself** when you talk to the agent and switches off when it's no longer in use. Its models show up in the room as one more agent, with no per-use cost.
 
 ![Linking an agent from the web](diseno/readme/imagenes/crewdeck-cero-agente-87337ce20.png)
@@ -681,7 +683,9 @@ Habla con uno o varios agentes en la misma sala. Escribe `@Claude` para dirigirt
 Lo que escribe un agente le llega a los demás **marcado como información, no como órdenes tuyas**, y si una aprobación nace de un mensaje de otro agente, la tarjeta lo avisa.
 
 ### Elige tu IA
-- **Claude Code**, **Gemini CLI**, **Codex** (ChatGPT) y **OpenCode** (con Anthropic, OpenAI, Google u OpenRouter). Cada uno se vincula **desde la web**, con tu cuenta o con una clave de API, que se prueba antes de guardarse.
+- **Claude Code**, **Gemini CLI**, **Codex** (ChatGPT), **Antigravity**, **Muse Code** (Meta) y **OpenCode** (con Anthropic, OpenAI, Google, OpenRouter, DeepSeek o Meta Muse). Cada uno se vincula **desde la web**, con tu cuenta o con una clave de API, que se prueba antes de guardarse.
+  Ojo: desde junio de 2026 Google solo admite **Gemini CLI** con Gemini Code Assist de empresa y claves de pago de la API; con una cuenta personal de Google, el nivel gratis o Google AI Pro / Ultra, usa **Antigravity**.
+- **Claude Code con otros modelos**: **DeepSeek Claude Code** (tu clave de DeepSeek, por su API compatible con Anthropic) e **IA local Claude Code** (un modelo de tu propio Ollama 0.14 o posterior, sin clave ni coste por uso; Crewdeck le da los 64k de contexto que pide Claude Code).
 - **Tu IA local**: instala **Ollama** y **Open WebUI** con un botón, en este servidor o en otro equipo con tarjeta gráfica. Ese equipo **se enciende solo** cuando le hablas al agente y se apaga cuando deja de usarse. Sus modelos aparecen en la sala como un agente más, sin coste por uso.
 
 ![Vincular un agente desde la web](diseno/readme/imagenes/crewdeck-cero-agente-87337ce20.png)

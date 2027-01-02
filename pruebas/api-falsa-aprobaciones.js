@@ -111,6 +111,16 @@ module.exports = function crearAprobaciones({ json, error, opcion, valor, agente
     h(5 * 3600, 'Revisar el espacio libre', ['df -h /', 'du -sh /srv/falla'], 'aprobada', 'admin',
       [{ comando: 'df -h /', codigo: 0, salida: 'Filesystem      Size  Used Avail Use% Mounted on\n/dev/sda1       916G  412G  458G  48% /' },
        { comando: 'du -sh /srv/falla', codigo: 1, salida: 'du: cannot access /srv/falla: No such file or directory' }], 1);
+    // --solicitudes: aprobaciones ya decididas (una ejecutada con su resultado, una rechazada con comentario) y una pendiente.
+    if (opcion('solicitudes')) {
+      const ap = (dt, motivo, comandos, estado, extra = {}) => { const x = { id: sig++, agente: ag, equipo: eq, sala: 1, mensaje: null, motivo, comandos, estado, comentario: null, decidido_por: estado === 'pendiente' ? null : 'admin',
+        decidido_en: estado === 'pendiente' ? null : t - dt + 30, codigo: null, creada: t - dt, peligros: peligrosDe(comandos), pide_pin: false, clase: 'ssh', guiones: [], origen: null, tipos: tiposDe(comandos), quince: false, quince_tipos: [], quince_carpetas: [], ...extra }; lista.push(x); return x; };
+      const e1 = ap(7200, 'Instalar la versión nueva de Crewdeck', ['sudo systemctl restart crewdeck'], 'aprobada', { codigo: 0 });
+      historial.push({ id: hsig++, momento: t - 7170, agente: ag, equipo: eq, motivo: e1.motivo, comandos: e1.comandos, como: 'aprobada', aprobado_por: 'admin', aprobacion: e1.id,
+        resultados: [{ comando: 'sudo systemctl restart crewdeck', codigo: 0, salida: '' }], codigo: 0, duracion_ms: 2400 });
+      ap(3600, 'Borrar respaldos antiguos', ['rm -rf /srv/respaldos/2026-11'], 'rechazada', { comentario: 'Primero haz inventario y me lo enseñas.' });
+      ap(120, 'Reiniciar Jellyfin: dejó de transcodificar', ['docker restart jellyfin'], 'pendiente');
+    }
   }
 
   async function apiAprobaciones(req, res, ruta, m, cuerpo, yo) {

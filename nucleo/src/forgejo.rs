@@ -562,6 +562,25 @@ pub(crate) async fn crear_repo_remoto(e: &Estado, nombre: &str) -> Result<Option
     Ok(Some(RepoRemoto { url: format!("{b}/{duenio}/{nombre}.git"), usuario: SERVICIO.to_string(), token: git, duenio, nombre: nombre.to_string() }))
 }
 
+/// Para el respaldo automático a git: el repositorio privado `crewdeck-respaldo` en este Forgejo (lo crea si no
+/// está; si ya está, lo reutiliza). Devuelve (dirección, usuario, token de git).
+pub(crate) async fn repo_para_respaldo(e: &Estado) -> Result<(String, String, String), String> {
+    let s = estado(e);
+    if s["estado"] != "lista" {
+        return Err("Forgejo no está instalado en este Crewdeck".into());
+    }
+    let (b, t) = listo(e).map_err(|x| x.1)?;
+    let duenio = s["admin"].as_str().unwrap_or(SERVICIO).to_string();
+    let nombre = "crewdeck-respaldo";
+    let cuerpo = json!({ "name": nombre, "private": true, "auto_init": false, "description": "Respaldo automático de Crewdeck (sin contraseñas ni tokens)" });
+    let (c, r) = api_forgejo(&b, "POST", &format!("/api/v1/admin/users/{duenio}/repos"), Some(&t), Some(&cuerpo)).await?;
+    if c != 201 && c != 409 {
+        return Err(format!("Forgejo respondió {c}: {}", msg(&r)));
+    }
+    let git = token(&e.0.config.datos, TOKEN_GIT).unwrap_or(t);
+    Ok((format!("{b}/{duenio}/{nombre}.git"), SERVICIO.to_string(), git))
+}
+
 /// Si la parte local de `POST /api/repos` falla después de crear el repositorio en Forgejo, se borra (estaba vacío y
 /// lo acabamos de crear nosotros) para que reintentar con el mismo nombre funcione. 404 también vale: ya no está.
 pub(crate) async fn borrar_repo_remoto(e: &Estado, r: &RepoRemoto) -> Result<(), String> {

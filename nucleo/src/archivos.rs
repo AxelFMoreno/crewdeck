@@ -40,17 +40,22 @@ fn escribible(p: &Path) -> bool {
 fn fuentes(e: &Estado) -> Vec<(String, String, PathBuf, &'static str)> {
     let mut v = vec![];
     let base = format!("{}/", crate::ayudante::BASE_MONTAJES);
-    let mut puntos: Vec<String> = std::fs::read_to_string("/proc/mounts")
+    // (punto, es de red): las carpetas de otros equipos (SMB/NFS) van en su propio grupo «Carpetas de red».
+    let mut puntos: Vec<(String, bool)> = std::fs::read_to_string("/proc/mounts")
         .unwrap_or_default()
         .lines()
-        .filter_map(|l| l.split_whitespace().nth(1).map(|x| x.replace("\\040", " ")))
-        .filter(|x| x.starts_with(&base) && !x[base.len()..].contains('/'))
+        .filter_map(|l| {
+            let mut c = l.split_whitespace();
+            let p = c.nth(1)?.replace("\\040", " ");
+            Some((p, matches!(c.next(), Some("cifs" | "smb3" | "nfs" | "nfs4"))))
+        })
+        .filter(|(x, _)| x.starts_with(&base) && !x[base.len()..].contains('/'))
         .collect();
     puntos.sort();
-    puntos.dedup();
-    for p in puntos {
+    puntos.dedup_by(|a, b| a.0 == b.0);
+    for (p, red) in puntos {
         let n = p[base.len()..].to_string();
-        v.push((format!("disco:{n}"), n, PathBuf::from(&p), "disco"));
+        v.push((format!("disco:{n}"), n, PathBuf::from(&p), if red { "red" } else { "disco" }));
     }
     if let Ok(mut q) = e.0.datos.c().prepare("SELECT id,nombre,ruta FROM carpetas ORDER BY nombre") {
         let filas: Vec<(i64, String, String)> = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map(|f| f.filter_map(Result::ok).collect()).unwrap_or_default();
@@ -114,7 +119,7 @@ fn vedada(e: &Estado, p: &Path) -> bool {
 
 fn vedadas(e: &Estado) -> Vec<PathBuf> {
     let datos = std::fs::canonicalize(&e.0.config.datos).unwrap_or_else(|_| e.0.config.datos.clone());
-    let mut v: Vec<PathBuf> = ["/proc", "/sys", "/dev", "/run", "/etc/crewdeck", "/var/lib/crewdeck", "/root", crate::ayudante::BASE_MONTAJES].iter().map(PathBuf::from).collect();
+    let mut v: Vec<PathBuf> = ["/proc", "/sys", "/dev", "/run", "/etc/crewdeck", "/var/lib/crewdeck", "/root", "/etc/shadow", "/etc/gshadow", "/etc/sudoers", "/etc/sudoers.d", "/etc/ssh", crate::ayudante::BASE_MONTAJES].iter().map(PathBuf::from).collect();
     v.push(datos);
     v
 }
@@ -175,6 +180,7 @@ fn quien(e: &Estado, h: &HeaderMap) -> R<Usuario> {
     if u.rol == "invitado" {
         return Err(error(StatusCode::FORBIDDEN, "Los invitados no usan el explorador de archivos"));
     }
+    crate::ocultos::revisar_sesion(e, &u, h);
     Ok(u)
 }
 
@@ -201,7 +207,55 @@ fn resolver(e: &Estado, u: Option<&Usuario>, fuente: &str, ruta: &str) -> R<(Pat
     if solo_mirar(fuente) && vedada(e, &p) {
         return Err(error(StatusCode::FORBIDDEN, "Esa carpeta no se abre desde aquí (datos de Crewdeck o del sistema)"));
     }
+    if let Some(u) = u {
+        ver_oculto(e, u, &base, &p)?;
+    }
     Ok((base, p))
+}
+
+/// Lo oculto (algo de la ruta empieza por «.») solo con el permiso de `ocultos`; lo vedado (claves), nunca.
+/// Los datos de Crewdeck tampoco, aunque estén dentro de un disco o una carpeta.
+fn ver_oculto(e: &Estado, u: &Usuario, base: &Path, p: &Path) -> R<()> {
+    if !crate::ocultos::es_oculta(base, p) {
+        return Ok(());
+    }
+    if crate::ocultos::ruta_vedada(base, p) || vedadas(e).iter().any(|x| p.starts_with(x)) {
+        return Err(error(StatusCode::FORBIDDEN, "Esto no se abre desde Archivos: puede guardar claves"));
+    }
+    if !crate::ocultos::lectura(u) {
+        return Err(error(StatusCode::FORBIDDEN, "Es un archivo oculto: actívalos en Ordenar → Mostrar ocultos"));
+    }
+    Ok(())
+}
+
+/// Para cambiar algo (crear, subir, renombrar, mover, borrar): si es oculto, hace falta el permiso de escritura
+/// de `ocultos` para esa carpeta.
+fn cambiar_oculto(u: &Usuario, fuente: &str, base: &Path, p: &Path) -> R<()> {
+    if crate::ocultos::es_oculta(base, p) && !crate::ocultos::escritura_en(u, fuente, p) {
+        return Err(error(StatusCode::FORBIDDEN, "Para cambiar archivos ocultos activa «ver y cambiar» en esta carpeta (Ordenar → Mostrar ocultos)"));
+    }
+    Ok(())
+}
+
+/// Como `nuevo_en`, para cambiar lo que hay (o habrá) en esa ruta: comprueba también los ocultos.
+fn nuevo_para_cambiar(e: &Estado, u: &Usuario, fuente: &str, carpeta: &str, nombre: &str) -> R<(PathBuf, PathBuf)> {
+    let (base, p) = nuevo_en(e, Some(u), fuente, carpeta, nombre)?;
+    cambiar_oculto(u, fuente, &base, &p)?;
+    Ok((base, p))
+}
+
+/// La carpeta en la que se pide «ver y cambiar ocultos»: existe, se puede escribir y no es de solo mirar.
+/// Devuelve la ruta real y la ruta tal como se ve en Archivos.
+pub(crate) fn carpeta_para_ocultos(e: &Estado, u: &Usuario, fuente: &str, ruta: &str) -> R<(PathBuf, String)> {
+    no_cambiar(fuente)?;
+    let (base, dir) = resolver(e, Some(u), fuente, ruta)?;
+    if !dir.is_dir() {
+        return Err(error(StatusCode::BAD_REQUEST, "No es una carpeta"));
+    }
+    if !escribible(&dir) {
+        return Err(error(StatusCode::FORBIDDEN, "Crewdeck no puede escribir en esa carpeta"));
+    }
+    Ok((dir.clone(), rel(&base, &dir)))
 }
 
 /// Para el índice de búsqueda: la carpeta de datos de Crewdeck (se salta si está dentro de un disco o una carpeta).
@@ -213,7 +267,7 @@ pub(crate) fn dir_datos_real(e: &Estado) -> PathBuf {
 pub(crate) fn fuentes_compartidas(e: &Estado) -> Vec<(String, String, PathBuf)> {
     fuentes(e)
         .into_iter()
-        .filter(|f| f.3 == "disco" || f.3 == "carpeta")
+        .filter(|f| f.3 == "disco" || f.3 == "red" || f.3 == "carpeta")
         .filter_map(|f| std::fs::canonicalize(&f.2).ok().filter(|p| p.is_dir()).map(|p| (f.0, f.1, p)))
         .collect()
 }
@@ -237,6 +291,16 @@ pub(crate) fn nombres_fuentes(e: &Estado) -> std::collections::HashMap<String, S
     fuentes(e).into_iter().map(|f| (f.0, f.1)).collect()
 }
 
+/// Para otros módulos (miniaturas): la ruta real de un archivo que quien pide puede leer (mismas reglas que descargar).
+pub(crate) fn ruta_para_leer(e: &Estado, h: &HeaderMap, fuente: &str, ruta: &str) -> R<PathBuf> {
+    let u = quien(e, h)?;
+    let (_, p) = resolver(e, Some(&u), fuente, ruta)?;
+    if !p.is_file() {
+        return Err(error(StatusCode::BAD_REQUEST, "No es un archivo"));
+    }
+    Ok(p)
+}
+
 /// Para otros módulos (estante): quién usa el explorador.
 pub(crate) fn quien_pub(e: &Estado, h: &HeaderMap) -> R<Usuario> {
     quien(e, h)
@@ -252,6 +316,7 @@ pub(crate) fn carpeta_para_escribir(e: &Estado, u: &Usuario, fuente: &str, ruta:
     if !escribible(&dir) {
         return Err(error(StatusCode::FORBIDDEN, "Crewdeck no puede escribir en esa carpeta"));
     }
+    cambiar_oculto(u, fuente, &base, &dir)?;
     Ok((base, dir))
 }
 
@@ -264,7 +329,10 @@ pub(crate) fn origen_para_copiar(e: &Estado, u: &Usuario, fuente: &str, ruta: &s
     let r = relativa(ruta)?;
     let nombre = r.file_name().map(|x| x.to_string_lossy().to_string()).ok_or_else(|| error(StatusCode::BAD_REQUEST, "No se puede copiar una fuente entera"))?;
     let padre = r.parent().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
-    let (_, p) = nuevo_en(e, Some(u), fuente, &padre, &nombre)?;
+    let (base, p) = nuevo_en(e, Some(u), fuente, &padre, &nombre)?;
+    if mover {
+        cambiar_oculto(u, fuente, &base, &p)?;
+    }
     if p.symlink_metadata().is_err() {
         return Err(error(StatusCode::NOT_FOUND, &format!("«{nombre}» ya no existe")));
     }
@@ -301,7 +369,11 @@ fn nuevo_en(e: &Estado, u: Option<&Usuario>, fuente: &str, carpeta: &str, nombre
     if !dir.is_dir() {
         return Err(error(StatusCode::BAD_REQUEST, "El destino no es una carpeta"));
     }
-    Ok((base, dir.join(nombre)))
+    let p = dir.join(nombre);
+    if let Some(u) = u {
+        ver_oculto(e, u, &base, &p)?;
+    }
+    Ok((base, p))
 }
 
 fn nombre_valido(n: &str) -> bool {
@@ -425,6 +497,8 @@ pub async fn lista(State(e): State<Estado>, h: HeaderMap, Query(q): Query<Donde>
         return Err(error(StatusCode::BAD_REQUEST, "No es una carpeta"));
     }
     let leer = std::fs::read_dir(&dir).map_err(|_| error(StatusCode::FORBIDDEN, "Crewdeck no tiene permiso para leer esta carpeta"))?;
+    let ver_ocultos = crate::ocultos::lectura(&u);
+    let mut sin_ver = 0usize;
     let mut v = vec![];
     let mut cortada = false;
     for x in leer.flatten() {
@@ -435,6 +509,16 @@ pub async fn lista(State(e): State<Estado>, h: HeaderMap, Query(q): Query<Donde>
         let nombre = x.file_name().to_string_lossy().to_string();
         if nombre == PAPELERA && dir == base {
             continue;
+        }
+        // Ocultos: sin permiso no se listan (solo se cuentan); las claves (.env, .ssh…) nunca.
+        if nombre.starts_with('.') {
+            if crate::ocultos::nombre_vedado(&nombre) {
+                continue;
+            }
+            if !ver_ocultos {
+                sin_ver += 1;
+                continue;
+            }
         }
         let Ok(m) = x.path().symlink_metadata() else { continue };
         let enlace = m.file_type().is_symlink();
@@ -460,7 +544,7 @@ pub async fn lista(State(e): State<Estado>, h: HeaderMap, Query(q): Query<Donde>
         }));
     }
     v.sort_by(|a, b| (a["tipo"] != "carpeta").cmp(&(b["tipo"] != "carpeta")).then_with(|| a["nombre"].as_str().unwrap_or("").to_lowercase().cmp(&b["nombre"].as_str().unwrap_or("").to_lowercase())));
-    Ok(Json(json!({ "fuente": q.fuente, "ruta": rel(&base, &dir), "escritura": !solo_mirar(&q.fuente) && escribible(&dir), "elementos": v, "cortada": cortada })))
+    Ok(Json(json!({ "fuente": q.fuente, "ruta": rel(&base, &dir), "escritura": !solo_mirar(&q.fuente) && escribible(&dir), "elementos": v, "cortada": cortada, "ocultos_sin_ver": sin_ver, "ver_ocultos": ver_ocultos })))
 }
 
 #[derive(Deserialize)]
@@ -522,7 +606,7 @@ pub async fn subir(State(e): State<Estado>, h: HeaderMap, Query(q): Query<Subir>
     use tokio_stream::StreamExt;
     let u = quien(&e, &h)?;
     no_cambiar(&q.fuente)?;
-    let (base, destino) = nuevo_en(&e, Some(&u), &q.fuente, &q.ruta, &q.nombre)?;
+    let (base, destino) = nuevo_para_cambiar(&e, &u, &q.fuente, &q.ruta, &q.nombre)?;
     let dir = destino.parent().unwrap_or(&base).to_path_buf();
     // Con cuota, las subidas de una misma persona van de una en una: si no, varias a la vez pasarían la cuota cada una
     // con lo que quedaba al empezar (segunda auditoría).
@@ -579,7 +663,7 @@ pub struct NuevaCarpeta {
 pub async fn crear_carpeta(State(e): State<Estado>, h: HeaderMap, Json(p): Json<NuevaCarpeta>) -> R<(StatusCode, Json<Value>)> {
     let u = quien(&e, &h)?;
     no_cambiar(&p.fuente)?;
-    let (base, d) = nuevo_en(&e, Some(&u), &p.fuente, &p.ruta, p.nombre.trim())?;
+    let (base, d) = nuevo_para_cambiar(&e, &u, &p.fuente, &p.ruta, p.nombre.trim())?;
     std::fs::create_dir(&d).map_err(|x| if x.kind() == std::io::ErrorKind::AlreadyExists { error(StatusCode::CONFLICT, "Ya existe") } else { error(StatusCode::FORBIDDEN, "No se puede crear aquí") })?;
     Ok((StatusCode::CREATED, Json(json!({ "ruta": rel(&base, &d) }))))
 }
@@ -598,8 +682,8 @@ pub async fn renombrar(State(e): State<Estado>, h: HeaderMap, Json(p): Json<Reno
     let r = relativa(&p.ruta)?;
     let padre = r.parent().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
     let viejo = r.file_name().map(|x| x.to_string_lossy().to_string()).ok_or_else(|| error(StatusCode::BAD_REQUEST, "No se puede renombrar la fuente"))?;
-    let (_, origen) = nuevo_en(&e, Some(&u), &p.fuente, &padre, &viejo)?;
-    let (_, destino) = nuevo_en(&e, Some(&u), &p.fuente, &padre, p.nuevo.trim())?;
+    let (_, origen) = nuevo_para_cambiar(&e, &u, &p.fuente, &padre, &viejo)?;
+    let (_, destino) = nuevo_para_cambiar(&e, &u, &p.fuente, &padre, p.nuevo.trim())?;
     if origen.symlink_metadata().is_err() {
         return Err(error(StatusCode::NOT_FOUND, "No existe"));
     }
@@ -626,6 +710,7 @@ pub async fn mover(State(e): State<Estado>, h: HeaderMap, Json(p): Json<Mover>) 
     if !dir.is_dir() {
         return Err(error(StatusCode::BAD_REQUEST, "El destino no es una carpeta"));
     }
+    cambiar_oculto(&u, &p.fuente, &base, &dir)?;
     let mut hechos = vec![];
     let mut fallos = vec![];
     for r in p.rutas.iter().take(1000) {
@@ -633,7 +718,7 @@ pub async fn mover(State(e): State<Estado>, h: HeaderMap, Json(p): Json<Mover>) 
             let rr = relativa(r).map_err(|_| "ruta no válida".to_string())?;
             let nombre = rr.file_name().ok_or("no se puede mover la fuente")?.to_string_lossy().to_string();
             let padre = rr.parent().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
-            let (_, origen) = nuevo_en(&e, Some(&u), &p.fuente, &padre, &nombre).map_err(|x| x.1)?;
+            let (_, origen) = nuevo_para_cambiar(&e, &u, &p.fuente, &padre, &nombre).map_err(|x| x.1)?;
             let destino = dir.join(&nombre);
             if destino.starts_with(&origen) {
                 return Err("no se puede mover una carpeta dentro de sí misma".into());
@@ -694,7 +779,7 @@ pub async fn borrar(State(e): State<Estado>, h: HeaderMap, Json(p): Json<Borrar>
             let rr = relativa(r).map_err(|_| "ruta no válida".to_string())?;
             let nombre = rr.file_name().ok_or("no se puede borrar la fuente")?.to_string_lossy().to_string();
             let padre = rr.parent().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
-            let (_, origen) = nuevo_en(&e, Some(&u), &p.fuente, &padre, &nombre).map_err(|x| x.1)?;
+            let (_, origen) = nuevo_para_cambiar(&e, &u, &p.fuente, &padre, &nombre).map_err(|x| x.1)?;
             if origen.symlink_metadata().is_err() {
                 return Err("no existe".into());
             }

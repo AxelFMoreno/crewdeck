@@ -53,6 +53,10 @@ pub(crate) fn permitida(m: &Method, r: &str) -> bool {
         "/api/sesion" => m == Method::POST || m == Method::DELETE,
         "/api/yo" => get || m == Method::PATCH,
         "/api/yo/avisos" => get || m == Method::PUT,
+        // Notificaciones Web Push de la app instalada.
+        "/api/pwa" | "/api/push/clave" => get,
+        "/api/push/suscripcion" => m == Method::POST || m == Method::DELETE,
+        "/api/push/probar" => m == Method::POST,
         "/api/adjuntos" => m == Method::POST,
         "/api/salas/importar" => false,
         _ => {

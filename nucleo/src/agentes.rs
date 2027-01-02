@@ -20,6 +20,11 @@ pub const TIPOS: &[(&str, &str, &str)] = &[
     ("codex", "Codex (ChatGPT)", include_str!("../imagenes/codex/Dockerfile")),
     ("opencode", "OpenCode", include_str!("../imagenes/opencode/Dockerfile")),
     ("antigravity", "Antigravity", include_str!("../imagenes/antigravity/Dockerfile")),
+    // 2027-01-02: el agente de terminal de Meta.
+    ("muse", "Muse Code (Meta)", include_str!("../imagenes/muse/Dockerfile")),
+    // 2027-01-02: Claude Code con DeepSeek o con la IA local (la misma imagen que Claude; ver `motores::credenciales_claude`).
+    ("deepseek", "DeepSeek Claude Code", include_str!("../imagenes/claude/Dockerfile")),
+    ("claude-local", "IA local Claude Code", include_str!("../imagenes/claude/Dockerfile")),
 ];
 
 /// Versión de las imágenes: subirla obliga a reconstruirlas.
@@ -35,6 +40,7 @@ pub(crate) const ENLACES: &[(&str, &str, bool)] = &[
     (".gemini/oauth_creds.json", "gemini-oauth_creds.json", false),
     (".codex/auth.json", "codex-auth.json", false),
     (".local/share/opencode/auth.json", "opencode-auth.json", false),
+    (".config/muse/auth.json", "muse-auth.json", false),
     (".local/share/keyrings", "keyrings", true),
 ];
 /// Antes en el volumen del agente → ahora en la bóveda (los escribe Crewdeck). Se mueven solos al arrancar.
@@ -455,7 +461,9 @@ pub async fn vinculado(id: i64, tipo: &str) -> bool {
         // Con clave o con la cuenta (las credenciales que guarda el propio CLI).
         return docker(&["exec", &contenedor(id), "sh", "-c", "test -s \"$1\" || test -s \"$2\"", "sh", ARCHIVO_TOKEN, m.credenciales]).await.is_ok();
     }
-    docker(&["exec", &contenedor(id), "test", "-s", ARCHIVO_TOKEN]).await.is_ok()
+    // IA local Claude Code: sin clave; vinculado cuando Crewdeck le escribió el modelo.
+    let archivo = if tipo == "claude-local" { crate::motores::ARCHIVO_MODELO } else { ARCHIVO_TOKEN };
+    docker(&["exec", &contenedor(id), "test", "-s", archivo]).await.is_ok()
 }
 
 pub async fn encender(id: i64) -> Result<(), String> {
@@ -605,9 +613,13 @@ pub(crate) fn eleccion(id: i64) -> (String, String, String) {
     ELECCION.lock().unwrap_or_else(|e| e.into_inner()).get(&id).cloned().unwrap_or_default()
 }
 
-fn args_claude(id: i64) -> String {
+fn args_claude(id: i64, tipo: &str) -> String {
     let (m, e, _) = eleccion(id);
-    crate::motores::args_eleccion("claude", &m, &e) + &crate::motores::args_contexto("claude", contexto(id))
+    // La IA local no tiene modelos que elegir aquí (va en su vinculación) ni tope de sala (es el de su modelo).
+    if tipo == "claude-local" {
+        return String::new();
+    }
+    crate::motores::args_eleccion(tipo, &m, &e) + &crate::motores::args_contexto("claude", contexto(id))
 }
 
 /// Tope de contexto (en tokens) del próximo turno de cada agente: el de su ficha, o el de la sala si se eligió ahí
@@ -639,6 +651,7 @@ pub async fn opciones_reales(id: i64, tipo: &str) -> serde_json::Value {
         }
     }
     let v = match tipo {
+        "deepseek" => json!({ "modelos": [{ "id": "deepseek-flash", "nombre": "DeepSeek Flash (rápido)" }, { "id": "deepseek-v4-pro", "nombre": "DeepSeek V4 Pro (el más capaz)" }], "agentes": [] }),
         "claude" => json!({ "modelos": crate::motores::MODELOS_CLAUDE.iter().map(|(i, n)| json!({ "id": i, "nombre": n })).collect::<Vec<_>>(), "agentes": [] }),
         "antigravity" => {
             let correr = |orden: &'static str| async move {
@@ -749,7 +762,11 @@ pub async fn preguntar(id: i64, tipo: &str, texto: &str) -> Result<Respuesta, St
         let s = Command::new("docker").args(["exec", &c, "sh", "-c", script, "sh", arg]).stdin(Stdio::null()).output().await.map_err(|e| e.to_string())?;
         return Ok(Respuesta { texto: String::from_utf8_lossy(&s.stdout).trim_end().to_string(), coste_usd: 0.0, duracion_ms: 1, error: !s.status.success(), aviso: None, tokens: 0 });
     }
-    let script = format!("umask 002; CLAUDE_CODE_OAUTH_TOKEN=\"$(cat {ARCHIVO_TOKEN} 2>/dev/null)\" exec claude -p --permission-mode bypassPermissions $([ -d /memoria ] && echo --add-dir /memoria){} --output-format json \"$1\"", args_claude(id));
+    let script = format!(
+        "umask 002; {} exec claude -p --permission-mode bypassPermissions $([ -d /memoria ] && echo --add-dir /memoria){} --output-format json \"$1\"",
+        crate::motores::credenciales_claude(tipo),
+        args_claude(id, tipo)
+    );
     let inicio = std::time::Instant::now();
     let salida = tokio::time::timeout(
         ESPERA_RESPUESTA,
@@ -769,7 +786,7 @@ pub async fn preguntar(id: i64, tipo: &str, texto: &str) -> Result<Respuesta, St
     };
     Ok(Respuesta {
         texto: v["result"].as_str().unwrap_or("").to_string(),
-        coste_usd: v["total_cost_usd"].as_f64().unwrap_or(0.0),
+        coste_usd: if tipo == "claude" { v["total_cost_usd"].as_f64().unwrap_or(0.0) } else { 0.0 },
         duracion_ms: v["duration_ms"].as_u64().unwrap_or(inicio.elapsed().as_millis() as u64),
         error: v["is_error"].as_bool().unwrap_or(false),
         aviso: None,
@@ -859,8 +876,9 @@ pub async fn turno(id: i64, tipo: &str, texto: &str, sesion: Option<&str>, mut a
     }
     let reanudar = sesion.filter(|s| s.len() < 100 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'));
     let script = format!(
-        "umask 002; echo \"{{\\\"type\\\":\\\"crewdeck_token\\\",\\\"desde\\\":$(stat -L -c %Y {ARCHIVO_TOKEN} 2>/dev/null || echo 0)}}\"; CLAUDE_CODE_OAUTH_TOKEN=\"$(cat {ARCHIVO_TOKEN} 2>/dev/null)\" exec claude -p --permission-mode bypassPermissions $([ -d /memoria ] && echo --add-dir /memoria){} --output-format stream-json --verbose {} \"$1\"",
-        args_claude(id),
+        "umask 002; echo \"{{\\\"type\\\":\\\"crewdeck_token\\\",\\\"desde\\\":$(stat -L -c %Y {ARCHIVO_TOKEN} 2>/dev/null || echo 0)}}\"; {} exec claude -p --permission-mode bypassPermissions $([ -d /memoria ] && echo --add-dir /memoria){} --output-format stream-json --verbose {} \"$1\"",
+        crate::motores::credenciales_claude(tipo),
+        args_claude(id, tipo),
         reanudar.map(|s| format!("--resume {s}")).unwrap_or_default()
     );
     let inicio = std::time::Instant::now();
@@ -943,7 +961,7 @@ pub async fn turno(id: i64, tipo: &str, texto: &str, sesion: Option<&str>, mut a
     let texto = v["result"].as_str().map(String::from).or_else(|| v["errors"].as_array().map(|e| e.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join("; "))).unwrap_or_default();
     Ok(Turno {
         texto,
-        coste_usd: v["total_cost_usd"].as_f64().unwrap_or(0.0),
+        coste_usd: if tipo == "claude" { v["total_cost_usd"].as_f64().unwrap_or(0.0) } else { 0.0 },
         duracion_ms: v["duration_ms"].as_u64().unwrap_or(inicio.elapsed().as_millis() as u64),
         error: v["is_error"].as_bool().unwrap_or(false),
         sesion: sesion_nueva,
@@ -952,6 +970,14 @@ pub async fn turno(id: i64, tipo: &str, texto: &str, sesion: Option<&str>, mut a
         tokens: tokens_claude(&v),
         consumo: Some({
             let mut c = consumo_claude(inicio_cli.as_ref(), limites.as_ref(), &v);
+            // Con DeepSeek o la IA local, el precio que calcula Claude Code es el de Anthropic: no vale.
+            if tipo != "claude" {
+                c["motor"] = serde_json::json!(tipo);
+                c["ultimo"]["usd"] = serde_json::Value::Null;
+                if tipo == "claude-local" {
+                    c["contexto"]["maximo"] = serde_json::json!(crate::motores::CONTEXTO_CLAUDE_LOCAL);
+                }
+            }
             // El tope de la conversación (como en la Sala): al llegar, Claude Code la resume solo.
             if contexto(id) > 0 {
                 c["contexto"]["tope"] = serde_json::json!(contexto(id));

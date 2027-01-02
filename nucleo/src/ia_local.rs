@@ -19,7 +19,11 @@ use std::time::{Duration, Instant};
 /// Tipo de agente de la IA local (sin contenedor).
 pub const TIPO: &str = "ollama";
 pub const NOMBRE_TIPO: &str = "IA local (Ollama)";
-const VERSION_OLLAMA: &str = "0.12.6";
+/// 2027-01-02: de 0.12.6 a 0.40.26 por la API de Anthropic (`/v1/messages`, para «IA local Claude Code»; probado en Nexus:
+/// la 0.12.6 da 404 y la 0.40.26 responde).
+const VERSION_OLLAMA: &str = "0.40.26";
+/// La primera versión de Ollama con la API de Anthropic.
+const OLLAMA_ANTHROPIC: (u32, u32) = (0, 14);
 const IMAGEN_WEBUI: &str = "ghcr.io/open-webui/open-webui:v0.14.3";
 const CONT_OLLAMA: &str = "crewdeck-ollama";
 /// Contexto de Ollama: con el de fábrica (4096) OpenCode no cabe y Ollama recorta el principio del mensaje.
@@ -380,6 +384,10 @@ async fn modelos(base: &str) -> Result<Vec<Value>, String> {
             l.iter()
                 .filter_map(|m| {
                     let n = m["name"].as_str().or_else(|| m["model"].as_str())?;
+                    // Las copias con 64k de contexto de «IA local Claude Code» no son modelos aparte.
+                    if n.starts_with("crewdeck-claude-") {
+                        return None;
+                    }
                     Some(json!({ "nombre": n, "tam": m["size"].as_u64().unwrap_or(0), "familia": m["details"]["family"], "parametros": m["details"]["parameter_size"], "cuantizacion": m["details"]["quantization_level"] }))
                 })
                 .collect()
@@ -691,6 +699,60 @@ pub(crate) async fn vincular_opencode(e: &Estado, agente: i64, servidor_id: i64,
         .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "No se pudo guardar"))?;
     salida_al_dia(e);
     Ok(modelo)
+}
+
+/// Si esa versión de Ollama («0.40.26», «ollama version is 0.14.1»…) ya habla la API de Anthropic.
+fn habla_anthropic(version: &str) -> bool {
+    let v = version.split_whitespace().last().unwrap_or("").trim_start_matches('v');
+    let mut p = v.split(['.', '-']).map(|x| x.parse::<u32>().unwrap_or(0));
+    (p.next().unwrap_or(0), p.next().unwrap_or(0)) >= OLLAMA_ANTHROPIC
+}
+
+/// La copia del modelo con el contexto que necesita Claude Code (comparte los datos con el original: no ocupa más).
+pub(crate) fn modelo_claude(modelo: &str) -> String {
+    let limpio: String = modelo.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-' { c.to_ascii_lowercase() } else { '-' }).collect();
+    format!("crewdeck-claude-{}:{}k", limpio.trim_matches('-'), crate::motores::CONTEXTO_CLAUDE_LOCAL / 1024)
+}
+
+/// Vincular «IA local Claude Code» a un Ollama: comprueba que hable la API de Anthropic, crea la copia del modelo con
+/// 64k de contexto y escribe en la cuenta del agente la dirección y el modelo (sin clave). Como OpenCode, queda en
+/// `agentes_ia` con el modelo original (así no se quita mientras lo use).
+pub(crate) async fn vincular_claude(e: &Estado, agente: i64, servidor_id: i64, modelo: &str) -> R<String> {
+    let s = servidor(e, servidor_id)?;
+    let modelo = modelo_bajado(e, &s, modelo.trim()).await?;
+    let srv = Srv::de(&s);
+    let host = base_api(e, &s).await?;
+    let v = version(&host).await.unwrap_or_default();
+    if !habla_anthropic(&v) {
+        let como = if s["instalado"].as_bool().unwrap_or(false) { "Vuelve a instalarlo desde Ajustes → IA local para tener la versión nueva." } else { "Actualiza Ollama en ese equipo." };
+        return Err(error(StatusCode::CONFLICT, &format!("Ese Ollama ({}) aún no habla la API de Anthropic que usa Claude Code: hace falta la versión 0.14 o posterior. {como}", if v.is_empty() { "versión desconocida".into() } else { v })));
+    }
+    let base = match base_para_contenedor(e, &srv).map_err(|m| error(StatusCode::BAD_REQUEST, &format!("No se puede: {}", m.replace("OpenCode", "Claude Code"))))? {
+        Some(b) => b,
+        None => {
+            crate::salida::acercar_ollama(agente, CONT_OLLAMA, RED).await.map_err(|m| error(StatusCode::BAD_GATEWAY, &format!("No se pudo unir el agente a la red de Ollama: {m}")))?;
+            format!("http://{CONT_OLLAMA}:11434")
+        }
+    };
+    let copia = modelo_claude(&modelo);
+    let cuerpo = json!({ "model": copia, "from": modelo, "parameters": { "num_ctx": crate::motores::CONTEXTO_CLAUDE_LOCAL }, "stream": false });
+    pedir(&host, "POST", "/api/create", Some(&cuerpo), 300).await.map_err(|m| error(StatusCode::BAD_GATEWAY, &format!("No se pudo preparar el modelo con 64k de contexto: {m}")))?;
+    let escribir = |ruta: &'static str, v: String| async move { crate::agentes::escribir_archivo(agente, ruta, &v).await.map_err(|m| error(StatusCode::INTERNAL_SERVER_ERROR, &m)) };
+    escribir(crate::motores::ARCHIVO_BASE, base).await?;
+    escribir(crate::motores::ARCHIVO_MODELO, copia).await?;
+    e.0.datos
+        .c()
+        .execute("INSERT INTO agentes_ia (agente,servidor,modelo) VALUES (?1,?2,?3) ON CONFLICT(agente) DO UPDATE SET servidor=excluded.servidor, modelo=excluded.modelo", params![agente, servidor_id, modelo])
+        .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "No se pudo guardar"))?;
+    salida_al_dia(e);
+    Ok(modelo)
+}
+
+pub(crate) async fn soltar_claude(e: &Estado, agente: i64) {
+    let _ = e.0.datos.c().execute("DELETE FROM agentes_ia WHERE agente=?1", [agente]);
+    let _ = crate::agentes::borrar_archivo(agente, crate::motores::ARCHIVO_MODELO).await;
+    let _ = crate::agentes::borrar_archivo(agente, crate::motores::ARCHIVO_BASE).await;
+    salida_al_dia(e);
 }
 
 /// Los Ollama fuera de este servidor que usa algún OpenCode (`host:puerto`), para la lista del proxy de salida.
@@ -1481,6 +1543,9 @@ mod pruebas {
         assert!(s.starts_with("Eres Lumi") && s.contains("llama3.2:3b") && s.contains("No puedes ejecutar órdenes") && s.contains("- Trato cercano.") && !s.contains("# Tus reglas"));
         assert!(mensaje_sistema("Lumi", "m", "g", "Habla de recetas").contains("# Tus reglas\n\nHabla de recetas"));
         assert!(es_local("ollama") && !es_local("claude") && !crate::agentes::tipo_valido(TIPO));
+        assert!(habla_anthropic("0.40.26") && habla_anthropic("ollama version is 0.14.0") && habla_anthropic("1.0.0") && !habla_anthropic("0.12.6") && !habla_anthropic(""));
+        assert_eq!(modelo_claude("qwen2.5-coder:7b"), "crewdeck-claude-qwen2.5-coder-7b:64k");
+        assert_eq!(modelo_claude("hf.co/Org/Modelo:Q4_K_M"), "crewdeck-claude-hf.co-org-modelo-q4_k_m:64k");
         assert!(SUGERIDOS.iter().all(|(m, _, _)| modelo_valido(m)));
     }
 }

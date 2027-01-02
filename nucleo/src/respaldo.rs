@@ -40,7 +40,7 @@ pub const TABLAS: &[&str] = &["ajustes", "usuarios", "agentes", "turnos", "carpe
 /// Sesiones y aprobaciones pendientes no valen en otro equipo; medidas y SMART son del equipo viejo;
 /// VPN, sedes y Telegram dependen de claves que no van en el paquete (se vinculan otra vez).
 #[cfg(test)]
-const NO_SE_GUARDAN: &[&str] = &["sesiones", "computadoras", "monitor_sesiones", "aprobaciones", "metricas", "smart_dias", "vpn_dispositivos", "sedes", "telegram_chats", "telegram_ids", "bia_docs", "bia_trozos", "seguridad_eventos"];
+const NO_SE_GUARDAN: &[&str] = &["sesiones", "computadoras", "monitor_sesiones", "aprobaciones", "metricas", "smart_dias", "vpn_dispositivos", "sedes", "telegram_chats", "telegram_ids", "bia_docs", "bia_trozos", "seguridad_eventos", "push_suscripciones"];
 const TABLAS_CHAT: &[&str] = &["mensajes", "adjuntos"];
 
 // ---------- cifrado ----------
@@ -1198,6 +1198,9 @@ struct ConfigGit {
     rama: String,
     cada_horas: u32,
     chats: bool,
+    /// Segunda copia (opcional): otro repositorio que recibe el mismo commit (p. ej. el Forgejo de casa y GitHub).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    url2: Option<String>,
 }
 
 fn config_git(e: &Estado) -> Option<ConfigGit> {
@@ -1240,8 +1243,16 @@ async fn respaldar_git(e: &Estado) -> Value {
         Ok::<_, String>((commit, resumen["avisos"].clone()))
     }
     .await;
+    // La segunda copia recibe lo mismo (también si no hubo cambios: así se pone al día si estaba atrás).
+    let segunda = match (&r, &cfg.url2) {
+        (Ok(_), Some(u)) => Some(match crate::git::respaldo_git_espejo(datos, u, &cfg.rama).await {
+            Ok(()) => json!({ "ok": true }),
+            Err(m) => json!({ "ok": false, "mensaje": m }),
+        }),
+        _ => None,
+    };
     let ultimo = match r {
-        Ok((commit, avisos)) => json!({ "momento": ahora, "ok": true, "commit": commit, "sin_cambios": commit.is_none(), "avisos": avisos }),
+        Ok((commit, avisos)) => json!({ "momento": ahora, "ok": true, "commit": commit, "sin_cambios": commit.is_none(), "avisos": avisos, "segunda": segunda }),
         Err(m) => json!({ "momento": ahora, "ok": false, "mensaje": m }),
     };
     let _ = e.0.datos.poner_ajuste("respaldo_git_ultimo", &ultimo.to_string());
@@ -1274,6 +1285,9 @@ pub async fn ver_git(State(e): State<Estado>, h: HeaderMap) -> R<Json<Value>> {
         "cada_horas": cfg.as_ref().map(|c| c.cada_horas),
         "chats": cfg.as_ref().map(|c| c.chats),
         "tiene_token": crate::git::tiene_token(datos, crate::git::ID_RESPALDO),
+        "url2": cfg.as_ref().and_then(|c| c.url2.clone()),
+        "tiene_token2": crate::git::tiene_token(datos, crate::git::ID_RESPALDO2),
+        "forgejo": crate::forgejo::estado(&e)["estado"] == "lista",
         "ultimo": ultimo_git(&e),
         "nota": "Este respaldo nunca incluye contraseñas, tokens ni cuentas: al restaurarlo habrá que volver a ponerlos.",
     })))
@@ -1287,6 +1301,40 @@ pub struct PedidoGit {
     token: Option<String>,
     cada_horas: Option<u32>,
     chats: Option<bool>,
+    /// Segunda copia: dirección (vacía = quitarla), usuario y token propios.
+    url2: Option<String>,
+    usuario2: Option<String>,
+    token2: Option<String>,
+}
+
+/// Guarda el token de una copia si viene, lo prueba contra `url` y, si falla, deja el que había.
+async fn probar_con_token(datos: &Ruta, id: i64, url: &str, usuario: Option<&str>, token: Option<&str>) -> Result<(), String> {
+    let ruta_token = datos.join("secretos").join(format!("repo-{id}"));
+    let anterior = std::fs::read(&ruta_token).ok();
+    if let Some(t) = token {
+        if t.len() > 300 || t.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            return Err("Ese token no parece válido".into());
+        }
+        let usuario = usuario.map(str::trim).filter(|u| !u.is_empty()).unwrap_or("crewdeck");
+        if usuario.len() > 100 || usuario.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            return Err("Usuario no válido".into());
+        }
+        crate::git::guardar_token(datos, id, usuario, t)?;
+    }
+    if let Err(m) = crate::git::respaldo_git_probar_con(datos, url, id).await {
+        if token.is_some() {
+            match &anterior {
+                Some(b) => {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = std::fs::write(&ruta_token, b);
+                    let _ = std::fs::set_permissions(&ruta_token, std::fs::Permissions::from_mode(0o600));
+                }
+                None => crate::git::quitar_token(datos, id),
+            }
+        }
+        return Err(format!("No se pudo llegar al repositorio con ese token: {m}"));
+    }
+    Ok(())
 }
 
 pub async fn poner_git(State(e): State<Estado>, h: HeaderMap, Json(p): Json<PedidoGit>) -> R<Json<Value>> {
@@ -1332,10 +1380,32 @@ pub async fn poner_git(State(e): State<Estado>, h: HeaderMap, Json(p): Json<Pedi
         return Err(error(StatusCode::BAD_GATEWAY, &format!("No se pudo llegar al repositorio con ese token: {m}")));
     }
     let anterior = config_git(&e);
+    // Segunda copia: sin `url2` en el pedido se conserva la que había; vacía, se quita.
+    let url2 = match p.url2.as_deref().map(str::trim) {
+        None => anterior.as_ref().and_then(|a| a.url2.clone()),
+        Some("") => None,
+        Some(u) => Some(u.to_string()),
+    };
+    match &url2 {
+        Some(u) => {
+            if !crate::git::url_valida(u) {
+                return Err(error(StatusCode::BAD_REQUEST, "La dirección de la segunda copia debe ser https://servidor/usuario/repo"));
+            }
+            if *u == url {
+                return Err(error(StatusCode::BAD_REQUEST, "La segunda copia tiene que ser otro repositorio"));
+            }
+            let token2 = p.token2.as_deref().map(str::trim).filter(|t| !t.is_empty());
+            if token2.is_none() && !crate::git::tiene_token(datos, crate::git::ID_RESPALDO2) {
+                return Err(error(StatusCode::BAD_REQUEST, "Falta el token de la segunda copia"));
+            }
+            probar_con_token(datos, crate::git::ID_RESPALDO2, u, p.usuario2.as_deref(), token2).await.map_err(|m| error(StatusCode::BAD_GATEWAY, &format!("Segunda copia: {m}")))?;
+        }
+        None => crate::git::quitar_token(datos, crate::git::ID_RESPALDO2),
+    }
     if anterior.as_ref().is_some_and(|a| a.url != url) {
         let _ = std::fs::remove_dir_all(crate::git::dir_respaldo_git(datos)); // destino nuevo: clon nuevo
     }
-    let cfg = ConfigGit { url, rama, cada_horas, chats: p.chats.unwrap_or(true) };
+    let cfg = ConfigGit { url, rama, cada_horas, chats: p.chats.unwrap_or(true), url2 };
     e.0.datos.poner_ajuste("respaldo_git", &serde_json::to_string(&cfg).unwrap_or_default()).map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "No se pudo guardar"))?;
     ver_git(State(e), h).await
 }
@@ -1345,8 +1415,29 @@ pub async fn quitar_git(State(e): State<Estado>, h: HeaderMap) -> R<Json<Value>>
     let datos = &e.0.config.datos;
     let _ = e.0.datos.c().execute("DELETE FROM ajustes WHERE clave IN ('respaldo_git','respaldo_git_ultimo')", []);
     crate::git::quitar_token(datos, crate::git::ID_RESPALDO);
+    crate::git::quitar_token(datos, crate::git::ID_RESPALDO2);
     let _ = std::fs::remove_dir_all(crate::git::dir_respaldo_git(datos));
     Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+pub struct PedidoForgejo {
+    /// 1 = la copia principal, 2 = la segunda.
+    cual: u8,
+}
+
+/// POST /api/respaldo/git/forgejo: prepara el repositorio `crewdeck-respaldo` en el Forgejo de este Crewdeck y deja
+/// su token en la copia pedida. Devuelve la dirección para el formulario (se guarda con «Guardar y probar»).
+pub async fn git_forgejo(State(e): State<Estado>, h: HeaderMap, Json(p): Json<PedidoForgejo>) -> R<Json<Value>> {
+    admin(&e, &h)?;
+    let id = match p.cual {
+        1 => crate::git::ID_RESPALDO,
+        2 => crate::git::ID_RESPALDO2,
+        _ => return Err(error(StatusCode::BAD_REQUEST, "Copia no válida")),
+    };
+    let (url, usuario, token) = crate::forgejo::repo_para_respaldo(&e).await.map_err(|m| error(StatusCode::BAD_GATEWAY, &m))?;
+    crate::git::guardar_token(&e.0.config.datos, id, &usuario, &token).map_err(|m| error(StatusCode::INTERNAL_SERVER_ERROR, &m))?;
+    Ok(Json(json!({ "url": url, "cual": p.cual })))
 }
 
 pub async fn git_ahora(State(e): State<Estado>, h: HeaderMap) -> R<Json<Value>> {

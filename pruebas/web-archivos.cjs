@@ -25,6 +25,12 @@ const falsa = (puerto, extra) => new Promise((ok) => {
   await p.goto(U + '/#/archivos'); await p.waitForSelector('.cuadro'); await p.waitForTimeout(400);
   await p.screenshot({ path: `${SAL}/50-archivos-pc.png` });
   await p.click('[data-ar=orden]'); await p.click('[data-ar-orden=ocultos]');
+  await p.waitForSelector('.ar-oc-form'); await p.click('.ar-oc-form input[value=escritura]'); await p.waitForTimeout(200);
+  await p.screenshot({ path: `${SAL}/58-archivos-ocultos-dlg-pc.png` });
+  await p.click('.ar-oc-form input[value=lectura]'); await p.click('.ar-oc-form button[type=submit]');
+  await p.fill('.id-capa [name=mi_contrasena]', 'prueba1234'); await p.click('.id-capa button[type=submit]');
+  await p.waitForSelector('.ar-oc-nota'); await p.waitForTimeout(300);
+  await p.screenshot({ path: `${SAL}/59-archivos-ocultos-visibles-pc.png` });
   await p.locator('.cuadro', { hasText: 'Fotos' }).locator('.ar-check').check();
   await p.locator('.cuadro', { hasText: 'leeme.md' }).locator('.ar-check').check();
   await p.locator('.cuadro', { hasText: 'respaldo-2026-12.zip' }).click({ button: 'right' });
@@ -35,6 +41,7 @@ const falsa = (puerto, extra) => new Promise((ok) => {
   await p.screenshot({ path: `${SAL}/52-archivos-lista-pc.png` });
   await p.click('[data-ar-vista=cuadros]');
   await p.locator('.ar-abrir', { hasText: 'Fotos' }).click(); await p.waitForTimeout(300);
+  await p.waitForTimeout(500); await p.screenshot({ path: `${SAL}/60-archivos-miniaturas-pc.png` });
   await p.locator('.ar-abrir', { hasText: 'bosque.png' }).click(); await p.waitForTimeout(400);
   await p.screenshot({ path: `${SAL}/53-archivos-visor-pc.png` });
   await p.keyboard.press('ArrowRight'); await p.waitForTimeout(200);

@@ -212,7 +212,15 @@ fn validar(e: &Estado, p: &Pedido) -> Result<(String, Vec<Value>, Value, Value),
                 json!({ "tipo": "volumen", "valor": n })
             }
             "crewdeck" => json!({ "tipo": "crewdeck" }),
-            _ => return Err("Tipo de origen desconocido (carpeta, disco, volumen o crewdeck)".into()),
+            // El Forgejo de Crewdeck (repositorios, base de datos y ajustes): vive dentro de los datos de Crewdeck y
+            // «Datos de Crewdeck» no lo lleva.
+            "forgejo" => {
+                if !e.0.config.datos.join("forgejo").is_dir() {
+                    return Err("Forgejo no está instalado en este Crewdeck".into());
+                }
+                json!({ "tipo": "forgejo" })
+            }
+            _ => return Err("Tipo de origen desconocido (carpeta, disco, volumen, crewdeck o forgejo)".into()),
         };
         if !origenes.contains(&v) {
             origenes.push(v);
@@ -371,6 +379,7 @@ fn describir_origen(e: &Estado, o: &Value) -> String {
         "carpeta" => e.0.datos.c().query_row("SELECT nombre FROM carpetas WHERE id=?1", [o["valor"].as_i64().unwrap_or(0)], |r| r.get::<_, String>(0)).map(|n| format!("Carpeta {n}")).unwrap_or_else(|_| "Carpeta que ya no existe".into()),
         "disco" => format!("Disco {}", o["valor"].as_str().unwrap_or("?")),
         "volumen" => format!("Volumen {}", o["valor"].as_str().unwrap_or("?")),
+        "forgejo" => "Forgejo de Crewdeck".into(),
         _ => "Datos de Crewdeck".into(),
     }
 }
@@ -451,7 +460,7 @@ pub async fn lista(State(e): State<Estado>, h: HeaderMap) -> R<Json<Value>> {
     let equipos: Vec<Value> = crate::equipos::todos(&e).into_iter().filter(|x| !x.2).map(|x| json!({ "id": x.0, "nombre": x.1 })).collect();
     Ok(Json(json!({
         "recetas": rs,
-        "posibles": { "carpetas": carpetas, "discos": discos, "volumenes": volumenes, "equipos": equipos,
+        "posibles": { "carpetas": carpetas, "discos": discos, "volumenes": volumenes, "equipos": equipos, "forgejo": e.0.config.datos.join("forgejo").is_dir(),
             "nubes": crate::nubes::nubes(&e).iter().map(|n| json!({ "id": n.id, "nombre": n.nombre, "tipo": crate::nubes::nombre_tipo(&n.tipo) })).collect::<Vec<_>>() },
         "restic": std::path::Path::new("/usr/bin/restic").exists(),
     })))
@@ -693,6 +702,7 @@ async fn lanzar(e: &Estado, id: i64, accion: &str, extra: Value, por: &str) -> R
             }
             "disco" => origenes.push(format!("{}/{}", crate::ayudante::BASE_MONTAJES, o["valor"].as_str().unwrap_or(""))),
             "volumen" => origenes.push(format!("/var/lib/docker/volumes/{}/_data", o["valor"].as_str().unwrap_or(""))),
+            "forgejo" => origenes.push(datos.join("forgejo").to_string_lossy().into_owned()),
             _ => {
                 if accion == "respaldar" {
                     let d = dt.join("crewdeck");
@@ -1021,14 +1031,28 @@ fn validar_trabajo(p: &Value, datos: &Ruta, id: i64) -> Result<Value, String> {
         return Err("Trabajo no válido".into());
     }
     let preparado = format!("{}/", datos.join("respaldos-trabajo").join(id.to_string()).join("crewdeck").display());
-    let raices: Vec<&str> = vec![VOLUMENES, &preparado];
+    let datos_real = std::fs::canonicalize(datos).unwrap_or_else(|_| datos.to_path_buf());
+    let forgejo = std::fs::canonicalize(datos.join("forgejo")).ok();
+    let forgejo_txt = forgejo.as_ref().map(|f| format!("{}/", f.display())).unwrap_or_default();
+    let mut raices: Vec<&str> = vec![VOLUMENES, &preparado];
+    if forgejo.is_some() {
+        raices.push(&forgejo_txt);
+    }
     let mut origenes = vec![];
+    let mut pausar = false;
     for o in p["origenes"].as_array().ok_or("Sin orígenes")?.iter().take(MAX_ORIGENES) {
         let s = o.as_str().ok_or("Origen no válido")?;
         if accion == "respaldar" {
             let c = ruta_permitida(Ruta::new(s), &raices)?;
             if !c.is_dir() {
                 return Err(format!("{} no es una carpeta", c.display()));
+            }
+            // Dentro de los datos de Crewdeck solo se acepta la carpeta de Forgejo entera (no otra cosa de ahí).
+            if c.starts_with(&datos_real) && !c.starts_with(datos_real.join("respaldos-trabajo")) {
+                if forgejo.as_deref() != Some(c.as_path()) {
+                    return Err(format!("{} es de los datos de Crewdeck: no se respalda así", c.display()));
+                }
+                pausar = true;
             }
             origenes.push(c.to_string_lossy().into_owned());
         }
@@ -1103,6 +1127,7 @@ fn validar_trabajo(p: &Value, datos: &Ruta, id: i64) -> Result<Value, String> {
         "clave": archivo_clave(datos, id), "nube": if nube { Some(archivo_nube(datos, id)) } else { None },
         "rclone_nube": if d["tipo"] == "nube" { d["nube"].as_i64() } else { None },
         "retencion": { "diarios": n("diarios"), "semanales": n("semanales"), "mensuales": n("mensuales") },
+        "pausar": if pausar { Some(crate::forgejo::CONTENEDOR) } else { None },
     });
     if accion == "restaurar" {
         let x = &p["extra"];
@@ -1277,6 +1302,31 @@ fn abrir_o_crear(t: &Value, crear: bool) -> Result<bool, String> {
     Ok(true)
 }
 
+/// Un contenedor en pausa mientras dura el respaldo (solo si estaba en marcha); al soltarla, se reanuda.
+struct Pausa(&'static str);
+
+impl Pausa {
+    fn nueva(nombre: &str) -> Option<Pausa> {
+        let nombre: &'static str = if nombre == crate::forgejo::CONTENEDOR { crate::forgejo::CONTENEDOR } else { return None };
+        let o = Command::new("docker").args(["inspect", "-f", "{{.State.Running}} {{.State.Paused}}", nombre]).output().ok()?;
+        if String::from_utf8_lossy(&o.stdout).trim() != "true false" {
+            return None;
+        }
+        Command::new("docker").args(["pause", nombre]).status().ok().filter(|s| s.success()).map(|_| Pausa(nombre))
+    }
+}
+
+impl Drop for Pausa {
+    fn drop(&mut self) {
+        for _ in 0..3 {
+            if Command::new("docker").args(["unpause", self.0]).status().is_ok_and(|s| s.success()) {
+                return;
+            }
+            std::thread::sleep(Duration::from_secs(2));
+        }
+    }
+}
+
 fn ejecutar(t: &Value, dir: &Ruta, gid: u32, est: &mut Value) -> Result<Value, String> {
     let _ = std::fs::create_dir_all(CACHE);
     let etiqueta = etiqueta_valida(t, t["receta"].as_i64().unwrap_or(0));
@@ -1287,6 +1337,9 @@ fn ejecutar(t: &Value, dir: &Ruta, gid: u32, est: &mut Value) -> Result<Value, S
             let nuevo = abrir_o_crear(t, true)?;
             est["fase"] = json!("copiando");
             escribir_estado(dir, gid, est);
+            // Forgejo en pausa mientras restic lee sus archivos: la base de datos (SQLite) queda coherente. Se reanuda
+            // al terminar, también si algo falla (la guardia lo hace al salir de este bloque).
+            let pausa = t["pausar"].as_str().filter(|x| *x == crate::forgejo::CONTENEDOR).and_then(Pausa::nueva);
             let mut c = restic(t)?;
             c.args(["backup", "--json", "--tag", &etiqueta, "--exclude", ".ssh", "--exclude", ".gnupg", "--exclude-caches", "--one-file-system"]);
             for o in t["origenes"].as_array().into_iter().flatten() {
@@ -1321,6 +1374,7 @@ fn ejecutar(t: &Value, dir: &Ruta, gid: u32, est: &mut Value) -> Result<Value, S
                 }
             }
             let st = h.wait().map_err(|e| e.to_string())?;
+            drop(pausa);
             let errores = errores.join().unwrap_or_default();
             // 3 = respaldo hecho pero algún archivo no se pudo leer.
             if !st.success() && st.code() != Some(3) {
@@ -1464,6 +1518,24 @@ mod pruebas {
         std::fs::create_dir_all(&dentro).unwrap();
         let exc = format!("{}/", std::fs::canonicalize(&dentro).unwrap().display());
         assert!(ruta_permitida(Ruta::new("/var/lib"), &[&exc]).is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn forgejo_como_origen() {
+        let d = std::env::temp_dir().join(format!("crewdeck-prueba-fj-{}", std::process::id()));
+        let datos = d.join("datos");
+        for x in ["forgejo/git", "otra", "normal"] {
+            std::fs::create_dir_all(if x == "normal" { d.join(x) } else { datos.join(x) }).unwrap();
+        }
+        let pedido = |o: &Ruta| json!({ "accion": "respaldar", "trabajo": "1-respaldar", "origenes": [o.to_string_lossy()],
+            "destino": { "tipo": "disco", "ruta": d.join("destino").to_string_lossy() }, "retencion": {} });
+        let t = validar_trabajo(&pedido(&datos.join("forgejo")), &datos, 1).unwrap();
+        assert_eq!(t["pausar"], crate::forgejo::CONTENEDOR, "Forgejo se respalda en pausa");
+        assert!(validar_trabajo(&pedido(&datos.join("otra")), &datos, 1).is_err(), "nada más de los datos de Crewdeck");
+        assert!(validar_trabajo(&pedido(&datos.join("forgejo/git")), &datos, 1).is_err(), "solo la carpeta de Forgejo entera");
+        let t = validar_trabajo(&pedido(&d.join("normal")), &datos, 1).unwrap();
+        assert!(t["pausar"].is_null());
         let _ = std::fs::remove_dir_all(&d);
     }
 

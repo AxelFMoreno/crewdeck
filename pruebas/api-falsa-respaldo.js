@@ -15,11 +15,11 @@ module.exports = function respaldoFalso(ctx) {
   let progreso = null;
   let traspaso = null, enviado = null;
   let git = null; // { url, rama, usuario, cada_horas, chats }
-  let tieneToken = false, ultimo = null, nAhora = 0;
+  let tieneToken = false, tieneToken2 = false, ultimo = null, nAhora = 0;
   const espera = (ms) => new Promise((r) => setTimeout(r, ms));
   const id = () => crypto.randomBytes(16).toString('hex');
   const dos = (n) => String(n).padStart(2, '0');
-  const URL_GIT = /^https:\/\/[^/@\s]+\/[^@\s]+$/;
+  const URL_GIT = /^https?:\/\/[^/@\s]+\/[^@\s]+$/;
   const NOTA = 'Este respaldo nunca incluye contraseñas, tokens ni cuentas: al restaurarlo habrá que volver a ponerlos.';
 
   function codigoOk(c) { return String(c || '').replace(/[\s-]/g, '').toUpperCase() === CODIGO; }
@@ -159,10 +159,10 @@ module.exports = function respaldoFalso(ctx) {
     }
 
     // ---- Respaldo automático a git ----
-    if (ruta === '/api/respaldo/git' || ruta === '/api/respaldo/git/ahora') {
+    if (ruta === '/api/respaldo/git' || ruta === '/api/respaldo/git/ahora' || ruta === '/api/respaldo/git/forgejo') {
       if (!yo) return error(res, 401, 'Inicia sesión.'), true;
       if (yo.rol !== 'administrador') return error(res, 403, 'Solo un administrador puede hacer esto'), true;
-      const vista = () => ({ configurado: !!git, url: git && git.url, rama: git && git.rama, cada_horas: git && git.cada_horas, chats: git && git.chats, tiene_token: tieneToken, ultimo, nota: NOTA });
+      const vista = () => ({ configurado: !!git, url: git && git.url, rama: git && git.rama, cada_horas: git && git.cada_horas, chats: git && git.chats, tiene_token: tieneToken, url2: (git && git.url2) || null, tiene_token2: tieneToken2, forgejo: true, ultimo, nota: NOTA });
       if (rm === 'GET /api/respaldo/git') return json(res, 200, vista()), true;
       if (rm === 'PUT /api/respaldo/git') {
         const url = typeof cuerpo.url === 'string' ? cuerpo.url.trim() : '';
@@ -174,18 +174,31 @@ module.exports = function respaldoFalso(ctx) {
         if (!cuerpo.token && !tieneToken) return error(res, 400, 'Ese token no parece válido'), true;
         await espera(800);
         if (cuerpo.token === 'malo') return error(res, 502, 'No se pudo llegar al repositorio con ese token: Authentication failed'), true;
-        git = { url, rama, usuario: cuerpo.usuario || (git && git.usuario) || '', cada_horas: h, chats: cuerpo.chats !== false };
+        let url2 = cuerpo.url2 === undefined ? (git && git.url2) || null : (cuerpo.url2 || '').trim() || null;
+        if (url2) {
+          if (!URL_GIT.test(url2)) return error(res, 400, 'La dirección de la segunda copia debe ser https://servidor/usuario/repo'), true;
+          if (url2 === url) return error(res, 400, 'La segunda copia tiene que ser otro repositorio'), true;
+          if (!cuerpo.token2 && !tieneToken2) return error(res, 400, 'Falta el token de la segunda copia'), true;
+          if (cuerpo.token2 === 'malo') return error(res, 502, 'Segunda copia: No se pudo llegar al repositorio con ese token: Authentication failed'), true;
+          if (cuerpo.token2) tieneToken2 = true;
+        } else tieneToken2 = false;
+        git = { url, rama, usuario: cuerpo.usuario || (git && git.usuario) || '', cada_horas: h, chats: cuerpo.chats !== false, url2 };
         if (cuerpo.token) tieneToken = true;
         return json(res, 200, vista()), true;
       }
-      if (rm === 'DELETE /api/respaldo/git') { git = null; tieneToken = false; ultimo = null; return json(res, 200, { ok: true }), true; }
+      if (rm === 'POST /api/respaldo/git/forgejo') {
+        const cual = cuerpo.cual === 2 ? 2 : 1;
+        if (cual === 2) tieneToken2 = true; else tieneToken = true;
+        return json(res, 200, { url: 'http://127.0.0.1:3300/crewdeck/crewdeck-respaldo.git', cual }), true;
+      }
+      if (rm === 'DELETE /api/respaldo/git') { git = null; tieneToken = false; tieneToken2 = false; ultimo = null; return json(res, 200, { ok: true }), true; }
       if (rm === 'POST /api/respaldo/git/ahora') {
         if (!git) return error(res, 404, 'Configura primero el destino'), true;
         await espera(1000);
         nAhora++;
         const momento = Math.floor(Date.now() / 1000);
-        ultimo = nAhora % 2 ? { momento, ok: true, commit: crypto.randomBytes(20).toString('hex'), sin_cambios: false, avisos: ['El repositorio «web» tiene cambios de los agentes sin subir: no van en el respaldo.'] }
-          : { momento, ok: true, commit: null, sin_cambios: true, avisos: [] };
+        ultimo = nAhora % 2 ? { momento, ok: true, commit: crypto.randomBytes(20).toString('hex'), sin_cambios: false, avisos: ['El repositorio «web» tiene cambios de los agentes sin subir: no van en el respaldo.'], segunda: git.url2 ? { ok: true } : null }
+          : { momento, ok: true, commit: null, sin_cambios: true, avisos: [], segunda: git.url2 ? { ok: true } : null };
         return json(res, 200, ultimo), true;
       }
       return error(res, 405, 'Método no permitido.'), true;

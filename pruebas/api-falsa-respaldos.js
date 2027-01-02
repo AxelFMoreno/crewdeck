@@ -23,11 +23,11 @@ module.exports = function crearRespaldos({ json, error, opcion, equipos, nubes: 
 
   function rutasDe(origenes) {
     return origenes.map((o) => (o.tipo === 'carpeta' ? (carpetas.find((c) => c.id === o.valor) || {}).ruta
-      : o.tipo === 'disco' ? '/mnt/crewdeck/' + o.valor : o.tipo === 'volumen' ? '/var/lib/docker/volumes/' + o.valor : '/var/lib/crewdeck')).filter(Boolean);
+      : o.tipo === 'disco' ? '/mnt/crewdeck/' + o.valor : o.tipo === 'volumen' ? '/var/lib/docker/volumes/' + o.valor : o.tipo === 'forgejo' ? '/var/lib/crewdeck/forgejo' : '/var/lib/crewdeck')).filter(Boolean);
   }
   function origenTexto(o) {
     if (o.tipo === 'carpeta') { const c = carpetas.find((x) => x.id === o.valor); return c ? 'Carpeta ' + c.nombre : 'Carpeta que ya no existe'; }
-    return o.tipo === 'disco' ? 'Disco ' + o.valor : o.tipo === 'volumen' ? 'Volumen ' + o.valor : 'Datos de Crewdeck';
+    return o.tipo === 'disco' ? 'Disco ' + o.valor : o.tipo === 'volumen' ? 'Volumen ' + o.valor : o.tipo === 'forgejo' ? 'Forgejo de Crewdeck' : 'Datos de Crewdeck';
   }
   function destinoTexto(d) {
     if (d.tipo === 'disco') return d.ruta;
@@ -149,6 +149,7 @@ module.exports = function crearRespaldos({ json, error, opcion, equipos, nubes: 
       else if (o.tipo === 'disco') { if (!discos.includes(o.valor)) return ['Disco no válido']; origenes.push({ tipo: 'disco', valor: o.valor }); }
       else if (o.tipo === 'volumen') { if (!volumenes.includes(o.valor)) return ['Volumen de Docker no válido']; origenes.push({ tipo: 'volumen', valor: o.valor }); }
       else if (o.tipo === 'crewdeck') origenes.push({ tipo: 'crewdeck' });
+      else if (o.tipo === 'forgejo') origenes.push({ tipo: 'forgejo' });
       else return ['Tipo de origen desconocido (carpeta, disco, volumen o crewdeck)'];
     }
     const d = b.destino || {};
@@ -194,7 +195,7 @@ module.exports = function crearRespaldos({ json, error, opcion, equipos, nubes: 
     const b = cuerpo || {};
     if (ruta === '/api/respaldos' && m === 'GET') {
       return json(res, 200, { recetas: [...recetas].sort((x, y) => x.nombre.localeCompare(y.nombre)).map(vista),
-        posibles: { carpetas, discos, volumenes, equipos: equipos().filter((e) => !e.local).map((e) => ({ id: e.id, nombre: e.nombre })), nubes: nubesConectadas() }, restic: !opcion('sin-restic') }), true;
+        posibles: { carpetas, discos, volumenes, forgejo: true, equipos: equipos().filter((e) => !e.local).map((e) => ({ id: e.id, nombre: e.nombre })), nubes: nubesConectadas() }, restic: !opcion('sin-restic') }), true;
     }
     if (ruta === '/api/respaldos' && m === 'POST') {
       await espera(500);

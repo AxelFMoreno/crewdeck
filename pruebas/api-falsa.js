@@ -83,7 +83,7 @@ function crearUsuario(usuario, contrasena, extra) {
 }
 // ---- Agentes (hito 4) ----
 // Modelo y esfuerzo por motor (como motores.rs: MODELOS y ESFUERZOS).
-const ELECCION_OP = { claude: [['fable', 'opus', 'sonnet', 'haiku'], ['low', 'medium', 'high', 'xhigh', 'max']], gemini: [['auto', 'pro', 'flash', 'flash-lite'], []], codex: [[], ['minimal', 'low', 'medium', 'high', 'xhigh']], antigravity: [[], ['none', 'low', 'medium', 'high', 'xhigh', 'max']] };
+const ELECCION_OP = { claude: [['fable', 'opus', 'sonnet', 'haiku'], ['low', 'medium', 'high', 'xhigh', 'max']], gemini: [['auto', 'pro', 'flash', 'flash-lite'], []], codex: [[], ['minimal', 'low', 'medium', 'high', 'xhigh']], antigravity: [[], ['none', 'low', 'medium', 'high', 'xhigh', 'max']], deepseek: [['deepseek-flash', 'deepseek-v4-pro'], ['low', 'medium', 'high', 'xhigh', 'max']], muse: [['muse-spark-1.3', 'muse-spark-1.2', 'muse-wonder-1.0', 'muse-ember-1.1'], ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']] };
 // Tamaño de contexto (como motores.rs: CONTEXTOS y CONTEXTO_NORMAL).
 const CONTEXTOS = { claude: ['100k', '150k', '200k'], codex: ['100k', '150k', '200k'], ollama: ['8k', '16k', '32k'] };
 const contextosDe = (tipo) => CONTEXTOS[tipo] || [];
@@ -102,12 +102,17 @@ const TIPOS_AGENTE = [{ tipo: 'claude', nombre: 'Claude Code', vincular: true, m
   { tipo: 'codex', nombre: 'Codex (ChatGPT)', vincular: true, maneras: ['cuenta', 'clave'], cuenta: 'cuenta de ChatGPT', donde_clave: 'https://platform.openai.com/api-keys', pegar_codigo: false },
   // 63b: OpenCode, con un proveedor y su clave.
   { tipo: 'opencode', nombre: 'OpenCode', vincular: true, maneras: ['clave'], cuenta: 'proveedor', donde_clave: '', pegar_codigo: false, proveedores: [
-    { id: 'anthropic', nombre: 'Anthropic (Claude)', donde_clave: 'https://console.anthropic.com/settings/keys', ejemplo: 'claude-sonnet-5-5', prefijo: 'sk-ant-' },
-    { id: 'openai', nombre: 'OpenAI', donde_clave: 'https://platform.openai.com/api-keys', ejemplo: 'gpt-5', prefijo: 'sk-' },
-    { id: 'google', nombre: 'Google (Gemini)', donde_clave: 'https://aistudio.google.com/apikey', ejemplo: 'gemini-2.5-pro', prefijo: 'AIza' },
-    { id: 'openrouter', nombre: 'OpenRouter', donde_clave: 'https://openrouter.ai/keys', ejemplo: 'anthropic/claude-sonnet-5-5', prefijo: 'sk-or-' }] },
+    { id: 'anthropic', nombre: 'Anthropic (Claude)', donde_clave: 'https://console.anthropic.com/settings/keys', ejemplo: 'claude-sonnet-5-5', prefijo: 'sk-ant-', modelos: ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-haiku-5-5', 'claude-fable-5-2'] },
+    { id: 'openai', nombre: 'OpenAI', donde_clave: 'https://platform.openai.com/api-keys', ejemplo: 'gpt-5', prefijo: 'sk-', modelos: ['gpt-5', 'gpt-5-mini', 'gpt-5-codex'] },
+    { id: 'google', nombre: 'Google (Gemini)', donde_clave: 'https://aistudio.google.com/apikey', ejemplo: 'gemini-2.5-pro', prefijo: 'AIza', modelos: ['gemini-2.5-pro', 'gemini-2.5-flash'] },
+    { id: 'openrouter', nombre: 'OpenRouter', donde_clave: 'https://openrouter.ai/keys', ejemplo: 'anthropic/claude-sonnet-5-5', prefijo: 'sk-or-', modelos: ['anthropic/claude-sonnet-5-5', 'openai/gpt-5', 'google/gemini-2.5-pro', 'deepseek/deepseek-flash', 'deepseek/deepseek-v4-pro'] },
+    { id: 'deepseek', nombre: 'DeepSeek', donde_clave: 'https://platform.deepseek.com/api_keys', ejemplo: 'deepseek-flash', prefijo: 'sk-', modelos: ['deepseek-flash', 'deepseek-v4-pro'] },
+    { id: 'meta', nombre: 'Meta (Muse)', donde_clave: 'https://dev.meta.ai', ejemplo: 'muse-spark-1.1', prefijo: '', modelos: ['muse-spark-1.2', 'muse-spark-1.1'] }] },
   // 63c: Antigravity, con clave de AI Studio o con la suscripción (enlace y código de Google).
-  { tipo: 'antigravity', nombre: 'Antigravity', vincular: true, maneras: ['cuenta', 'clave'], cuenta: 'cuenta de Google (suscripción de Antigravity)', donde_clave: 'https://aistudio.google.com/app/api-keys', pegar_codigo: true, proveedores: null }];
+  { tipo: 'antigravity', nombre: 'Antigravity', vincular: true, maneras: ['cuenta', 'clave'], cuenta: 'cuenta de Google (suscripción de Antigravity)', donde_clave: 'https://aistudio.google.com/app/api-keys', pegar_codigo: true, proveedores: null },
+  { tipo: 'deepseek', nombre: 'DeepSeek Claude Code', vincular: true, maneras: ['clave'], cuenta: 'clave de DeepSeek', donde_clave: 'https://platform.deepseek.com/api_keys', pegar_codigo: true, proveedores: null },
+  { tipo: 'claude-local', nombre: 'IA local Claude Code', vincular: true, maneras: ['local'], cuenta: 'IA local', donde_clave: null, pegar_codigo: true, proveedores: null },
+  { tipo: 'muse', nombre: 'Muse Code (Meta)', vincular: true, maneras: ['cuenta', 'clave'], cuenta: 'cuenta de Meta', donde_clave: 'https://dev.meta.ai', pegar_codigo: false, proveedores: null }];
 const AG = { lista: [], sig: 1 };
 globalThis.AGENTES_FALSOS = AG.lista; // para «Agentes» de un contenedor (api-falsa-docker.js)
 const LINEAS_FALSAS = ['Step 1/6 : FROM debian:bookworm-slim', ' ---> 6f1a2b3c4d5e', 'Step 2/6 : RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git',
@@ -905,7 +910,7 @@ async function api(req, res, ruta) {
     }
     if (accion === 'GET opciones') {
       const lista = a.tipo === 'claude' ? [['fable', 'Fable (el más capaz)'], ['opus', 'Opus'], ['sonnet', 'Sonnet'], ['haiku', 'Haiku (el más rápido)']]
-        : a.tipo === 'antigravity' ? [['gemini-helium-high', 'Gemini Helium (High)'], ['gemini-4-hydrogen-low', 'Gemini Hydrogen (Low)']] : [];
+        : a.tipo === 'antigravity' ? [['gemini-helium-high', 'Gemini Helium (High)'], ['gemini-helium-xhigh', 'Gemini Helium (XHigh)'], ['gemini-helium-medium', 'Gemini Helium (Medium)'], ['gemini-helium-low', 'Gemini Helium (Low)'], ['gemini-4-hydrogen-high', 'Gemini Hydrogen (High)'], ['gemini-4-hydrogen-xhigh', 'Gemini Hydrogen (XHigh)'], ['gemini-4-hydrogen-medium', 'Gemini Hydrogen (Medium)'], ['gemini-4-hydrogen-low', 'Gemini Hydrogen (Low)']] : [];
       return json(res, 200, { modelos: lista.map(([id, nombre]) => ({ id, nombre })), agentes: a.tipo === 'antigravity' ? [{ id: 'revisor', nombre: 'Revisa código' }] : [], esfuerzos: opcionesDe(a.tipo).esfuerzos, sugerencias: opcionesDe(a.tipo).modelos });
     }
     if (accion === 'PUT eleccion') {
@@ -989,6 +994,16 @@ async function api(req, res, ruta) {
     if (accion === 'POST vincular') {
       if (a.tipo === 'eco') return error(res, 400, 'El agente de prueba no necesita cuenta');
       const t = typeof cuerpo.token === 'string' ? cuerpo.token.trim() : '';
+      if (a.tipo === 'claude-local') {
+        // 2027-01-02: Claude Code con la IA local (sin clave; Ollama 0.14+, copia del modelo con 64k).
+        const s = IAL.servidores().find((x) => x.id === cuerpo.servidor);
+        if (!s) return error(res, 400, 'Elige un modelo de tu IA local');
+        if (!(s.modelos || []).some((m) => m.nombre === cuerpo.modelo)) return error(res, 400, `El modelo ${cuerpo.modelo} no está bajado en ese Ollama`);
+        if (a.estado !== 'funcionando') return error(res, 409, 'Enciende el agente antes de vincularlo');
+        a.token = null; a.modelo = cuerpo.modelo;
+        a.ia_local = { servidor: s.id, servidor_nombre: s.nombre, url: s.url, modelo: cuerpo.modelo };
+        return json(res, 200, vistaAgente(a));
+      }
       if (a.tipo === 'opencode' && cuerpo.proveedor === 'ia_local') {
         // 63: OpenCode con la IA local (sin clave). Por el túnel SSH no llega; el modelo tiene que estar bajado.
         const s = IAL.servidores().find((x) => x.id === cuerpo.servidor);
@@ -1011,7 +1026,7 @@ async function api(req, res, ruta) {
         a.token = t; a.modelo = `${pv.id}/${cuerpo.modelo}`;
         return json(res, 200, vistaAgente(a));
       }
-      const pre = { gemini: 'AIza', antigravity: 'AIza', codex: 'sk-' }[a.tipo] || 'sk-ant-oat';
+      const pre = { gemini: 'AIza', antigravity: 'AIza', codex: 'sk-', deepseek: 'sk-', muse: '' }[a.tipo] ?? 'sk-ant-oat';
       if (t.length < 20 || t.length > 400 || /\s/.test(t) || !t.startsWith(pre)) return error(res, 400, a.tipo === 'claude' ? 'Ese token no parece válido. Cópialo entero.' : `Esa clave no parece válida (la de este servicio empieza por «${pre}»). Cópiala entera.`);
       if (/MALA/.test(t)) return error(res, 400, 'La clave no funcionó: API key not valid. Please pass a valid API key.');
       if (a.estado !== 'funcionando') return error(res, 409, 'Enciende el agente antes de vincular la cuenta');
@@ -1449,6 +1464,12 @@ function estatico(req, res, ruta) {
     const html = fs.readFileSync(path.join(WEB, 'index.html'), 'utf8')
       .replace('<title>Crewdeck</title>', '<title>Crewdeck Chat</title>\n<link rel="manifest" href="/chat.webmanifest">\n<meta name="theme-color" content="#262624">\n<link rel="icon" href="/iconos/chat.svg" type="image/svg+xml">\n<link rel="apple-touch-icon" href="/iconos/chat-192.png">')
       .split('href="estilo.css').join('href="/estilo.css').split('src="app.js').join('src="/app.js').replace('Cargando Crewdeck…', 'Cargando Crewdeck Chat…');
+    res.writeHead(200, { 'Content-Type': TIPOS['.html'], 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': CSP });
+    return res.end(req.method === 'HEAD' ? undefined : html);
+  }
+  // --pwa: el panel lleva su manifest, como web.rs por el dominio del panel con la PWA activada.
+  if (opcion('pwa') && (rel === '/' || rel === '/index.html')) {
+    const html = fs.readFileSync(path.join(WEB, 'index.html'), 'utf8').replace('<title>Crewdeck</title>', '<title>Crewdeck</title>\n<link rel="manifest" href="/crewdeck.webmanifest" crossorigin="use-credentials">\n<link rel="apple-touch-icon" href="/iconos/crewdeck-180.png">');
     res.writeHead(200, { 'Content-Type': TIPOS['.html'], 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': CSP });
     return res.end(req.method === 'HEAD' ? undefined : html);
   }

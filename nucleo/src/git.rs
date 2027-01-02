@@ -355,6 +355,8 @@ pub async fn restaurar_repo(datos: &Path, id: i64, nombre: &str, url: Option<&st
 // ---------- respaldo automático a git ----------
 // Su token se guarda como el de un repo con id 0 (`secretos/repo-0`): así entra también en el respaldo manual cifrado.
 pub const ID_RESPALDO: i64 = 0;
+/// La segunda copia (opcional) del respaldo a git: otro remoto con su propio token (`secretos/repo--1`).
+pub const ID_RESPALDO2: i64 = -1;
 
 pub fn dir_respaldo_git(datos: &Path) -> PathBuf {
     datos.join("respaldo-git")
@@ -397,8 +399,30 @@ pub async fn respaldo_git_subir(datos: &Path, rama: &str, mensaje: &str) -> Resu
 
 /// Comprueba que se llega al destino con el token (sin escribir nada).
 pub async fn respaldo_git_probar(datos: &Path, url: &str) -> Result<(), String> {
-    let tk = leer_token(datos, ID_RESPALDO);
+    respaldo_git_probar_con(datos, url, ID_RESPALDO).await
+}
+
+/// Igual, con el token de otra copia (`ID_RESPALDO` o `ID_RESPALDO2`).
+pub async fn respaldo_git_probar_con(datos: &Path, url: &str, id: i64) -> Result<(), String> {
+    let tk = leer_token(datos, id);
     git(datos, &["ls-remote", "-q", url], tk.as_ref().map(|(a, b)| (a.as_str(), b.as_str()))).await.map(|_| ())
+}
+
+/// Sube a la segunda copia lo mismo que tiene la primera (el último commit de la rama). Sin `--force`: si ese
+/// repositorio tiene otra historia, falla y se avisa (mejor que pisar lo que hubiera).
+pub async fn respaldo_git_espejo(datos: &Path, url: &str, rama: &str) -> Result<(), String> {
+    let ds = dir_respaldo_git(datos).to_string_lossy().to_string();
+    if git(datos, &["-C", &ds, "rev-parse", "--verify", "-q", "HEAD"], None).await.is_err() {
+        return Ok(()); // aún no hay ningún respaldo que copiar
+    }
+    let tk = leer_token(datos, ID_RESPALDO2);
+    git(datos, &["-C", &ds, "push", "-q", url, &format!("HEAD:refs/heads/{rama}")], tk.as_ref().map(|(a, b)| (a.as_str(), b.as_str()))).await.map(|_| ()).map_err(|m| {
+        if m.contains("rejected") || m.contains("fetch first") || m.contains("non-fast-forward") {
+            "ese repositorio ya tiene otra historia: usa uno vacío solo para esto".to_string()
+        } else {
+            m
+        }
+    })
 }
 
 /// Guarda en el historial lo que haya cambiado. Devuelve si hubo algo que guardar.

@@ -241,6 +241,8 @@ pub async fn buscar(State(e): State<Estado>, h: HeaderMap, Query(p): Query<Pregu
     }
     let limite = p.limite.unwrap_or(200).clamp(1, 500);
     let admin = u.rol == "administrador";
+    // Ocultos (algo de la ruta empieza por «.»): solo con el permiso de Archivos; claves (.env, .ssh…), nunca.
+    let ver_ocultos = crate::ocultos::lectura(&u);
     let r = tokio::task::spawn_blocking(move || {
         let ix = indice().read().unwrap_or_else(|e| e.into_inner());
         let palabras: Vec<&str> = q.split_whitespace().collect();
@@ -252,6 +254,14 @@ pub async fn buscar(State(e): State<Estado>, h: HeaderMap, Query(p): Query<Pregu
         for (i, x) in ix.entradas.iter().enumerate() {
             if !vale[x.fuente as usize] {
                 continue;
+            }
+            {
+                let dir = &ix.dirs[x.dir as usize];
+                let nombre = ix.nombre(x);
+                let oculto = nombre.starts_with('.') || dir.contains("/.");
+                if oculto && (!ver_ocultos || crate::ocultos::nombre_vedado(nombre) || dir.split('/').any(crate::ocultos::nombre_vedado)) {
+                    continue;
+                }
             }
             let clave = ix.clave(x, &mut buf);
             if let Some(s) = puntua(clave, q1, &palabras) {

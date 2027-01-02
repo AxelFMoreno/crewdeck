@@ -20,6 +20,11 @@
 //!   con el aviso). `agy` guarda la cuenta en el llavero del sistema; en el contenedor va en un gnome-keyring propio
 //!   (`agy-llavero`, en la imagen).
 //!
+//! - **Muse Code** (CLI `muse` de Meta, 2027-01-02): `muse exec --json --yolo --contributor-mode off [--session-id id] …`.
+//!   Cuenta: clave de la Meta Model API (`META_API_KEY`) o cuenta de Meta (`muse login`: enlace y código que se confirma
+//!   allí, como Codex). Su JSON por líneas lleva `payload_type` (ver `leer_muse`); probado con su proveedor `echo`, sin
+//!   cuenta. Lee las reglas de `AGENTS.md` del proyecto y, como contexto personal, `~/.claude/CLAUDE.md`.
+//!
 //! Modo automático dentro del contenedor (decisión del proyecto, 2026-12-21): el límite es el contenedor, y las aprobaciones
 //! de Crewdeck (VMs, `crewdeck-ssh`) se siguen pidiendo en la sala. Las claves se leen de un archivo 600 dentro del
 //! contenedor y solo pasan por variable de entorno a esa orden: nunca en argumentos, base de datos ni registro.
@@ -89,7 +94,52 @@ pub(crate) const MOTORES: &[Motor] = &[
         pegar_codigo: true,
         borrar: &["/home/agente/.local/share/keyrings/login.keyring", "/home/agente/.local/share/keyrings/crewdeck.keyring"],
     },
+    Motor {
+        tipo: "muse",
+        nombre: "Muse Code (Meta)",
+        // Muse lee `~/.claude/CLAUDE.md` como contexto personal (además del AGENTS.md del proyecto).
+        reglas: "/home/agente/.claude/CLAUDE.md",
+        credenciales: "/home/agente/.config/muse/auth.json",
+        donde_clave: "https://dev.meta.ai",
+        cuenta: "cuenta de Meta",
+        pegar_codigo: false,
+        borrar: &[],
+    },
 ];
+
+/// Claude Code con otro servidor que habla la API de Anthropic (2027-01-02), con la misma imagen y el mismo turno que
+/// el agente Claude: **DeepSeek Claude Code** (su clave en el archivo de la clave; DeepSeek traduce solo los nombres
+/// `claude-*` a sus modelos) e **IA local Claude Code** (un Ollama 0.14 o posterior: la dirección y el modelo los escribe
+/// Crewdeck al vincular, sin clave). Cambia solo el entorno de la orden `claude`.
+pub(crate) const ARCHIVO_BASE: &str = "/home/agente/.crewdeck-cuenta/base";
+pub(crate) const BASE_DEEPSEEK_ANTHROPIC: &str = "https://api.deepseek.com/anthropic";
+/// Contexto del modelo local para Claude Code (Ollama pide 64k o más: solo sus instrucciones y herramientas ya son ~20k).
+pub(crate) const CONTEXTO_CLAUDE_LOCAL: u64 = 65536;
+
+pub(crate) fn es_claude(tipo: &str) -> bool {
+    matches!(tipo, "claude" | "deepseek" | "claude-local")
+}
+
+/// Las variables de la orden `claude` según el tipo (van delante de `exec claude` o tras `export`).
+pub(crate) fn credenciales_claude(tipo: &str) -> String {
+    let t = ARCHIVO_CLAVE;
+    match tipo {
+        "deepseek" => format!(
+            "ANTHROPIC_BASE_URL={BASE_DEEPSEEK_ANTHROPIC} ANTHROPIC_AUTH_TOKEN=\"$(cat {t} 2>/dev/null)\" ANTHROPIC_API_KEY= ANTHROPIC_MODEL=deepseek-flash \
+             ANTHROPIC_DEFAULT_HAIKU_MODEL=deepseek-flash CLAUDE_CODE_SUBAGENT_MODEL=deepseek-flash CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 API_TIMEOUT_MS=600000"
+        ),
+        "claude-local" => {
+            let m = format!("\"$(cat {ARCHIVO_MODELO} 2>/dev/null)\"");
+            format!(
+                "ANTHROPIC_BASE_URL=\"$(cat {ARCHIVO_BASE} 2>/dev/null)\" ANTHROPIC_AUTH_TOKEN=ollama ANTHROPIC_API_KEY= ANTHROPIC_MODEL={m} ANTHROPIC_DEFAULT_OPUS_MODEL={m} \
+                 ANTHROPIC_DEFAULT_SONNET_MODEL={m} ANTHROPIC_DEFAULT_HAIKU_MODEL={m} CLAUDE_CODE_SUBAGENT_MODEL={m} CLAUDE_CODE_AUTO_COMPACT_WINDOW={} \
+                 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 API_TIMEOUT_MS=1800000",
+                CONTEXTO_CLAUDE_LOCAL * 7 / 8
+            )
+        }
+        _ => format!("CLAUDE_CODE_OAUTH_TOKEN=\"$(cat {t} 2>/dev/null)\""),
+    }
+}
 
 /// Ajustes de Antigravity (`~/.gemini/antigravity-cli/settings.json`).
 pub(crate) const AJUSTES_AGY: &str = "/home/agente/.gemini/antigravity-cli/settings.json";
@@ -103,18 +153,25 @@ pub(crate) const PROVEEDOR_IA_LOCAL: &str = "ia_local";
 
 /// La configuración de OpenCode para un Ollama: `base` es la dirección vista desde el contenedor del agente.
 pub(crate) fn opencode_ia_local(base: &str, modelo: &str) -> String {
+    opencode_compatible("crewdeck", "IA local de Crewdeck", &format!("{}/v1", base.trim_end_matches('/')), modelo, None)
+}
+
+/// Meta (Muse): no es un proveedor de OpenCode; va como uno «compatible con OpenAI» apuntando a la Meta Model API.
+pub(crate) const BASE_META: &str = "https://api.meta.ai/v1";
+pub(crate) fn opencode_meta(modelo: &str) -> String {
+    let m = modelo.strip_prefix("meta/").unwrap_or(modelo);
+    opencode_compatible("meta", "Meta (Muse)", BASE_META, m, Some("{env:META_API_KEY}"))
+}
+
+/// opencode.json con un proveedor compatible con OpenAI (`clave_env`: la clave sale de una variable, nunca escrita).
+fn opencode_compatible(id: &str, nombre: &str, base_v1: &str, modelo: &str, clave_env: Option<&str>) -> String {
     let mut modelos = serde_json::Map::new();
     modelos.insert(modelo.to_string(), serde_json::json!({ "name": modelo }));
-    serde_json::to_string_pretty(&serde_json::json!({
-        "$schema": "https://opencode.ai/config.json",
-        "provider": { "crewdeck": {
-            "npm": "@ai-sdk/openai-compatible",
-            "name": "IA local de Crewdeck",
-            "options": { "baseURL": format!("{}/v1", base.trim_end_matches('/')) },
-            "models": modelos,
-        } },
-    }))
-    .unwrap_or_default()
+    let mut opciones = serde_json::json!({ "baseURL": base_v1 });
+    if let Some(k) = clave_env { opciones["apiKey"] = serde_json::json!(k); }
+    let mut prov = serde_json::Map::new();
+    prov.insert(id.to_string(), serde_json::json!({ "npm": "@ai-sdk/openai-compatible", "name": nombre, "options": opciones, "models": modelos }));
+    serde_json::to_string_pretty(&serde_json::json!({ "$schema": "https://opencode.ai/config.json", "provider": prov })).unwrap_or_default()
 }
 
 pub(crate) struct Proveedor {
@@ -125,14 +182,19 @@ pub(crate) struct Proveedor {
     pub donde_clave: &'static str,
     /// Un modelo de ejemplo (la persona escribe el que quiera; se prueba antes de guardar).
     pub ejemplo: &'static str,
+    /// Modelos habituales para el desplegable (se puede escribir otro).
+    pub modelos: &'static [&'static str],
 }
 
 /// Proveedores de OpenCode con clave (lista cerrada: la variable de entorno de cada uno está fija en el guion).
 pub(crate) const PROVEEDORES: &[Proveedor] = &[
-    Proveedor { id: "anthropic", nombre: "Anthropic (Claude)", prefijo: "sk-ant-", donde_clave: "https://console.anthropic.com/settings/keys", ejemplo: "claude-sonnet-5-5" },
-    Proveedor { id: "openai", nombre: "OpenAI", prefijo: "sk-", donde_clave: "https://platform.openai.com/api-keys", ejemplo: "gpt-5" },
-    Proveedor { id: "google", nombre: "Google (Gemini)", prefijo: "AIza", donde_clave: "https://aistudio.google.com/apikey", ejemplo: "gemini-2.5-pro" },
-    Proveedor { id: "openrouter", nombre: "OpenRouter", prefijo: "sk-or-", donde_clave: "https://openrouter.ai/keys", ejemplo: "anthropic/claude-sonnet-5-5" },
+    Proveedor { id: "anthropic", nombre: "Anthropic (Claude)", prefijo: "sk-ant-", donde_clave: "https://console.anthropic.com/settings/keys", ejemplo: "claude-sonnet-5-5", modelos: &["claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5", "claude-fable-5-2"] },
+    Proveedor { id: "openai", nombre: "OpenAI", prefijo: "sk-", donde_clave: "https://platform.openai.com/api-keys", ejemplo: "gpt-5", modelos: &["gpt-5", "gpt-5-mini", "gpt-5-codex"] },
+    Proveedor { id: "google", nombre: "Google (Gemini)", prefijo: "AIza", donde_clave: "https://aistudio.google.com/apikey", ejemplo: "gemini-2.5-pro", modelos: &["gemini-2.5-pro", "gemini-2.5-flash"] },
+    Proveedor { id: "openrouter", nombre: "OpenRouter", prefijo: "sk-or-", donde_clave: "https://openrouter.ai/keys", ejemplo: "anthropic/claude-sonnet-5-5", modelos: &["anthropic/claude-sonnet-5-5", "openai/gpt-5", "google/gemini-2.5-pro", "deepseek/deepseek-flash", "deepseek/deepseek-v4-pro"] },
+    Proveedor { id: "deepseek", nombre: "DeepSeek", prefijo: "sk-", donde_clave: "https://platform.deepseek.com/api_keys", ejemplo: "deepseek-flash", modelos: &["deepseek-flash", "deepseek-v4-pro"] },
+    // Meta Model API (Muse): vista previa solo en EE. UU. al añadirlo (2027-01-02); su clave no tiene un comienzo fijo conocido.
+    Proveedor { id: "meta", nombre: "Meta (Muse)", prefijo: "", donde_clave: "https://dev.meta.ai", ejemplo: "muse-spark-1.1", modelos: &["muse-spark-1.2", "muse-spark-1.1"] },
 ];
 
 pub(crate) fn proveedor(id: &str) -> Option<&'static Proveedor> {
@@ -164,13 +226,23 @@ pub(crate) fn clave_valida(tipo: &str, k: &str) -> bool {
         "gemini" | "antigravity" => k.starts_with("AIza"),
         "codex" => k.starts_with("sk-"),
         _ => false,
-    }
+    } || (tipo == "muse" && clave_libre(k))
+}
+
+/// Clave sin un comienzo conocido (Meta): caracteres visibles sin comillas, `$`, acento grave ni barra invertida.
+fn clave_libre(k: &str) -> bool {
+    (20..=400).contains(&k.len()) && k.chars().all(|c| c.is_ascii_graphic() && !"\"'`$\\".contains(c))
 }
 
 /// La clave de un proveedor de OpenCode (la de OpenAI no puede ser de Anthropic ni de OpenRouter).
 pub(crate) fn clave_de_proveedor(prov: &str, k: &str) -> bool {
+    let Some(p) = proveedor(prov) else { return false };
+    if p.prefijo.is_empty() {
+        // Sin formato conocido: cualquier clave de caracteres visibles (sin comillas ni $ `\\), y se prueba con un turno.
+        return clave_libre(k);
+    }
     let ok = (20..=400).contains(&k.len()) && k.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
-    ok && proveedor(prov).is_some_and(|p| k.starts_with(p.prefijo)) && !(prov == "openai" && (k.starts_with("sk-ant-") || k.starts_with("sk-or-")))
+    ok && k.starts_with(p.prefijo) && !(prov == "openai" && (k.starts_with("sk-ant-") || k.starts_with("sk-or-")))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -183,6 +255,8 @@ pub(crate) const MODELOS: &[(&str, &[&str])] = &[
     ("gemini", &["auto", "pro", "flash", "flash-lite"]),
     ("codex", &[]),
     ("antigravity", &[]),
+    ("muse", &["muse-spark-1.3", "muse-spark-1.2", "muse-wonder-1.0", "muse-ember-1.1"]),
+    ("deepseek", &["deepseek-flash", "deepseek-v4-pro"]),
 ];
 
 /// Niveles de esfuerzo que acepta cada CLI (vacío: no tiene).
@@ -190,6 +264,8 @@ pub(crate) const ESFUERZOS: &[(&str, &[&str])] = &[
     ("claude", &["low", "medium", "high", "xhigh", "max"]),
     ("codex", &["minimal", "low", "medium", "high", "xhigh"]),
     ("antigravity", &["none", "low", "medium", "high", "xhigh", "max"]),
+    ("muse", &["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]),
+    ("deepseek", &["low", "medium", "high", "xhigh", "max"]),
 ];
 
 /// Tamaño de contexto (pedido del proyecto, 26-dic): como en la Sala de chat, un tope a partir del cual el CLI resume
@@ -293,7 +369,7 @@ pub(crate) fn args_eleccion(tipo: &str, modelo: &str, esfuerzo: &str) -> String 
     let e = Some(esfuerzo).filter(|e| esfuerzos_de(tipo).contains(e));
     let mut s = String::new();
     match tipo {
-        "claude" | "antigravity" => {
+        "claude" | "antigravity" | "deepseek" => {
             if let Some(m) = m {
                 s.push_str(&format!(" --model {m}"));
             }
@@ -314,6 +390,14 @@ pub(crate) fn args_eleccion(tipo: &str, modelo: &str, esfuerzo: &str) -> String 
                 s.push_str(&format!(" -m {m}"));
             }
         }
+        "muse" => {
+            if let Some(m) = m {
+                s.push_str(&format!(" --model {m}"));
+            }
+            if let Some(e) = e {
+                s.push_str(&format!(" --reasoning-effort {e}"));
+            }
+        }
         _ => {}
     }
     s
@@ -327,7 +411,12 @@ pub(crate) fn guion_con(tipo: &str, sesion: Option<&str>, modelo: &str, esfuerzo
     if a.is_empty() {
         return Some(g);
     }
-    Some(if tipo == "codex" { g.replacen("exec codex exec", &format!("exec codex exec{a}"), 1) } else { format!("{g}{a}") })
+    Some(match tipo {
+        "codex" => g.replacen("exec codex exec", &format!("exec codex exec{a}"), 1),
+        // Las opciones antes del texto del turno.
+        "muse" => g.replacen("exec muse exec", &format!("exec muse exec{a}"), 1),
+        _ => format!("{g}{a}"),
+    })
 }
 
 /// Sesión que se puede pasar a `--resume` (lo que devolvió el propio CLI).
@@ -342,13 +431,14 @@ pub(crate) fn guion_terminal(tipo: &str, modelo: &str, esfuerzo: &str, agente: &
     let a = args_eleccion_con(tipo, modelo, esfuerzo, agente) + &args_contexto(tipo, contexto);
     let clave = |var: &str| format!("K=\"$(cat {ARCHIVO_CLAVE} 2>/dev/null)\"; [ -n \"$K\" ] && export {var}=\"$K\"; unset K; ");
     Some(match tipo {
-        "claude" => format!("umask 002; export CLAUDE_CODE_OAUTH_TOKEN=\"$(cat {} 2>/dev/null)\"; exec claude --permission-mode bypassPermissions $([ -d /memoria ] && echo --add-dir /memoria){a}", crate::agentes::ARCHIVO_TOKEN),
+        t if es_claude(t) => format!("umask 002; export {}; exec claude --permission-mode bypassPermissions $([ -d /memoria ] && echo --add-dir /memoria){a}", credenciales_claude(tipo)),
         "gemini" => format!("umask 002; {}exec gemini --approval-mode yolo{a}", clave("GEMINI_API_KEY")),
         "codex" => format!("umask 002; {}exec codex --dangerously-bypass-approvals-and-sandbox{a}", clave("CODEX_API_KEY")),
         "antigravity" => format!("umask 002; {}exec agy-llavero --dangerously-skip-permissions{a}", clave("GEMINI_API_KEY")),
+        "muse" => format!("umask 002; {}exec muse --yolo --contributor-mode off{a}", clave("META_API_KEY")),
         "opencode" => format!(
             "umask 002; K=\"$(cat {ARCHIVO_CLAVE} 2>/dev/null)\"; P=\"$(cat {ARCHIVO_PROVEEDOR} 2>/dev/null)\"; M=\"$(cat {ARCHIVO_MODELO} 2>/dev/null)\"; \
-             case \"$P\" in anthropic) export ANTHROPIC_API_KEY=\"$K\";; openai) export OPENAI_API_KEY=\"$K\";; google) export GOOGLE_GENERATIVE_AI_API_KEY=\"$K\";; openrouter) export OPENROUTER_API_KEY=\"$K\";; esac; unset K; exec opencode -m \"$M\""
+             case \"$P\" in anthropic) export ANTHROPIC_API_KEY=\"$K\";; openai) export OPENAI_API_KEY=\"$K\";; google) export GOOGLE_GENERATIVE_AI_API_KEY=\"$K\";; openrouter) export OPENROUTER_API_KEY=\"$K\";; deepseek) export DEEPSEEK_API_KEY=\"$K\";; meta) export META_API_KEY=\"$K\";; esac; unset K; exec opencode -m \"$M\""
         ),
         _ => return None,
     })
@@ -369,7 +459,7 @@ pub(crate) fn guion(tipo: &str, sesion: Option<&str>) -> Option<String> {
         // La variable de la clave sale de una lista fija según el proveedor; el modelo va entre comillas.
         "opencode" => Some(format!(
             "umask 002; K=\"$(cat {ARCHIVO_CLAVE} 2>/dev/null)\"; P=\"$(cat {ARCHIVO_PROVEEDOR} 2>/dev/null)\"; M=\"$(cat {ARCHIVO_MODELO} 2>/dev/null)\"; \
-             case \"$P\" in anthropic) export ANTHROPIC_API_KEY=\"$K\";; openai) export OPENAI_API_KEY=\"$K\";; google) export GOOGLE_GENERATIVE_AI_API_KEY=\"$K\";; openrouter) export OPENROUTER_API_KEY=\"$K\";; esac; unset K; \
+             case \"$P\" in anthropic) export ANTHROPIC_API_KEY=\"$K\";; openai) export OPENAI_API_KEY=\"$K\";; google) export GOOGLE_GENERATIVE_AI_API_KEY=\"$K\";; openrouter) export OPENROUTER_API_KEY=\"$K\";; deepseek) export DEEPSEEK_API_KEY=\"$K\";; meta) export META_API_KEY=\"$K\";; esac; unset K; \
              exec opencode run --format json --auto -m \"$M\"{} \"$1\"",
             s.map(|s| format!(" -s {s}")).unwrap_or_default()
         )),
@@ -377,6 +467,12 @@ pub(crate) fn guion(tipo: &str, sesion: Option<&str>) -> Option<String> {
         "antigravity" => Some(format!(
             "umask 002; K=\"$(cat {ARCHIVO_CLAVE} 2>/dev/null)\"; [ -n \"$K\" ] && export GEMINI_API_KEY=\"$K\"; unset K; exec agy-llavero -p \"$1\" --output-format stream-json --dangerously-skip-permissions --print-timeout 15m{}",
             s.map(|s| format!(" --conversation {s}")).unwrap_or_default()
+        )),
+        // --yolo: sin aprobaciones ni el sandbox de Bubblewrap (no hay espacios de nombres en el contenedor; el límite
+        // es el contenedor, como en los demás). Sin cuenta, el CLI lo dice por stderr y sale con 1.
+        "muse" => Some(format!(
+            "umask 002; K=\"$(cat {ARCHIVO_CLAVE} 2>/dev/null)\"; [ -n \"$K\" ] && export META_API_KEY=\"$K\"; unset K; exec muse exec --json --yolo --contributor-mode off --user-input-auto-resolve{} \"$1\"",
+            s.map(|s| format!(" --session-id {s}")).unwrap_or_default()
         )),
         _ => None,
     }
@@ -441,6 +537,7 @@ pub(crate) fn leer(tipo: &str, v: &Value, l: &mut Lectura) -> Option<String> {
     match tipo {
         "gemini" => leer_gemini(v, l),
         "codex" => leer_codex(v, l),
+        "muse" => leer_muse(v, l),
         "opencode" => leer_opencode(v, l),
         "antigravity" => leer_agy(v, l),
         _ => None,
@@ -565,6 +662,61 @@ fn leer_gemini(v: &Value, l: &mut Lectura) -> Option<String> {
     }
 }
 
+/// Muse Code (`muse exec --json`): cada línea es un registro con `stream` (la sesión: `{kind:"session", id}`),
+/// `payload_type` y `payload`. Vistos con su proveedor `echo`: `run.output.delta` (texto a trozos),
+/// `run.terminal.completed|cancelled|failed` (fin, con el texto entero en `text`) y `run.usage` (tokens por modelo). Los
+/// de herramientas (`tool.execution.started`) salen del binario y se leen con cuidado: el nombre en `tool`/`tool_name`/`name`.
+fn leer_muse(v: &Value, l: &mut Lectura) -> Option<String> {
+    if v["stream"]["kind"] == "session" && l.sesion.is_none() {
+        l.sesion = v["stream"]["id"].as_str().filter(|s| sesion_valida(s)).map(String::from);
+    }
+    let p = &v["payload"];
+    let tipo = v["payload_type"].as_str()?;
+    match tipo {
+        "run.output.delta" => {
+            l.texto.push_str(p["text"].as_str().unwrap_or(""));
+            None
+        }
+        "run.usage" => {
+            let n = |m: &Value, k: &str| m[k].as_u64().unwrap_or(0);
+            l.tokens = p["models"].as_array().into_iter().flatten().map(|m| n(m, "input_tokens") + n(m, "output_tokens") + n(m, "reasoning_tokens")).sum();
+            None
+        }
+        t if t.starts_with("run.terminal.") => {
+            l.terminado = true;
+            if let Some(x) = p["text"].as_str().filter(|x| !x.is_empty()) {
+                l.texto = x.to_string();
+            }
+            if p["terminal"].as_str().unwrap_or(&t["run.terminal.".len()..]) != "completed" {
+                let r = p["reason"].as_str().or(p["error"]["message"].as_str()).or(p["error"].as_str()).unwrap_or("");
+                l.error = Some(corto(if r.is_empty() { "Muse no terminó el turno" } else { r }, 400));
+            }
+            None
+        }
+        "tool.execution.started" => {
+            let nombre = ["tool", "tool_name", "name"].iter().find_map(|k| p[*k].as_str().or(p["call"][*k].as_str())).unwrap_or("Herramienta");
+            let a = if p["arguments"].is_object() { &p["arguments"] } else if p["args"].is_object() { &p["args"] } else { &p["input"] };
+            let detalle = ["command", "path", "file_path", "pattern", "query", "url"].iter().find_map(|k| a[*k].as_str()).unwrap_or("");
+            Some(paso(nombre_herramienta_muse(nombre), detalle))
+        }
+        t if t.ends_with(".error") || t == "error" || (t.ends_with(".failed") && t.starts_with("run.")) => {
+            l.error = Some(corto(p["message"].as_str().or(p["error"]["message"].as_str()).unwrap_or("error"), 400));
+            None
+        }
+        _ => None,
+    }
+}
+
+fn nombre_herramienta_muse(n: &str) -> &str {
+    match n {
+        "shell" | "bash_input" => "Shell",
+        "read_file" => "Leer",
+        "edit_file" | "apply_patch" => "Editar",
+        "write_file" => "Escribir",
+        _ => n,
+    }
+}
+
 fn leer_codex(v: &Value, l: &mut Lectura) -> Option<String> {
     match v["type"].as_str()? {
         "thread.started" => {
@@ -628,6 +780,8 @@ pub(crate) fn orden_cuenta(tipo: &str) -> Option<Vec<&'static str>> {
         // trabajos, sh le pone /dev/null a lo que corre en segundo plano.
         "gemini" => Some(vec!["sh", "-c", GEMINI_CUENTA]),
         "codex" => Some(vec!["codex", "login", "--device-auth"]),
+        // Enseña el enlace de auth.meta.com y el código que se confirma allí (como Codex) y espera.
+        "muse" => Some(vec!["muse", "login"]),
         // La marca solo si el inicio de sesión terminó bien (la cuenta queda en el llavero, no en un archivo).
         "antigravity" => Some(vec!["sh", "-c", "agy-llavero login --no-browser && echo ok > /home/agente/.crewdeck-cuenta/cuenta-agy"]),
         _ => None,
@@ -670,6 +824,7 @@ pub(crate) fn enlace_de(tipo: &str, pantalla: &str) -> Option<String> {
     let hosts: &[&str] = match tipo {
         "gemini" | "antigravity" => &["accounts.google.com"],
         "codex" => &["auth.openai.com"],
+        "muse" => &["auth.meta.com"],
         _ => return None,
     };
     pantalla.split_whitespace().rev().find_map(|p| {
@@ -692,7 +847,7 @@ pub(crate) fn codigo_dispositivo(pantalla: &str) -> Option<String> {
 /// El CLI dijo que no (código rechazado, cuenta sin permiso…).
 pub(crate) fn fallo_cuenta(pantalla: &str) -> bool {
     let t = pantalla.to_lowercase();
-    ["invalid_grant", "failed to login", "error logging in", "authentication failed", "device code login is not enabled", "access_denied"].iter().any(|x| t.contains(x))
+    ["invalid_grant", "failed to login", "error logging in", "authentication failed", "device code login is not enabled", "access_denied", "sign-in failed", "sign-in request expired", "sign-in was denied"].iter().any(|x| t.contains(x))
 }
 
 #[cfg(test)]
@@ -720,6 +875,47 @@ mod pruebas {
         let mut l = Lectura::default();
         let pasos = lineas.iter().filter_map(|v| leer(tipo, v, &mut l)).collect();
         (l, pasos)
+    }
+
+    #[test]
+    fn claude_con_otro_servidor() {
+        let d = credenciales_claude("deepseek");
+        assert!(d.contains("ANTHROPIC_BASE_URL=https://api.deepseek.com/anthropic ") && d.contains("ANTHROPIC_AUTH_TOKEN=\"$(cat /home/agente/.crewdeck-cuenta/token") && !d.contains("OAUTH"));
+        let l = credenciales_claude("claude-local");
+        assert!(l.contains("ANTHROPIC_BASE_URL=\"$(cat /home/agente/.crewdeck-cuenta/base") && l.contains("ANTHROPIC_AUTH_TOKEN=ollama ") && l.contains("CLAUDE_CODE_AUTO_COMPACT_WINDOW=57344"));
+        assert!(credenciales_claude("claude").starts_with("CLAUDE_CODE_OAUTH_TOKEN="));
+        assert_eq!(args_eleccion("deepseek", "deepseek-v4-pro", "max"), " --model deepseek-v4-pro --effort max");
+        assert!(guion_terminal("deepseek", "", "", "", 0).unwrap().contains("export ANTHROPIC_BASE_URL=https://api.deepseek.com/anthropic"));
+        assert!(es_claude("claude-local") && es_claude("deepseek") && !es_claude("opencode") && de("deepseek").is_none());
+    }
+
+    #[test]
+    fn turno_de_muse() {
+        // Registros reales de `muse exec --json --provider echo` (1.5.5), recortados; la herramienta, con la forma probable.
+        let ses = json!({"kind":"session","id":"01a2d57c-75e6-7f60-90da-3d323e019313"});
+        let (l, pasos) = leer_todo("muse", &[
+            json!({"schema_version":1,"stream":ses,"record_type":"event","payload_type":"run.lifecycle.started","payload":{"kind":"run_started","prompt":"Hola"}}),
+            json!({"stream":ses,"payload_type":"tool.execution.started","payload":{"tool":"shell","arguments":{"command":"ls -la"}}}),
+            json!({"stream":ses,"payload_type":"run.output.delta","payload":{"kind":"run_output_delta","text":"echo: "}}),
+            json!({"stream":ses,"payload_type":"run.output.delta","payload":{"kind":"run_output_delta","text":"Hola"}}),
+            json!({"stream":{"kind":"exec.usage","id":"x"},"payload_type":"run.usage","payload":{"kind":"run_usage","models":[{"model":"muse-spark-1.2","input_tokens":100,"cached_tokens":0,"output_tokens":20,"reasoning_tokens":5,"calls":1}]}}),
+            json!({"stream":ses,"payload_type":"run.terminal.completed","payload":{"kind":"run_terminal","terminal":"completed","text":"echo: Hola","reason":null}}),
+        ]);
+        assert_eq!(pasos, vec!["Shell: ls -la"]);
+        assert_eq!((l.texto.as_str(), l.sesion.as_deref(), l.tokens, l.terminado, l.error.is_none()), ("echo: Hola", Some("01a2d57c-75e6-7f60-90da-3d323e019313"), 125, true, true));
+        let (l, _) = leer_todo("muse", &[json!({"stream":ses,"payload_type":"run.terminal.cancelled","payload":{"terminal":"cancelled","text":"","reason":"step cap reached"}})]);
+        assert_eq!(l.error.as_deref(), Some("step cap reached"));
+        let g = guion_con("muse", Some("01a2d57c-75e6-7f60-90da-3d323e019313"), "muse-spark-1.2", "ultra", "", 0).unwrap();
+        assert!(g.contains("exec muse exec --model muse-spark-1.2 --reasoning-effort ultra --json --yolo --contributor-mode off"), "{g}");
+        assert!(g.contains("--session-id 01a2d57c-75e6-7f60-90da-3d323e019313 \"$1\"") && g.contains("export META_API_KEY=") && !g.contains('\n'));
+        assert!(!guion("muse", Some("x; reboot")).unwrap().contains("--session-id"));
+        assert!(guion_terminal("muse", "", "", "", 0).unwrap().contains("exec muse --yolo --contributor-mode off"));
+        assert!(clave_valida("muse", "LLM|0123456789abcdef|xyz-0123") && !clave_valida("muse", "abc$(reboot)0123456789abcdef") && !clave_valida("muse", "corta"));
+        let pantalla = "Open this page to sign in:\n  https://auth.meta.com/oauth/device/?code=ABCD-EF12\nconfirm this code matches:\n  ABCD-EF12\n\nWaiting for approval…";
+        assert_eq!(enlace_de("muse", pantalla).as_deref(), Some("https://auth.meta.com/oauth/device/?code=ABCD-EF12"));
+        assert_eq!(codigo_dispositivo(pantalla).as_deref(), Some("ABCD-EF12"));
+        assert!(fallo_cuenta("muse: sign-in failed (HTTP 400)"));
+        assert_eq!(orden_cuenta("muse"), Some(vec!["muse", "login"]));
     }
 
     #[test]
@@ -854,6 +1050,7 @@ mod pruebas {
         let g = guion("opencode", Some("ses_3f9a1b2c")).unwrap();
         assert!(g.contains("-s ses_3f9a1b2c") && g.contains("--format json --auto -m \"$M\"") && g.ends_with("\"$1\"") && !g.contains('\n'));
         assert!(g.contains("anthropic) export ANTHROPIC_API_KEY=") && g.contains("openrouter) export OPENROUTER_API_KEY="));
+        assert!(g.contains("deepseek) export DEEPSEEK_API_KEY=") && guion("opencode", None).unwrap().contains("deepseek) export DEEPSEEK_API_KEY="));
         assert!(!guion("opencode", Some("ses_1 ; reboot")).unwrap().contains("-s "));
         let mut l = Lectura::default();
         let ev = [
@@ -872,6 +1069,15 @@ mod pruebas {
         assert!(clave_de_proveedor("anthropic", "sk-ant-api03-0123456789abcdef") && !clave_de_proveedor("openai", "sk-ant-api03-0123456789abcdef"));
         assert!(clave_de_proveedor("openrouter", "sk-or-v1-0123456789abcdef") && !clave_de_proveedor("openai", "sk-or-v1-0123456789abcdef"));
         assert!(clave_de_proveedor("google", "AIzaSyA0123456789abcdefghij") && !clave_de_proveedor("ollama", "sk-0123456789abcdefghijkl"));
+        assert!(clave_de_proveedor("deepseek", "sk-prueba-no-es-una-clave-real") && !clave_de_proveedor("deepseek", "AIzaSyA0123456789abcdefghij"));
+        assert_eq!(modelo_completo("deepseek", "deepseek-flash"), "deepseek/deepseek-flash");
+        assert!(clave_de_proveedor("meta", "LLM|1234567890abcdef|XyZ-0123456789") && !clave_de_proveedor("meta", "corta") && !clave_de_proveedor("meta", "abc$(reboot)0123456789abcdef"));
+        assert!(g.contains("meta) export META_API_KEY="));
+        assert_eq!(modelo_completo("meta", "muse-spark-1.1"), "meta/muse-spark-1.1");
+        let v: serde_json::Value = serde_json::from_str(&opencode_meta("meta/muse-spark-1.1")).unwrap();
+        assert_eq!(v["provider"]["meta"]["options"]["baseURL"], BASE_META);
+        assert_eq!(v["provider"]["meta"]["options"]["apiKey"], "{env:META_API_KEY}");
+        assert_eq!(v["provider"]["meta"]["models"]["muse-spark-1.1"]["name"], "muse-spark-1.1");
         assert_eq!(modelo_completo("anthropic", "claude-sonnet-5-5"), "anthropic/claude-sonnet-5-5");
         assert_eq!(modelo_completo("anthropic", "anthropic/claude-sonnet-5-5"), "anthropic/claude-sonnet-5-5");
         assert_eq!(modelo_completo("openrouter", "anthropic/claude-sonnet-5-5"), "openrouter/anthropic/claude-sonnet-5-5");

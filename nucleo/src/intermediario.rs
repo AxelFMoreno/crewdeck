@@ -68,6 +68,9 @@ const MAX_ENTRADAS_USUARIO: usize = 20;
 /// huella → sesión. Entradas: huella → entrada de un solo uso.
 static SESIONES: Mutex<Option<HashMap<String, Sesion>>> = Mutex::new(None);
 static ENTRADAS: Mutex<Option<HashMap<String, Entrada>>> = Mutex::new(None);
+/// Entradas que sí llegaron a Crewdeck (huella → usuario, hasta cuándo se recuerda). Por el dominio de «Mis apps», si
+/// Cloudflare Access corta el paso dentro de la ventana, la entrada nunca llega: así el panel lo sabe y lo explica.
+static USADAS: Mutex<Option<HashMap<String, (i64, Instant)>>> = Mutex::new(None);
 /// App → (su puerto, la tarea que escucha).
 static ESCUCHAS: Mutex<Option<HashMap<i64, (u16, tokio::task::AbortHandle)>>> = Mutex::new(None);
 /// Una sola asignación de puerto a la vez (dos «abrir» a la vez creaban dos escuchas y una quedaba huérfana).
@@ -130,7 +133,31 @@ pub async fn abrir(State(e): State<Estado>, h: HeaderMap, Path(id): Path<i64>) -
         recortar(m, u.id, MAX_ENTRADAS_USUARIO, |x| x.usuario, |x| x.hasta);
         m.insert(huella(&c), Entrada { usuario: u.id, acceso: id, hasta: Instant::now() + ENTRADA, propio: !por_dominio, panel });
     }
-    Ok(Json(json!({ "url": format!("{base}/_crewdeck/entrar?c={c}"), "aislada": !por_dominio, "heredado": heredado })))
+    Ok(Json(json!({ "url": format!("{base}/_crewdeck/entrar?c={c}"), "aislada": !por_dominio, "heredado": heredado, "entrada": huella(&c) })))
+}
+
+/// `GET /api/accesos/entrada/{h}`: ¿llegó ya a Crewdeck la entrada `h` (de este usuario)?
+pub async fn entrada(State(e): State<Estado>, h: HeaderMap, Path(x): Path<String>) -> R<Json<Value>> {
+    let u = usuario_actual(&e, &h)?;
+    let usada = USADAS.lock().unwrap_or_else(|x| x.into_inner()).as_mut().is_some_and(|m| {
+        m.retain(|_, (_, hasta)| *hasta > Instant::now());
+        m.get(&x).is_some_and(|(de, _)| *de == u.id)
+    });
+    let pendiente = !usada && ENTRADAS.lock().unwrap_or_else(|x| x.into_inner()).as_ref().is_some_and(|m| m.get(&x).is_some_and(|y| y.usuario == u.id && y.hasta > Instant::now()));
+    Ok(Json(json!({ "usada": usada, "pendiente": pendiente })))
+}
+
+/// `/_crewdeck/volver?a=<id>` en el puerto compartido: tras pasar Cloudflare Access a pantalla completa, de vuelta a la
+/// app en el panel. El destino es siempre el dominio del panel (no sirve para redirigir a otro sitio).
+fn volver(e: &Estado, ruta: &str) -> Option<String> {
+    volver_a(e.0.datos.ajuste("tunel_dominio"), ruta)
+}
+
+fn volver_a(panel: Option<String>, ruta: &str) -> Option<String> {
+    let id = ruta.strip_prefix("/_crewdeck/volver?a=")?;
+    let id = id.split('&').next().filter(|x| !x.is_empty() && x.len() <= 12 && x.chars().all(|c| c.is_ascii_digit()))?;
+    let panel = panel.filter(|d| crate::tunel::dominio_valido(d))?;
+    Some(format!("https://{panel}/#/app/{id}"))
 }
 
 /// Deja sitio para una más de este usuario: si ya tiene `max`, fuera las que caducan antes.
@@ -740,6 +767,13 @@ async fn atender<S: AsyncRead + AsyncWrite + Unpin>(e: Estado, mut s: S, _desde:
         Some(id) => format!("{COOKIE_UNA}{id}"),
         None => COOKIE.to_string(),
     };
+    if app.is_none() && p.ruta.starts_with("/_crewdeck/volver") {
+        match volver(&e, &p.ruta) {
+            Some(d) => responder(&mut s, "303 See Other", &[("Location", d)], "").await,
+            None => responder(&mut s, "404 Not Found", &[], &pagina("No existe", "Vuelve a abrir la app desde el menú de Crewdeck.")).await,
+        }
+        return;
+    }
     // Entrada desde el panel (solo vale en el puerto para el que se pidió).
     if let Some(q) = p.ruta.strip_prefix("/_crewdeck/entrar?c=") {
         let c = q.split('&').next().unwrap_or("");
@@ -753,6 +787,12 @@ async fn atender<S: AsyncRead + AsyncWrite + Unpin>(e: Estado, mut s: S, _desde:
             responder(&mut s, "403 Forbidden", &[], &pagina("Entrada caducada", "Vuelve a abrir la app desde el menú de Crewdeck.")).await;
             return;
         };
+        {
+            let mut g = USADAS.lock().unwrap_or_else(|x| x.into_inner());
+            let m = g.get_or_insert_with(HashMap::new);
+            m.retain(|_, (_, hasta)| *hasta > Instant::now());
+            m.insert(huella(c), (usuario, Instant::now() + ENTRADA));
+        }
         let t = aleatorio();
         {
             let mut g = SESIONES.lock().unwrap_or_else(|x| x.into_inner());
@@ -1016,6 +1056,18 @@ pub async fn mismo_origen(req: axum::extract::Request, next: axum::middleware::N
 
 #[cfg(test)]
 mod pruebas {
+    #[test]
+    fn volver_solo_al_panel() {
+        let p = || Some("crewdeck.casa.com".to_string());
+        assert_eq!(super::volver_a(p(), "/_crewdeck/volver?a=7").as_deref(), Some("https://crewdeck.casa.com/#/app/7"));
+        assert_eq!(super::volver_a(p(), "/_crewdeck/volver?a=7&x=1").as_deref(), Some("https://crewdeck.casa.com/#/app/7"));
+        for mala in ["/_crewdeck/volver?a=", "/_crewdeck/volver?a=//otro.com", "/_crewdeck/volver?a=7%2F..", "/_crewdeck/volver"] {
+            assert_eq!(super::volver_a(p(), mala), None, "{mala}");
+        }
+        assert_eq!(super::volver_a(None, "/_crewdeck/volver?a=7"), None);
+        assert_eq!(super::volver_a(Some("otro.com/x".into()), "/_crewdeck/volver?a=7"), None);
+    }
+
 
     #[test]
     fn ipv6_por_64() {

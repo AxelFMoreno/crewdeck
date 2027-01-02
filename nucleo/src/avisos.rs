@@ -101,31 +101,40 @@ pub async fn eventos(State(e): State<Estado>, h: HeaderMap) -> R<Response> {
     Ok(Sse::new(flujo(&e, u)).keep_alive(KeepAlive::default()).into_response())
 }
 
+/// Lo que le llega a `u` de un aviso de la sala `sala` (None: no le toca). Lo usan el canal de la web y Web Push.
+pub(crate) fn para(e: &Estado, u: &crate::datos::Usuario, sala: i64, mut datos: Value) -> Option<Value> {
+    // Las preferencias se leen en cada aviso: si las cambia, vale al momento.
+    let p = preferencias(e, u.id);
+    let tipo = datos["tipo"].as_str().unwrap_or("").to_string();
+    // Seguridad (modo blindado, TPM): a todos los administradores, siempre (el aviso rojo de la web y el teléfono).
+    if tipo == "seguridad" {
+        return (u.rol == "administrador").then_some(datos);
+    }
+    if !p["activo"].as_bool().unwrap_or(false) || !p["tipos"].as_array().is_some_and(|t| t.iter().any(|x| x == &json!(tipo))) || !ve_sala(e, u, sala) {
+        return None;
+    }
+    // Las aprobaciones solo las resuelve un administrador.
+    if tipo == "aprobacion" && u.rol != "administrador" {
+        datos["aprobacion"] = Value::Null;
+    }
+    datos["sala_nombre"] = json!(e.0.datos.c().query_row("SELECT nombre FROM salas WHERE id=?1", [sala], |r| r.get::<_, String>(0)).unwrap_or_default());
+    Some(datos)
+}
+
+/// Receptor del canal de avisos (Web Push).
+pub(crate) fn suscribir() -> broadcast::Receiver<(i64, Value)> {
+    canal().subscribe()
+}
+
 /// Avisos de un usuario como eventos «aviso» (los usan /api/avisos/eventos y el canal único /api/eventos).
 pub(crate) fn flujo(e: &Estado, u: crate::datos::Usuario) -> impl tokio_stream::Stream<Item = Result<Event, std::convert::Infallible>> + Send + 'static {
     use tokio_stream::StreamExt;
     let rx = canal().subscribe();
     let e2 = e.clone();
-    let flujo = tokio_stream::wrappers::BroadcastStream::new(rx).filter_map(move |x| {
-        let (sala, mut datos) = x.ok()?;
-        // Las preferencias se leen en cada aviso: si las cambia, vale al momento.
-        let p = preferencias(&e2, u.id);
-        let tipo = datos["tipo"].as_str().unwrap_or("").to_string();
-        // Seguridad (modo blindado, TPM): a todos los administradores, siempre (el aviso rojo de la web y el teléfono).
-        if tipo == "seguridad" {
-            return (u.rol == "administrador").then(|| Ok::<Event, std::convert::Infallible>(Event::default().event("aviso").data(datos.to_string())));
-        }
-        if !p["activo"].as_bool().unwrap_or(false) || !p["tipos"].as_array().is_some_and(|t| t.iter().any(|x| x == &json!(tipo))) || !ve_sala(&e2, &u, sala) {
-            return None;
-        }
-        // Las aprobaciones solo las resuelve un administrador.
-        if tipo == "aprobacion" && u.rol != "administrador" {
-            datos["aprobacion"] = Value::Null;
-        }
-        datos["sala_nombre"] = json!(e2.0.datos.c().query_row("SELECT nombre FROM salas WHERE id=?1", [sala], |r| r.get::<_, String>(0)).unwrap_or_default());
-        Some(Ok::<Event, std::convert::Infallible>(Event::default().event("aviso").data(datos.to_string())))
-    });
-    flujo
+    tokio_stream::wrappers::BroadcastStream::new(rx).filter_map(move |x| {
+        let (sala, datos) = x.ok()?;
+        para(&e2, &u, sala, datos).map(|d| Ok::<Event, std::convert::Infallible>(Event::default().event("aviso").data(d.to_string())))
+    })
 }
 
 // ---------- Aviso entre agentes por el límite de uso ----------

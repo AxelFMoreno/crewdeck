@@ -377,7 +377,7 @@ async function aparte() {
     ok(/Sin vincular/.test(tarjeta('Claude A').textContent) && enT('Claude A', '[data-acc=vincular]'), 'Claude A: «Sin vincular» y botón para vincular');
     ok(/hace 3 horas/.test(tarjeta('Eco 1').textContent) && !enT('Eco 1', '[data-acc=vincular]'), 'Eco 1: última respuesta «hace…» y sin botón de vincular');
     clic(w, '#ag-nuevo');
-    await hasta(() => d().querySelectorAll('#ag-tipo option').length === 6, 'el formulario carga los seis tipos');
+    await hasta(() => d().querySelectorAll('#ag-tipo option').length === 9, 'el formulario carga los nueve tipos');
     escribir(w, '#ag-form [name=nombre]', 'Mal/nombre'); clic(w, '#ag-form button[type=submit]');
     ok(/1 a 32 caracteres/.test(texto(w, '#ag-form .error')), 'nombre con «/»: error sin llamar a la API');
     escribir(w, '#ag-form [name=nombre]', 'Eco 1'); d().querySelector('#ag-tipo').value = 'eco'; clic(w, '#ag-form button[type=submit]');
@@ -953,12 +953,20 @@ async function aparte() {
     clic(w, '#f-rs-git button[type=submit]');
     await hasta(() => texto(w, '#f-rs-git .error').length > 5 && !d().querySelector('#f-rs-git button[type=submit]').disabled, 'git: token malo, error de la API', 6000);
     escribir(w, '#f-rs-git [name=token]', 'bueno-1234');
+    // Segunda copia (2027-01-01): el Forgejo de este Crewdeck con un botón; sin token no se guarda.
+    escribir(w, '#f-rs-git [name=url2]', 'https://github.com/lucas/respaldo');
+    clic(w, '#f-rs-git button[type=submit]');
+    await hasta(() => /token de la segunda/.test(texto(w, '#f-rs-git .error')), 'git: la segunda copia pide su token');
+    clic(w, '#f-rs-git [data-rs="forgejo"][data-cual="2"]');
+    await hasta(() => /crewdeck-respaldo/.test(d().querySelector('#f-rs-git [name=url2]').value), 'git: «Usar el Forgejo de este Crewdeck» rellena la segunda copia');
     clic(w, '#f-rs-git button[type=submit]');
     await hasta(() => d().querySelector('#rs-git [data-rs="ahora"]'), 'git: destino guardado', 6000);
+    ok(/crewdeck-respaldo/.test(texto(w, '#rs-git dl')), 'git: el resumen muestra la segunda copia');
     ok(/Cada 6 horas/.test(texto(w, '#rs-git-chip')) && /forgejo\.ejemplo/.test(texto(w, '#rs-git dl')), 'git: muestra destino y frecuencia');
     ok(!/bueno-1234/.test(d().body.innerHTML), 'git: el token no aparece en la página');
     clic(w, '#rs-git [data-rs="ahora"]');
     await hasta(() => /Subido \(commit/.test(texto(w, '#rs-git-ult')), 'git: «Respaldar ahora» sube un commit', 6000);
+    ok(/Segunda copia al día/.test(texto(w, '#rs-git-ult')), 'git: también sube a la segunda copia');
     ok(d().querySelectorAll('#rs-git-ult .rs-avisos li').length >= 1, 'git: avisos del último resultado');
     clic(w, '#rs-git [data-rs="ahora"]');
     await hasta(() => /Sin cambios/.test(texto(w, '#rs-git-ult')), 'git: la segunda vez, sin cambios', 6000);
@@ -1227,10 +1235,24 @@ async function aparte() {
     ok(arMenu() && d().querySelector('#ar [data-ar=orden]').getAttribute('aria-expanded') === 'true' && arMenu().querySelectorAll('[role=menuitemradio]').length === 3, 'Archivos: menú de ordenar');
     clic(w, '#ar [data-ar-orden=tam]');
     ok(!arMenu() && arNombres().indexOf('respaldo-2026-12.zip') === 5, 'Archivos: ordenar por tamaño (mayor primero, carpetas arriba)');
+    // Ocultos: el núcleo no los lista sin permiso; «Mostrar ocultos…» pide modo y contraseña (10 min); .env nunca.
     clic(w, '#ar [data-ar=orden]'); clic(w, '#ar [data-ar-orden=ocultos]');
-    ok(arItem('.env') && arItem('.oculto'), 'Archivos: «Mostrar ocultos»');
+    const ocF = () => d().querySelector('.ar-oc-form');
+    await hasta(() => ocF(), 'Archivos ocultos: abre la ventana con los dos modos');
+    ok(ocF().elements.modo.value === 'lectura' && ocF().querySelector('[data-oc=conf]').hidden, 'Archivos ocultos: «Solo verlos» por defecto, sin pedir el nombre');
+    ocF().querySelector('input[value=escritura]').click();
+    ok(!ocF().querySelector('[data-oc=conf]').hidden && /Fotos|datos/.test(texto(w, '.ar-oc-form [data-oc=conf]')), 'Archivos ocultos: «ver y cambiar» pide escribir el nombre de la carpeta');
+    ocF().elements.confirmacion.value = 'otra'; ocF().dispatchEvent(new w.Event('submit', { bubbles: true, cancelable: true }));
+    await hasta(() => /tal cual/.test(texto(w, '.ar-oc-form .error')), 'Archivos ocultos: nombre mal escrito, no sigue');
+    ocF().querySelector('input[value=lectura]').click(); ocF().dispatchEvent(new w.Event('submit', { bubbles: true, cancelable: true }));
+    await hasta(() => d().querySelector('.id-capa [name=mi_contrasena]'), 'Archivos ocultos: después pide la contraseña');
+    d().querySelector('.id-capa [name=mi_contrasena]').value = 'prueba1234'; d().querySelector('.id-capa form').dispatchEvent(new w.Event('submit', { bubbles: true, cancelable: true }));
+    await hasta(() => arItem('.oculto') && !ocF(), 'Archivos ocultos: con la contraseña se ven');
+    ok(!arItem('.env'), 'Archivos ocultos: .env no sale nunca');
+    ok(/solo lectura/.test(texto(w, '.ar-oc-nota')) && /Se vuelven a esconder/.test(texto(w, '.ar-oc-nota')), 'Archivos ocultos: aviso con la hora a la que se esconden');
     clic(w, '#ar [data-ar=orden]'); clic(w, '#ar [data-ar-orden=nombre]');
-    clic(w, '#ar [data-ar=orden]'); clic(w, '#ar [data-ar-orden=ocultos]');
+    clic(w, '.ar-oc-nota [data-ar=ocultos-fuera]');
+    await hasta(() => !arItem('.oculto') && !d().querySelector('.ar-oc-nota'), 'Archivos ocultos: «Esconder ya»');
     ok(!arItem('.env') && arNombres()[5] === 'a-etc', 'Archivos: vuelve a nombre y oculta los ocultos');
     // Buscar y vista lista
     escribir(w, '#ar-filtro', 'presu');
@@ -1246,6 +1268,10 @@ async function aparte() {
     arItem('Fotos').querySelector('.ar-abrir').click();
     await hasta(() => arItem('bosque.png') && arItem('Viaje'), 'Archivos: abrir una carpeta');
     ok(/datos›Fotos/.test(texto(w, '#ar .ruta-pill').replace(/\s/g, '')) && d().querySelector('#ar .ruta-pill [aria-current=location]').textContent.trim() === 'Fotos', 'Archivos: la ruta en pastillas');
+    // Miniaturas (2027-01-01): las fotos llevan su imagen pequeña del núcleo, con el icono debajo por si falla.
+    { const im = arItem('bosque.png').querySelector('.mini.con-foto img');
+      ok(im && /\/api\/archivos\/miniatura\?/.test(im.getAttribute('src')) && /ruta=%2FFotos%2Fbosque\.png/.test(im.getAttribute('src')) && arItem('bosque.png').querySelector('.mini svg'), 'Archivos: miniatura de la foto (icono debajo)');
+      ok(!arItem('Viaje').querySelector('.mini img'), 'Archivos: las carpetas no piden miniatura'); }
     arItem('Viaje').querySelector('.ar-abrir').click();
     await hasta(() => arItem('playa.png'), 'Archivos: subcarpeta');
     clic(w, '#ar .ruta-pill [data-ar-ir="/Fotos"]');
@@ -1378,6 +1404,18 @@ async function aparte() {
     console.log('Carpetas y SMB (S4c)');
     const SMc = (n) => [...d().querySelectorAll('#sm .sm-c')].find((x) => x.querySelector('h4').textContent === n);
     const smDlg = () => d().querySelector('#sm .sm-capa');
+    // «Compartir en la red…» desde Archivos (2027-01-01): abre Carpetas y SMB con la carpeta ya elegida
+    w.location.hash = '#/archivos';
+    await hasta(() => d().querySelector('[data-ar-fuente="disco:datos"]'), 'Archivos: vuelve para compartir', 6000);
+    clic(w, '[data-ar-fuente="disco:datos"]');
+    await hasta(() => d().querySelector('[data-ar-fuente="disco:datos"][aria-current=true]') && arItem('Documentos'), 'Archivos: disco datos', 6000);
+    { const nom = 'Documentos', cu = arItem(nom);
+      cu.querySelector('.ar-abrir').dispatchEvent(new w.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 50, clientY: 60 }));
+      ok(d().querySelector('#ar .menu-ctx [data-ar-acc=compartir-red]'), 'Archivos: «Compartir en la red…» en el menú de una carpeta');
+      clic(w, '#ar .menu-ctx [data-ar-acc=compartir-red]');
+      await hasta(() => smDlg() && smDlg().querySelector('[name=nombre]') && smDlg().querySelector('[name=nombre]').value, 'Archivos → SMB: abre el diálogo', 6000);
+      ok(smDlg().querySelector('[name=nombre]').value === nom.replace(/[^A-Za-z0-9_-]+/g, '-') && smDlg().querySelector('.ar-mv-ruta [aria-current]').textContent.trim() === nom, 'Archivos → SMB: la carpeta ya elegida y el nombre sugerido');
+      smDlg().querySelector('[data-ar-dlg=cerrar]').click(); }
     preguntas = []; respConfirm = true;
     w.location.hash = '#/compartir';
     await hasta(() => SMc('Respaldos'), 'SMB: abre «Carpetas y SMB» con la carpeta compartida', 6000);

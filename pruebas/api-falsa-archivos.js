@@ -157,16 +157,28 @@ module.exports = function crearArchivos({ json, error }) {
     return { f, p, nodo: n };
   }
 
+  // Permiso de ocultos (núcleo: ocultos.rs), uno para toda la API falsa.
+  const OC = { activo: false, hasta: 0, escritura: null };
+  const ocEstado = () => (OC.activo && OC.hasta > Date.now() ? { activo: true, quedan: Math.round((OC.hasta - Date.now()) / 1000), escritura: OC.escritura } : { activo: false, quedan: 0, escritura: null });
+
   function elemento(nombre, n) {
     return { nombre, tipo: n.tipo, enlace: n.enlace || null, tam: tamDe(n), modificado: n.modificado,
       mime: n.tipo === 'archivo' ? mimeDe(nombre) : null, oculto: nombre.startsWith('.'), sensible: n.tipo === 'archivo' && esSensible(nombre) };
   }
 
   function lista(f, p, n) {
-    const els = [...n.hijos].filter(([k]) => !(p.length === 0 && k === PAPELERA)).map(([k, v]) => elemento(k, v));
+    // Como el núcleo: sin permiso los ocultos no se listan (solo se cuentan); .env y .ssh, nunca.
+    const ver = OC.activo && YO && YO.rol === 'administrador';
+    let sinVer = 0;
+    const els = [...n.hijos].filter(([k]) => !(p.length === 0 && k === PAPELERA)).filter(([k]) => {
+      if (!k.startsWith('.')) return true;
+      if (/^\.env/i.test(k) || ['.ssh', '.gnupg'].includes(k)) return false;
+      if (!ver) { sinVer++; return false; }
+      return true;
+    }).map(([k, v]) => elemento(k, v));
     const orden = (e) => (e.tipo === 'carpeta' ? 0 : 1);
     els.sort((a, b) => orden(a) - orden(b) || a.nombre.localeCompare(b.nombre, 'es'));
-    return { fuente: f.id, ruta: unir(p), escritura: f.escritura, cortada: els.length > LIMITE, elementos: els.slice(0, LIMITE) };
+    return { fuente: f.id, ruta: unir(p), escritura: f.escritura, cortada: els.length > LIMITE, elementos: els.slice(0, LIMITE), ocultos_sin_ver: sinVer, ver_ocultos: ver };
   }
 
   const VER = /^(image\/(?!svg)|video\/|audio\/|application\/pdf$|text\/|application\/json$)/;
@@ -190,6 +202,24 @@ module.exports = function crearArchivos({ json, error }) {
 
     if (ruta_m === 'GET /api/archivos/fuentes') return json(res, 200, { fuentes: [personalDe(yo), ...(yo.rol === 'administrador' ? FUENTES : [])].map(vistaFuente) }), true;
 
+    if (ruta_m === 'GET /api/archivos/ocultos') return json(res, 200, ocEstado()), true;
+    if (ruta_m === 'POST /api/archivos/ocultos') {
+      if (yo.rol !== 'administrador') return error(res, 403, 'Solo los administradores pueden ver archivos ocultos'), true;
+      let escritura = null;
+      if (cuerpo.modo === 'escritura') {
+        const r = resolver(res, cuerpo.fuente, cuerpo.ruta || '/', { escribir: true });
+        if (!r) return true;
+        const n = r.p.length ? r.p[r.p.length - 1] : r.f.nombre;
+        if ((cuerpo.confirmacion || '').trim() !== n) return error(res, 400, `Para confirmar escribe el nombre de la carpeta tal cual: «${n}»`), true;
+        escritura = { fuente: r.f.id, ruta: unir(r.p) };
+      } else if (cuerpo.modo !== 'lectura') return error(res, 400, 'Modo no válido'), true;
+      if (!cuerpo.mi_contrasena) return error(res, 403, 'Para esto vuelve a escribir tu contraseña de Crewdeck', { pide: 'contrasena' }), true;
+      if (cuerpo.mi_contrasena !== 'prueba1234') return error(res, 403, 'Esa no es tu contraseña', { pide: 'contrasena' }), true;
+      Object.assign(OC, { activo: true, hasta: Date.now() + 600000, escritura });
+      return json(res, 200, ocEstado()), true;
+    }
+    if (ruta_m === 'DELETE /api/archivos/ocultos') { OC.activo = false; OC.escritura = null; return json(res, 200, ocEstado()), true; }
+
     if (ruta_m === 'GET /api/archivos/lista') {
       const r = resolver(res, q.get('fuente'), q.get('ruta') || '/');
       if (!r) return true;
@@ -206,6 +236,15 @@ module.exports = function crearArchivos({ json, error }) {
       return json(res, 200, { formato: 'zip', entradas, total: entradas.length, cortado: false, tam_total: entradas.reduce((t, x) => t + (x.tam || 0), 0) }), true;
     }
 
+    // Miniatura: como el núcleo, solo fotos; aquí se sirve la imagen tal cual (el navegador la reduce).
+    if (ruta_m === 'GET /api/archivos/miniatura') {
+      const r = resolver(res, q.get('fuente'), q.get('ruta'));
+      if (!r) return true;
+      const nombre = r.p[r.p.length - 1] || '';
+      if (r.nodo.tipo !== 'archivo' || !/\.(jpe?g|png|webp|gif|bmp)$/i.test(nombre)) return error(res, 400, 'Ese tipo de archivo no tiene miniatura'), true;
+      res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'private, max-age=604800', 'Content-Length': r.nodo.datos.length });
+      return res.end(r.nodo.datos), true;
+    }
     if (ruta_m === 'GET /api/archivos/descargar') {
       const r = resolver(res, q.get('fuente'), q.get('ruta'));
       if (!r) return true;

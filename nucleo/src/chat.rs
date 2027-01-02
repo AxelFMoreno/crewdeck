@@ -499,7 +499,7 @@ async fn turno(e: &Estado, sala: i64, agente: i64) {
         marcar_visto();
         sistema(e, sala, &format!("{} no tiene su cuenta vinculada.", a.nombre));
         return;
-    } else if a.tipo == "opencode" {
+    } else if a.tipo == "opencode" || a.tipo == "claude-local" {
         // OpenCode con la IA local (63): como un agente de IA local, su Ollama tiene que responder.
         let aviso = |m: &str| {
             sistema(e, sala, m);

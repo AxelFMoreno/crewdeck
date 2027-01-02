@@ -56,7 +56,16 @@ fn chat(politica: String) -> Response {
         .into_response()
 }
 
-pub async fn servir(uri: Uri, h: HeaderMap, dominio_apps: Option<String>) -> Response {
+/// Panel instalable (PWA): su manifest, el icono de iPhone y el color de la barra. Solo por el dominio del panel.
+fn pagina_pwa(index: &str) -> String {
+    index.replacen(
+        "<title>Crewdeck</title>",
+        "<title>Crewdeck</title>\n<link rel=\"manifest\" href=\"/crewdeck.webmanifest\" crossorigin=\"use-credentials\">\n<meta name=\"theme-color\" content=\"#262624\">\n<meta name=\"apple-mobile-web-app-title\" content=\"Crewdeck\">\n<meta name=\"apple-mobile-web-app-status-bar-style\" content=\"black-translucent\">\n<link rel=\"icon\" href=\"/iconos/crewdeck.svg\" type=\"image/svg+xml\">\n<link rel=\"apple-touch-icon\" href=\"/iconos/crewdeck-180.png\">",
+        1,
+    )
+}
+
+pub async fn servir(uri: Uri, h: HeaderMap, dominio_apps: Option<String>, pwa: bool) -> Response {
     let politica = csp(&h, dominio_apps.as_deref());
     let ruta = uri.path().trim_start_matches('/');
     if ruta.starts_with("api/") {
@@ -83,7 +92,7 @@ pub async fn servir(uri: Uri, h: HeaderMap, dominio_apps: Option<String>) -> Res
                     (header::X_FRAME_OPTIONS, "DENY".to_string()),
                     (header::REFERRER_POLICY, "same-origin".to_string()),
                 ],
-                a.data.into_owned(),
+                if pwa && tipo.essence_str() == "text/html" { pagina_pwa(&String::from_utf8_lossy(&a.data)).into_bytes() } else { a.data.into_owned() },
             )
                 .into_response();
             if tipo.essence_str() == "text/html" {
@@ -108,6 +117,20 @@ mod pruebas {
         for f in ["chat.webmanifest", "chat-sw.js", "iconos/chat.svg", "iconos/chat-192.png", "iconos/chat-512.png"] {
             assert!(super::Web::get(f).is_some(), "falta web/{f}");
         }
+    }
+
+    /// PWA del panel: manifest con credenciales (Cloudflare Access), icono de iPhone; y los archivos existen.
+    #[test]
+    fn pagina_del_panel_instalable() {
+        let i = super::Web::get("index.html").expect("index.html");
+        let c = super::pagina_pwa(&String::from_utf8_lossy(&i.data));
+        assert!(c.contains("<link rel=\"manifest\" href=\"/crewdeck.webmanifest\" crossorigin=\"use-credentials\">") && c.contains("apple-touch-icon"));
+        assert_eq!(c.matches("rel=\"manifest\"").count(), 1);
+        for f in ["crewdeck.webmanifest", "sw.js", "iconos/crewdeck.svg", "iconos/crewdeck-180.png", "iconos/crewdeck-192.png", "iconos/crewdeck-512.png", "iconos/crewdeck-maskable.png"] {
+            assert!(super::Web::get(f).is_some(), "falta web/{f}");
+        }
+        let m: serde_json::Value = serde_json::from_slice(&super::Web::get("crewdeck.webmanifest").unwrap().data).unwrap();
+        assert_eq!((m["start_url"].as_str(), m["scope"].as_str(), m["display"].as_str()), (Some("/"), Some("/"), Some("standalone")));
     }
 
     #[test]

@@ -194,7 +194,8 @@ const err = (w, z = '.bk-asis') => { const e = w.document.querySelector(z + ' .e
     console.log('Asistente: crear');
     await ir(w, 'respaldos/nueva');
     await hasta(() => d.querySelector('.bk-asis'), 'asistente');
-    ok(pasoVisible(w) === 0 && d.querySelectorAll('[name=origen]').length === 8, 'todos los orígenes posibles');
+    ok(pasoVisible(w) === 0 && d.querySelectorAll('[name=origen]').length === 9, 'todos los orígenes posibles');
+    ok(d.querySelector('[name=origen][data-tipo=forgejo]') && /Forgejo de Crewdeck/.test(d.querySelector('[name=origen][data-tipo=forgejo]').closest('label').textContent), 'Forgejo de Crewdeck como origen');
     sig(w); ok(/al menos una/.test(err(w)), 'hay que elegir algo');
     marcar(w, '[name=origen][data-tipo=crewdeck]'); marcar(w, '[name=origen][data-tipo=volumen]');
     sig(w); ok(pasoVisible(w) === 1 && err(w) === '', 'paso 2');

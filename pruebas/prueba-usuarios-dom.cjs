@@ -76,7 +76,7 @@ const marcar = (w, sel) => { const e = w.document.querySelector(sel); e.checked 
     let m = await abrir('http://localhost:8796');
     await entrar(m, 'lucia');
     ok(JSON.stringify(rutasMenu(m)) === JSON.stringify(['chat', 'notas', 'inicio', 'archivos', 'ajustes']), 'menú del miembro: Chat, Notas, Inicio, Archivos y Ajustes (' + rutasMenu(m).join(',') + ')');
-    ok(JSON.stringify(rutasAbajo(m)) === JSON.stringify(['inicio', 'chat', 'archivos']), 'barra de abajo del miembro');
+    ok(JSON.stringify(rutasAbajo(m)) === JSON.stringify(['inicio', 'archivos']), 'barra de abajo del miembro (el chat va en su app y en «Más»)');
     ok(/Miembro/.test(texto(m, '#btn-yo')), 'el rol se lee «Miembro»');
     ok(!m.document.querySelector('a[href="#/tienda"]'), 'Inicio del miembro sin el bloque de apps');
     await ir(m, 'docker');
@@ -86,7 +86,7 @@ const marcar = (w, sel) => { const e = w.document.querySelector(sel); e.checked 
     ok(!m.document.querySelector('#aj-usuarios') && !m.document.querySelector('#aj-respaldo'), 'sin Usuarios ni Respaldo');
     clic(m, '#btn-mas');
     const mas = [...m.document.querySelectorAll('.flota-mas a')].map((a) => a.getAttribute('href'));
-    ok(JSON.stringify(mas) === JSON.stringify(['#/notas', '#/ajustes']), 'el menú «Más» solo trae lo suyo (' + mas.join(',') + ')');
+    ok(JSON.stringify(mas) === JSON.stringify(['#/chat', '#/notas', '#/ajustes']), 'el menú «Más» solo trae lo suyo (' + mas.join(',') + ')');
     clic(m, '#btn-mas');
 
     console.log('Salas del miembro (S4g)');

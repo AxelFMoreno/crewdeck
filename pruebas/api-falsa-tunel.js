@@ -4,6 +4,7 @@
              --tunel-abierto        encendido, sin dominio de apps y sin Access
              --tunel-sin-conexion   encendido, pero no conecta con Cloudflare
              --tunel-caido          el ayudante no está en marcha (503)
+             --tunel-pwa            los tres dominios (panel, chat y «Mis apps»); --pwa: PWA activada
    Un dominio con «abierto», «roto» o «mudo» da ese resultado al comprobar; los demás salen protegidos.
    Como en el núcleo, al cambiar o apagar el túnel se conservan los dominios y lo último que se comprobó. */
 'use strict';
@@ -24,6 +25,13 @@ module.exports = ({ json, error, opcion, puerto, instalado = () => {} }) => {
   if (opcion('tunel-abierto')) { encender('abierto.midominio.com', ''); comprobar(); }
   // --tunel-chat: solo el chat publicado (encargo 52).
   if (opcion('tunel-chat')) { encender('', '', true, 'chat.midominio.com'); comprobar(); }
+  // --tunel-pwa: los tres dominios (panel, chat y «Mis apps»), lo que pide la PWA.
+  if (opcion('tunel-pwa')) { encender('crewdeck.midominio.com', 'apps.midominio.com', true, 'chat.midominio.com'); comprobar(); }
+  // PWA y Web Push (ene-2027): como el núcleo, activarla exige los tres dominios.
+  const PWA = { pedida: opcion('pwa') }, PUSH = [];
+  const VAPID = require('crypto').createECDH('prime256v1'); VAPID.generateKeys();
+  const pwaVer = () => { const faltan = [['panel', T.dominio], ['chat', T.dominio_chat], ['apps', T.dominio_apps]].filter((x) => !x[1]).map((x) => x[0]);
+    return { activa: PWA.pedida && !faltan.length, pedida: PWA.pedida, dominios: { panel: T.dominio || null, chat: T.dominio_chat || null, apps: T.dominio_apps || null }, faltan, push: true }; };
   if (opcion('tunel-sin-conexion')) encender('crewdeck.midominio.com', 'apps.midominio.com', false);
   const limpio = (d) => String(d || '').trim().replace(/^https:\/\//, '').replace(/\/+$/, '').toLowerCase();
   const vale = (d) => d.includes('.') && d.split('.').every((p) => /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(p));
@@ -34,6 +42,24 @@ module.exports = ({ json, error, opcion, puerto, instalado = () => {} }) => {
   async function apiTunel(req, res, ruta, m, b, yo, exigir) {
     b = b || {};
     if (ruta === '/api/_prueba/tunel') return Object.assign(T, b), json(res, 200, { ok: true }), true;
+    if (ruta === '/api/pwa' || ruta.startsWith('/api/push/') || ruta === '/api/_prueba/push') {
+      if (!yo) return error(res, 401, 'Inicia sesión'), true;
+      if (ruta === '/api/pwa' && m === 'GET') return json(res, 200, pwaVer()), true;
+      if (ruta === '/api/pwa' && m === 'PUT') {
+        if (yo.rol !== 'administrador') return error(res, 403, 'Solo un administrador'), true;
+        if (b.activa && pwaVer().faltan.length) return error(res, 400, `Para instalar Crewdeck como app hacen falta los tres dominios del túnel. Falta ${pwaVer().faltan.join(', ')}.`), true;
+        PWA.pedida = !!b.activa; return json(res, 200, pwaVer()), true;
+      }
+      if (ruta === '/api/push/clave' && m === 'GET') return json(res, 200, { clave: VAPID.getPublicKey().toString('base64url') }), true;
+      if (ruta === '/api/push/suscripcion' && m === 'POST') {
+        if (!/^https:\/\/([a-z0-9-]+\.)*(fcm\.googleapis\.com|push\.services\.mozilla\.com|push\.apple\.com|notify\.windows\.com)\//.test(b.endpoint || '')) return error(res, 400, 'Esa dirección de notificaciones no es de un navegador conocido'), true;
+        const i = PUSH.findIndex((x) => x.endpoint === b.endpoint); if (i >= 0) PUSH.splice(i, 1);
+        PUSH.push({ usuario: yo.id, ...b }); return json(res, 200, { ok: true }), true;
+      }
+      if (ruta === '/api/push/suscripcion' && m === 'DELETE') { const i = PUSH.findIndex((x) => x.endpoint === b.endpoint && x.usuario === yo.id); if (i >= 0) PUSH.splice(i, 1); return json(res, 200, { ok: true, quitadas: i >= 0 ? 1 : 0 }), true; }
+      if (ruta === '/api/push/probar' && m === 'POST') { const n = PUSH.filter((x) => x.usuario === yo.id).length; return n ? json(res, 200, { enviadas: n, dispositivos: n }) : error(res, 404, 'Este usuario no tiene dispositivos con notificaciones'), true; }
+      if (ruta === '/api/_prueba/push') return json(res, 200, PUSH), true;
+    }
     // «Cero terminal»: instalar con un botón (POST /api/instalar/{que}); tarda una consulta y, con --instalar-falla, da error.
     const ins = /^\/api\/instalar\/(cloudflared|vms|ups|ssh|rclone|nfs|red|syncthing|tailscale)$/.exec(ruta);
     if (ins) {

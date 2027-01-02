@@ -3,6 +3,7 @@
                          de mentira en el puerto siguiente, que hace de intermediario (X4)
              --avisos    avisos emergentes activados para todos
              --sin-dominio-apps  abrir una app responde 409 (falta el dominio de «Mis apps»)
+             --apps-con-access   abrir va por el dominio (origen compartido) y la entrada nunca llega (Cloudflare Access la corta)
    Para las pruebas: POST /api/_prueba/aviso {tipo, sala, …} manda ese aviso a quien lo tenga activado. */
 'use strict';
 const http = require('http');
@@ -105,7 +106,7 @@ module.exports = ({ json, error, opcion, puerto, docker }) => {
       if (!admin(yo)) return mal(403, 'Esto solo lo puede hacer un administrador');
       const c = (docker.C || []).find((x) => x.nombre === cuerpo.contenedor || x.id === cuerpo.contenedor);
       if (!c) return mal(404, 'Ese contenedor no existe');
-      const ps = [...new Set((c.puertos || []).filter((p) => p.publico && p.ip !== '127.0.0.1').map((p) => Number(p.publico)))];
+      const ps = [...new Set((c.puertos || []).filter((p) => p.publico && p.ip !== '::1').map((p) => Number(p.publico)))];
       if (!ps.length) return mal(400, 'Ese contenedor no publica ningún puerto: no se puede abrir desde el navegador');
       const v = validar({ nombre: cuerpo.nombre || c.servicio || c.nombre, tipo: 'contenedor', contenedor: c.nombre, puerto: cuerpo.puerto || ps[0], icono: /^\/api\/tienda/.test(c.icono || '') ? c.icono : null }, null);
       return typeof v === 'string' ? mal(400, v) : fin(201, { acceso: vista(guardar(v, yo, !!cuerpo.compartido), yo, host), puertos: ps });
@@ -127,6 +128,7 @@ module.exports = ({ json, error, opcion, puerto, docker }) => {
       }
       return mal(405, 'Método no permitido.');
     }
+    if (/^\/api\/accesos\/entrada\/[\w-]+$/.test(ruta) && m === 'GET') return fin(200, { usada: false, pendiente: true });
     const r = /^\/api\/accesos\/(\d+)(?:\/(icono|comprobar|abrir))?$/.exec(ruta);
     if (!r) return mal(404, 'No existe esa ruta de la API.');
     const a = lista.find((x) => x.id === Number(r[1]) && visible(x, yo));
@@ -147,6 +149,7 @@ module.exports = ({ json, error, opcion, puerto, docker }) => {
       const c = Math.random().toString(36).slice(2);
       pases.set(c, a.nombre);
       // Mooi recibe un puerto que ya tuvo una app quitada (no quedaban nuevos): la web avisa.
+      if (opcion('apps-con-access')) return fin(200, { url: `http://127.0.0.1:${puerto + 1}/_crewdeck/entrar?c=${c}`, aislada: false, heredado: false, entrada: 'h-' + c });
       return fin(200, { url: `http://${host}:${puerto + 1}/_crewdeck/entrar?c=${c}`, aislada: true, heredado: a.nombre === 'Mooi' });
     }
     if (!editable(a, yo)) return mal(403, 'Solo un administrador cambia los accesos compartidos');

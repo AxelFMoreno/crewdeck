@@ -46,8 +46,12 @@ pub const MOTORES: &[(&str, &[&str])] = &[
     ("claude", &["api.anthropic.com", "*.anthropic.com", "claude.ai", "*.claude.ai", "claude.com", "*.claude.com"]),
     ("gemini", &["*.googleapis.com", "accounts.google.com", "aistudio.google.com"]),
     ("antigravity", &["antigravity.google", "*.antigravity.google", "*.googleapis.com", "accounts.google.com"]),
+    // Muse Code: la Meta Model API, el inicio de sesión de Meta y su descarga (lookaside), por si el CLI se pone al día.
+    // Claude Code con DeepSeek (su API compatible con Anthropic). El de la IA local sale por la lista de Ollamas.
+    ("deepseek", &["api.deepseek.com"]),
+    ("muse", &["api.meta.ai", "*.meta.ai", "auth.meta.com", "lookaside.facebook.com"]),
     ("codex", &["api.openai.com", "auth.openai.com", "*.openai.com", "chatgpt.com", "*.chatgpt.com"]),
-    ("opencode", &["opencode.ai", "*.opencode.ai", "models.dev", "openrouter.ai", "api.anthropic.com", "api.openai.com", "generativelanguage.googleapis.com"]),
+    ("opencode", &["opencode.ai", "*.opencode.ai", "models.dev", "openrouter.ai", "api.anthropic.com", "api.openai.com", "generativelanguage.googleapis.com", "api.deepseek.com", "api.meta.ai"]),
 ];
 
 // ---------- Reglas ----------

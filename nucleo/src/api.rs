@@ -70,6 +70,10 @@ pub fn rutas(e: Estado) -> Router {
         .route("/api/copias", get(crate::copias::lista).post(crate::copias::crear))
         .route("/api/copias/{id}", get(crate::copias::ver).delete(crate::copias::quitar))
         .route("/api/avisos/eventos", get(crate::avisos::eventos))
+        .route("/api/pwa", get(crate::pwa::ver).put(crate::pwa::cambiar))
+        .route("/api/push/clave", get(crate::pwa::clave))
+        .route("/api/push/suscripcion", post(crate::pwa::suscribir).delete(crate::pwa::quitar))
+        .route("/api/push/probar", post(crate::pwa::probar))
         .route("/api/seguridad", get(crate::seguridad::ver))
         .route("/api/seguridad/eventos", get(crate::seguridad::eventos))
         .route("/api/seguridad/revisado", post(crate::seguridad::revisado))
@@ -153,6 +157,7 @@ pub fn rutas(e: Estado) -> Router {
         .route("/api/respaldo/restaurar-git", post(crate::respaldo::restaurar_git))
         .route("/api/respaldo/git", get(crate::respaldo::ver_git).put(crate::respaldo::poner_git).delete(crate::respaldo::quitar_git))
         .route("/api/respaldo/git/ahora", post(crate::respaldo::git_ahora))
+        .route("/api/respaldo/git/forgejo", post(crate::respaldo::git_forgejo))
         .route("/api/docker/contenedores", get(crate::docker::contenedores))
         .route("/api/docker/contenedores/{id}", get(crate::docker::ver).delete(crate::docker::borrar))
         .route("/api/docker/contenedores/{id}/revisar", post(crate::docker::pedir_revision))
@@ -163,6 +168,7 @@ pub fn rutas(e: Estado) -> Router {
         .route("/api/archivos/fuentes", get(crate::archivos::lista_fuentes))
         .route("/api/archivos/lista", get(crate::archivos::lista))
         .route("/api/archivos/descargar", get(crate::archivos::descargar))
+        .route("/api/archivos/miniatura", get(crate::miniaturas::ver))
         .route("/api/archivos/comprimido", get(crate::comprimidos::contenido))
         .route("/api/archivos/estante", get(crate::estante::lista).post(crate::estante::crear))
         .route("/api/archivos/buscar", get(crate::indice::buscar))
@@ -175,6 +181,7 @@ pub fn rutas(e: Estado) -> Router {
         .route("/api/archivos/renombrar", post(crate::archivos::renombrar))
         .route("/api/archivos/mover", post(crate::archivos::mover))
         .route("/api/archivos/borrar", post(crate::archivos::borrar))
+        .route("/api/archivos/ocultos", get(crate::ocultos::ver).post(crate::ocultos::pedir).delete(crate::ocultos::quitar))
         .route("/api/usuarios", get(crate::usuarios::lista).post(crate::usuarios::crear))
         .route("/api/usuarios/{id}", put(crate::usuarios::cambiar).delete(crate::usuarios::quitar))
         .route("/api/tienda/tiendas", get(crate::tienda::lista_tiendas).post(crate::tienda::agregar))
@@ -357,6 +364,7 @@ pub fn rutas(e: Estado) -> Router {
         .route("/api/tunel/comprobar", post(crate::tunel::comprobar))
         .route("/api/tunel/automatico", post(crate::cloudflare::automatico))
         .route("/api/accesos/{id}/abrir", post(crate::intermediario::abrir))
+        .route("/api/accesos/entrada/{h}", get(crate::intermediario::entrada))
         .route("/api/accesos/{id}/sesiones/cerrar", post(crate::intermediario::cerrar_sesiones))
         .route("/api/monitor/entrar", get(crate::monitor::entrar))
         .route("/api/monitor/yo", get(crate::monitor::yo))
@@ -502,6 +510,11 @@ fn es_https(h: &HeaderMap) -> bool {
 fn cookie(token: &str, https: bool, duracion: i64) -> HeaderValue {
     let s = format!("{COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={duracion}{}", if https { "; Secure" } else { "" });
     HeaderValue::from_str(&s).expect("cookie")
+}
+
+/// El token de la sesión web de quien pide (para atar permisos cortos a esa sesión).
+pub(crate) fn token_sesion(e: &Estado, h: &HeaderMap) -> Option<String> {
+    token_de_en(e, h)
 }
 
 pub(crate) fn usuario_actual(e: &Estado, h: &HeaderMap) -> R<Usuario> {
@@ -1006,11 +1019,11 @@ async fn tipos_agente(State(e): State<Estado>, h: HeaderMap) -> R<Json<Value>> {
             json!({
                 "tipo": t, "nombre": n, "vincular": *t != "eco",
                 // Maneras de vincular la cuenta (63): «cuenta» (enlace) y, en los motores, también «clave» de API.
-                "maneras": if *t == "eco" { json!([]) } else if *t == "opencode" { json!(["clave"]) } else if m.is_some() { json!(["cuenta", "clave"]) } else { json!(["cuenta"]) },
+                "maneras": if *t == "eco" { json!([]) } else if *t == "opencode" || *t == "deepseek" { json!(["clave"]) } else if *t == "claude-local" { json!(["local"]) } else if m.is_some() { json!(["cuenta", "clave"]) } else { json!(["cuenta"]) },
                 // OpenCode (63b): con qué proveedor y su clave.
-                "proveedores": (*t == "opencode").then(|| crate::motores::PROVEEDORES.iter().map(|p| json!({ "id": p.id, "nombre": p.nombre, "donde_clave": p.donde_clave, "ejemplo": p.ejemplo, "prefijo": p.prefijo })).collect::<Vec<_>>()),
-                "cuenta": m.map(|m| m.cuenta).unwrap_or("cuenta de Claude"),
-                "donde_clave": m.map(|m| m.donde_clave),
+                "proveedores": (*t == "opencode").then(|| crate::motores::PROVEEDORES.iter().map(|p| json!({ "id": p.id, "nombre": p.nombre, "donde_clave": p.donde_clave, "ejemplo": p.ejemplo, "prefijo": p.prefijo, "modelos": p.modelos })).collect::<Vec<_>>()),
+                "cuenta": match *t { "deepseek" => "clave de DeepSeek", "claude-local" => "IA local", _ => m.map(|m| m.cuenta).unwrap_or("cuenta de Claude") },
+                "donde_clave": if *t == "deepseek" { Some("https://platform.deepseek.com/api_keys") } else { m.map(|m| m.donde_clave) },
                 "pegar_codigo": m.map(|m| m.pegar_codigo).unwrap_or(true),
                 // Modelo y esfuerzo que se pueden elegir (null: este tipo no deja).
                 "modelos": crate::motores::modelos_de(t),
@@ -1143,6 +1156,15 @@ async fn vincular_agente(State(e): State<Estado>, h: HeaderMap, Path(id): Path<i
         }
         return Ok(Json(vista_agente(&e, f).await));
     }
+    // IA local Claude Code: sin clave; el modelo de un Ollama que hable la API de Anthropic.
+    if f.tipo == "claude-local" {
+        let sid = p.servidor.ok_or_else(|| error(StatusCode::BAD_REQUEST, "Elige un modelo de tu IA local"))?;
+        if ag::estado_contenedor(id).await != "funcionando" {
+            return Err(error(StatusCode::CONFLICT, "Enciende el agente antes de vincularlo"));
+        }
+        crate::ia_local::vincular_claude(&e, id, sid, p.modelo.as_deref().unwrap_or("")).await?;
+        return Ok(Json(vista_agente(&e, f).await));
+    }
     let t = p.token.trim();
     if t.len() < 20 || t.len() > 400 || t.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return Err(error(StatusCode::BAD_REQUEST, "Ese token no parece válido. Cópialo entero."));
@@ -1155,12 +1177,15 @@ async fn vincular_agente(State(e): State<Estado>, h: HeaderMap, Path(id): Path<i
             return Err(error(StatusCode::BAD_REQUEST, &format!("Escribe el modelo (por ejemplo «{}»): letras, números y . _ : / @ -", prov.ejemplo)));
         }
         if !crate::motores::clave_de_proveedor(prov.id, t) {
-            return Err(error(StatusCode::BAD_REQUEST, &format!("Esa clave no parece de {} (empieza por «{}»). Cópiala entera.", prov.nombre, prov.prefijo)));
+            let como = if prov.prefijo.is_empty() { String::new() } else { format!(" (empieza por «{}»)", prov.prefijo) };
+            return Err(error(StatusCode::BAD_REQUEST, &format!("Esa clave no parece de {}{como}. Cópiala entera.", prov.nombre)));
         }
         modelo_oc = Some((prov.id, crate::motores::modelo_completo(prov.id, m)));
+    } else if f.tipo == "deepseek" && !crate::motores::clave_de_proveedor("deepseek", t) {
+        return Err(error(StatusCode::BAD_REQUEST, "Esa clave no parece de DeepSeek (empieza por «sk-»). Cópiala entera."));
     } else if crate::motores::de(&f.tipo).is_some() && !crate::motores::clave_valida(&f.tipo, t) {
-        let ej = if f.tipo == "gemini" || f.tipo == "antigravity" { "empieza por «AIza»" } else { "empieza por «sk-»" };
-        return Err(error(StatusCode::BAD_REQUEST, &format!("Esa clave no parece válida (la de este servicio {ej}). Cópiala entera.")));
+        let ej = if f.tipo == "gemini" || f.tipo == "antigravity" { " (la de este servicio empieza por «AIza»)" } else if f.tipo == "muse" { "" } else { " (la de este servicio empieza por «sk-»)" };
+        return Err(error(StatusCode::BAD_REQUEST, &format!("Esa clave no parece válida{ej}. Cópiala entera.")));
     }
     if ag::estado_contenedor(id).await != "funcionando" {
         return Err(error(StatusCode::CONFLICT, "Enciende el agente antes de vincular la cuenta"));
@@ -1175,10 +1200,14 @@ async fn vincular_agente(State(e): State<Estado>, h: HeaderMap, Path(id): Path<i
         crate::ia_local::soltar_opencode(&e, id).await;
         ag::escribir_archivo(id, crate::motores::ARCHIVO_PROVEEDOR, prov).await.map_err(|m| error(StatusCode::INTERNAL_SERVER_ERROR, &m))?;
         ag::escribir_archivo(id, crate::motores::ARCHIVO_MODELO, modelo).await.map_err(|m| error(StatusCode::INTERNAL_SERVER_ERROR, &m))?;
+        // Meta no viene de serie en OpenCode: su configuración (la clave va por variable, no se escribe aquí).
+        if *prov == "meta" {
+            ag::escribir_archivo(id, crate::motores::ARCHIVO_OPENCODE, &crate::motores::opencode_meta(modelo)).await.map_err(|m| error(StatusCode::INTERNAL_SERVER_ERROR, &m))?;
+        }
     }
     ag::guardar_token(id, t).await.map_err(|m| error(StatusCode::INTERNAL_SERVER_ERROR, &m))?;
     // 63: la clave se prueba con un turno mínimo; si no sirve, no se queda guardada.
-    if crate::motores::de(&f.tipo).is_some() {
+    if crate::motores::de(&f.tipo).is_some() || f.tipo == "deepseek" {
         let r = ag::preguntar(id, &f.tipo, "Responde solo: listo").await;
         let fallo = match &r {
             Ok(x) if !x.error => None,
@@ -1267,6 +1296,9 @@ async fn desvincular_agente(State(e): State<Estado>, h: HeaderMap, Path(id): Pat
     if f.tipo == "opencode" {
         crate::ia_local::soltar_opencode(&e, id).await;
     }
+    if f.tipo == "claude-local" {
+        crate::ia_local::soltar_claude(&e, id).await;
+    }
     Ok(Json(vista_agente(&e, f).await))
 }
 
@@ -1292,7 +1324,7 @@ async fn preguntar_agente(State(e): State<Estado>, h: HeaderMap, Path(id): Path<
         if !ag::vinculado(id, &f.tipo).await {
             return Err(error(StatusCode::CONFLICT, "Primero vincula la cuenta del agente"));
         }
-        if f.tipo == "opencode" {
+        if f.tipo == "opencode" || f.tipo == "claude-local" {
             crate::ia_local::preparar_opencode(&e, id, |_: &str| {}).await.map_err(|m| error(StatusCode::CONFLICT, &format!("{} no puede responder: {m}", f.nombre)))?;
         }
     }
@@ -1504,6 +1536,7 @@ pub fn al_arrancar(e: Estado) {
     crate::equipo_agente::dejar_enlace_local(&e);
     crate::peticiones::caducar_viejas(&e);
     crate::telegram::al_arrancar(e.clone());
+    crate::pwa::al_arrancar(e.clone());
     crate::seguridad::al_arrancar(e.clone());
     crate::monitoreo::al_arrancar(e.clone());
     crate::actualizar::al_arrancar(e.clone());

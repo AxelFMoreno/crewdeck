@@ -14,6 +14,8 @@ serde_json = "1"
 rusqlite = { version = "0.32", features = ["bundled"] }
 rust-embed = "8"
 mime_guess = "2"
+# Miniaturas de fotos en Archivos (Rust puro, solo los formatos que se usan).
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp"] }
 sysinfo = "0.33"
 argon2 = "0.5"
 chacha20poly1305 = { version = "0.10", features = ["stream"] }
@@ -35,3 +37,5 @@ mdns-sd = "0.13"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
 rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"] }
+# Web Push (PWA): ECDH P-256, firma VAPID y AES-128-GCM; ya venía con rustls.
+ring = "0.17"
